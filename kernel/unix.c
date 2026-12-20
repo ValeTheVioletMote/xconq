@@ -279,7 +279,9 @@ open_scorefile_for_writing(const char *name)
     /* The scorefile is only writable by the owner of the Xconq
        executable, but we normally run as the user, so switch over
        before writing. */
-    setuid(games_uid);
+    if (setuid(games_uid) != 0) {
+	perror("setuid");
+    }
     fp = open_file(score_file_pathname(name), "a");
     return fp;
 }
@@ -289,7 +291,9 @@ close_scorefile_for_writing(FILE *fp)
 {
     fclose(fp);
     /* Reset the uid back to the user who started the game. */
-    setuid(getuid());
+    if (setuid(getuid()) != 0) {
+	perror("setuid");
+    }
 }
 
 /* Given the name of a scorefile, return a complete path to it,

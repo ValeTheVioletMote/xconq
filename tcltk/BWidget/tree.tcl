@@ -1020,11 +1020,11 @@ proc Tree::edit { path node text {verifycmd ""} {clickres 0} {select 1}} {
                         -selectforeground   [Widget::getoption $path -selectforeground] \
                         -selectbackground   $sbg  \
                         -font               [Widget::getoption $path.$node -font] \
-                        -textvariable       Tree::_edit(text)]
+                        -textvariable       ::Tree::_edit(text)]
         pack $ent -ipadx 8 -anchor w
 
         set idw [$path.c create window $x $y -window $frame -anchor w]
-        trace variable Tree::_edit(text) w \
+        trace add variable ::Tree::_edit(text) write \
 	    [list Tree::_update_edit_size $path $ent $idw $wmax]
         tkwait visibility $ent
         grab  $frame
@@ -1039,22 +1039,22 @@ proc Tree::edit { path node text {verifycmd ""} {clickres 0} {select 1}} {
         }
 
         bindtags $ent [list $ent Entry]
-        bind $ent <Escape> {set Tree::_edit(wait) 0}
-        bind $ent <Return> {set Tree::_edit(wait) 1}
+        bind $ent <Escape> {set ::Tree::_edit(wait) 0}
+        bind $ent <Return> {set ::Tree::_edit(wait) 1}
         if { $clickres == 0 || $clickres == 1 } {
-            bind $frame <Button>  [list set Tree::_edit(wait) $clickres]
+            bind $frame <Button>  [list set ::Tree::_edit(wait) $clickres]
         }
 
         set ok 0
         while { !$ok } {
-            tkwait variable Tree::_edit(wait)
+            tkwait variable ::Tree::_edit(wait)
             if { !$_edit(wait) || $verifycmd == "" ||
                  [uplevel \#0 $verifycmd [list $_edit(text)]] } {
                 set ok 1
             }
         }
 
-        trace vdelete Tree::_edit(text) w \
+        trace remove variable ::Tree::_edit(text) write \
 	    [list Tree::_update_edit_size $path $ent $idw $wmax]
         grab release $frame
         BWidget::focus release $ent
@@ -2019,8 +2019,8 @@ proc Tree::_keynav {which win} {
 #	The current node.
 
 proc Tree::_get_current_node {win} {
-    if {[info exists selectTree::selectCursor($win)]} {
-	set result $selectTree::selectCursor($win)
+    if {[info exists ::selectTree::selectCursor($win)]} {
+	set result $::selectTree::selectCursor($win)
     } elseif {[set selList [$win selection get]] != {}} {
 	set result [lindex $selList 0]
     } else {
@@ -2042,8 +2042,8 @@ proc Tree::_get_current_node {win} {
 #	None.
 
 proc Tree::_set_current_node {win node} {
-    if {[info exists selectTree::selectCursor($win)]} {
-	set selectTree::selectCursor($win) $node
+    if {[info exists ::selectTree::selectCursor($win)]} {
+	set ::selectTree::selectCursor($win) $node
     }
     return
 }

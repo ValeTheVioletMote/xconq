@@ -195,8 +195,8 @@ SFclearList(int n, int doScroll)
 static void
 SFdeleteEntry(SFDir *dir, SFEntry *entry)
 {
-	register SFEntry	*e;
-	register SFEntry	*end;
+	SFEntry	*e;
+	SFEntry	*end;
 	int			n;
 	int			idx;
 
@@ -313,10 +313,10 @@ SFstatAndCheck(SFDir *dir, SFEntry *entry)
 }
 
 static void
-SFdrawStrings(register Window w, register SFDir *dir, register int from, register int to)
+SFdrawStrings(Window w, SFDir *dir, int from, int to)
 {
-	register int		i;
-	register SFEntry	*entry;
+	int		i;
+	SFEntry	*entry;
 	int			x;
 
 	x = SFtextX - dir->hOrigin * SFcharWidth;
@@ -420,7 +420,7 @@ SFdrawLists(int doScroll)
 }
 
 static void
-SFinvertEntry(register int n)
+SFinvertEntry(int n)
 {
 	XFillRectangle(
 		SFdisplay,
@@ -504,12 +504,12 @@ SFscrollTimer(XtPointer xp, XtIntervalId *id)
 }
 
 static int
-SFnewInvertEntry(register int n, register XMotionEvent *event)
-     /*register int		n;
-       register XMotionEvent	*event;*/
+SFnewInvertEntry(int n, XMotionEvent *event)
+     /*int		n;
+       XMotionEvent	*event;*/
 {
-	register int	x, y;
-	register int	neww;
+	int	x, y;
+	int	neww;
 	static int	SFscrollTimerAdded = 0;
 
 	x = event->x;
@@ -521,7 +521,7 @@ SFnewInvertEntry(register int n, register XMotionEvent *event)
 		(x >= 0)	&& (x <= SFupperX) &&
 		(y >= SFlowerY)	&& (y <= SFupperY)
 	) {
-		register SFDir *dir = &(SFdirs[SFdirPtr + n]);
+		SFDir *dir = &(SFdirs[SFdirPtr + n]);
 
 		if (SFscrollTimerAdded) {
 			SFscrollTimerAdded = 0;
@@ -550,12 +550,12 @@ SFnewInvertEntry(register int n, register XMotionEvent *event)
 
 /* ARGSUSED */
 void
-SFenterList(Widget w, register XtPointer n, register XEvent *event, Boolean *cont)
+SFenterList(Widget w, XtPointer n, XEvent *event, Boolean *cont)
      /*Widget				w;
-	register int			n;
-	register XEnterWindowEvent	*event;*/
+	int			n;
+	XEnterWindowEvent	*event;*/
 {
-	register int	neww;
+	int	neww;
 
 	/* sanity */
 	if (SFcurrentInvert[(int)n] != -1) {
@@ -572,9 +572,9 @@ SFenterList(Widget w, register XtPointer n, register XEvent *event, Boolean *con
 
 /* ARGSUSED */
 void
-SFleaveList(Widget w, register XtPointer n, XEvent *event, Boolean *cont)
+SFleaveList(Widget w, XtPointer n, XEvent *event, Boolean *cont)
      /*Widget		w;
-	register int	n;
+	int	n;
 	XEvent		*event;*/
 {
 	if (SFcurrentInvert[(int)n] != -1) {
@@ -585,12 +585,12 @@ SFleaveList(Widget w, register XtPointer n, XEvent *event, Boolean *cont)
 
 /* ARGSUSED */
 void
-SFmotionList(Widget w, register XtPointer n, register XEvent *event, Boolean *cont)
+SFmotionList(Widget w, XtPointer n, XEvent *event, Boolean *cont)
      /*Widget			w;
-	register int		n;
-	register XMotionEvent	*event;*/
+	int		n;
+	XMotionEvent	*event;*/
 {
-	register int	neww;
+	int	neww;
 
 	neww = SFnewInvertEntry((int)n, (XMotionEvent *)event);
 
@@ -627,7 +627,7 @@ SFvSliderMovedCallback(Widget w, int n, int neww)
 	int	neww;*/
 {
 	int		old;
-	register Window	win;
+	Window	win;
 	SFDir		*dir;
 
 	dir = &(SFdirs[SFdirPtr + n]);
@@ -873,8 +873,8 @@ SFpathAreaSelectedCallback(Widget w, XtPointer client_data, XtPointer pnew)
 Boolean
 SFworkProc(void *p)
 {
-	register SFDir		*dir;
-	register SFEntry	*entry;
+	SFDir		*dir;
+	SFEntry	*entry;
 
 	for (dir = &(SFdirs[SFdirEnd - 1]); dir >= SFdirs; dir--) {
 		if (!(dir->nEntries)) {

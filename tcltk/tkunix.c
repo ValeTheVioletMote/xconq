@@ -37,7 +37,9 @@ main(int argc, char *argv[])
 	    cmd_error(NULL, NULL);
 	/* Shift to being the user that started the game. */
 	games_uid = geteuid();
-	setuid(getuid());
+	if (setuid(getuid()) != 0) {
+	    perror("setuid");
+	}
 	init_library_path(NULL);
 	/* Fiddle with game module structures. */
 	clear_game_modules();

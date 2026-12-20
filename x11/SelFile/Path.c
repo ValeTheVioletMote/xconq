@@ -86,8 +86,8 @@ static
 SFfree(i)
 	int	i;
 {
-	register SFDir	*dir;
-	register int	j;
+	SFDir	*dir;
+	int	j;
 
 	dir = &(SFdirs[i]);
 
@@ -123,10 +123,10 @@ SFunreadableDir(dir)
 #ifdef SEL_FILE_IGNORE_CASE
 static
 SFstrncmp(p, q, n)
-	register char	*p, *q;
-	register int	n;
+	char	*p, *q;
+	int	n;
 {
-	register char	c1, c2;
+	char	c1, c2;
 	char		*psave, *qsave;
 	int		nsave;
 
@@ -243,10 +243,10 @@ SFexpand(str)
 static int
 SFfindFile(dir, str)
 	SFDir		*dir;
-	register char	*str;
+	char	*str;
 {
-	register int	i, last, max;
-	register char	*name, save;
+	int	i, last, max;
+	char	*name, save;
 	SFEntry		*entries;
 	int		len;
 	int		begin, end;

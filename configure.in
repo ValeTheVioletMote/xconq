@@ -114,8 +114,8 @@ dnl fi
 
 dnl ## Backup the preprocessor and compiler flags before starting the tests.
 save_CPPFLAGS="$CPPFLAGS"
-save_CFLAGS="$CFLAGS -fpermissive -Wno-write-strings"
-save_CXXFLAGS="$CXXFLAGS -fpermissive -Wno-write-strings"
+save_CFLAGS="$CFLAGS"
+save_CXXFLAGS="$CXXFLAGS"
 
 dnl ## Uncomment the line below to test failure conditions.
 dnl CPPFLAGS="-nostdinc"

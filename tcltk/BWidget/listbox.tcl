@@ -725,11 +725,11 @@ proc ListBox::edit { path item text {verifycmd ""} {clickres 0} {select 1}} {
                         -selectforeground   [Widget::getoption $path -selectforeground] \
                         -selectbackground   $sbg  \
                         -font               [_getoption $path $item -font] \
-                        -textvariable       ListBox::_edit(text)]
+                        -textvariable       ::ListBox::_edit(text)]
         pack $ent -ipadx 8 -anchor w
 
         set idw [$path.c create window $x $y -window $frame -anchor w]
-        trace variable ListBox::_edit(text) w [list ListBox::_update_edit_size $path $ent $idw $wmax]
+        trace add variable ::ListBox::_edit(text) write [list ListBox::_update_edit_size $path $ent $idw $wmax]
         tkwait visibility $ent
         grab  $frame
         BWidget::focus set $ent
@@ -742,21 +742,21 @@ proc ListBox::edit { path item text {verifycmd ""} {clickres 0} {select 1}} {
         }
 
         bindtags $ent [list $ent Entry]
-        bind $ent <Escape> {set ListBox::_edit(wait) 0}
-        bind $ent <Return> {set ListBox::_edit(wait) 1}
+        bind $ent <Escape> {set ::ListBox::_edit(wait) 0}
+        bind $ent <Return> {set ::ListBox::_edit(wait) 1}
 	if { $clickres == 0 || $clickres == 1 } {
-	    bind $frame <Button>  [list set ListBox::_edit(wait) $clickres]
+	    bind $frame <Button>  [list set ::ListBox::_edit(wait) $clickres]
 	}
 
         set ok 0
         while { !$ok } {
-            tkwait variable ListBox::_edit(wait)
+            tkwait variable ::ListBox::_edit(wait)
             if { !$_edit(wait) || $verifycmd == "" ||
                  [uplevel \#0 $verifycmd [list $_edit(text)]] } {
                 set ok 1
             }
         }
-        trace vdelete ListBox::_edit(text) w [list ListBox::_update_edit_size $path $ent $idw $wmax]
+        trace remove variable ::ListBox::_edit(text) write [list ListBox::_update_edit_size $path $ent $idw $wmax]
         grab release $frame
         BWidget::focus release $ent
         destroy $frame

@@ -11,7 +11,6 @@ extern "C" {
 #endif
 
 /* For tcltk 8.4 source compatibility. */
-#define USE_NON_CONST
 #define USE_INTERP_RESULT
 
 #ifdef MAC
@@ -26,6 +25,8 @@ extern "C" {
 #ifdef __cplusplus
 }
 #endif
+
+#include "tkcompat.h"
 
 #include "system.h"
 #include "config.h"
@@ -45,21 +46,21 @@ extern void add_library_path(char *path);
 static void init_library_path(char *path);
 
 static int tk_open_imf_dir_file(ClientData cldata, Tcl_Interp *interp,
-			    int argc, char *argv[]);
+			    int argc, const char *argv[]);
 static int tk_load_imf_file(ClientData cldata, Tcl_Interp *interp,
-			    int argc, char *argv[]);
+			    int argc, const char *argv[]);
 static int tk_save_imf_dir_file(ClientData cldata, Tcl_Interp *interp,
-			    int argc, char *argv[]);
+			    int argc, const char *argv[]);
 static int tk_save_imf_file(ClientData cldata, Tcl_Interp *interp,
-			    int argc, char *argv[]);
+			    int argc, const char *argv[]);
 static int get_numimages_cmd(ClientData cldata, Tcl_Interp *interp,
-			      int argc, char *argv[]);
+			      int argc, const char *argv[]);
 static int get_imf_status_cmd(ClientData cldata, Tcl_Interp *interp,
-			      int argc, char *argv[]);
+			      int argc, const char *argv[]);
 static int get_imf_name_cmd(ClientData cldata, Tcl_Interp *interp,
-			    int argc, char *argv[]);
+			    int argc, const char *argv[]);
 static int get_imf_numsizes_cmd(ClientData cldata, Tcl_Interp *interp,
-				int argc, char *argv[]);
+				int argc, const char *argv[]);
 
 Tk_Window tkwin;
 
@@ -70,7 +71,7 @@ const char *read_suggest="", *write_suggest="";
 Tcl_Interp *interp;
 
 static int
-tk_open_imf_dir_file(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_open_imf_dir_file(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     FILE *fp;
 
@@ -84,25 +85,25 @@ tk_open_imf_dir_file(ClientData cldata, Tcl_Interp *interp, int argc, char *argv
 }
 
 static int
-tk_load_imf_file(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_load_imf_file(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    load_imf_file(argv[1], NULL);
+    load_imf_file((char *) argv[1], NULL);
     sort_all_images();
     return TCL_OK;
 }
 
 static int
-tk_save_imf_dir_file(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_save_imf_dir_file(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    write_imf_dir(argv[1], images, numimages);
+    write_imf_dir((char *) argv[1], images, numimages);
     return TCL_OK;
 }
 
 static int
-tk_save_imf_file(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_save_imf_file(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int i, n;
-    char *filename, *number;
+    const char *filename, *number;
     FILE *fp;
 
     filename = argv[1];
@@ -131,21 +132,21 @@ tk_save_imf_file(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 }
 
 static int
-get_imf_status_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+get_imf_status_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d image families loaded", numimages);
+    xconq_set_resultf(interp, "%d image families loaded", numimages);
     return TCL_OK;
 }
 
 static int
-get_numimages_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+get_numimages_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", numimages);
+    xconq_set_resultf(interp, "%d", numimages);
     return TCL_OK;
 }
 
 static int
-get_imf_name_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+get_imf_name_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int n;
     const char *str = "";
@@ -155,14 +156,14 @@ get_imf_name_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
         str = images[n]->name;
     }
 
-    char* rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char* rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 static int
-get_imf_numsizes_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+get_imf_numsizes_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int n, rslt = 0;
     Image *img;
@@ -171,7 +172,7 @@ get_imf_numsizes_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv
     for_all_images(images[n], img)
       if (!img->synthetic)
 	++rslt;
-    sprintf(Tcl_GetStringResult(interp), "%d", rslt);
+    xconq_set_resultf(interp, "%d", rslt);
     return TCL_OK;
 }
 

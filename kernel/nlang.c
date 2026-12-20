@@ -828,9 +828,9 @@ past_unit_handle(Side *side, PastUnit *past_unit)
     /* Decide how to identify the side. */
     side2 = past_unit->side;
     if (side2 == NULL) {
-	sprintf(past_unitbuf, "the ");
+	strcpy(past_unitbuf, "the ");
     } else if (side2 == side) {
-	sprintf(past_unitbuf, "your ");
+	strcpy(past_unitbuf, "your ");
     } else {
 	/* If the side adjective is a genitive (ends in 's, s' or z')
 	   we should skip the definite article. */
@@ -840,8 +840,8 @@ past_unit_handle(Side *side, PastUnit *past_unit)
 	if (strcmp(end, "'s") != 0
 	    && strcmp(end, "s'") != 0
 	    && strcmp(end, "z'") != 0)
-	  sprintf(past_unitbuf, "the ");
-	sprintf(past_unitbuf, side_adjective(side2));
+	  strcpy(past_unitbuf, "the ");
+	snprintf(past_unitbuf, BUFSIZE, "%s", side_adjective(side2));
 	strcat(past_unitbuf, " ");
     }
     /* Now add the past_unit's unique description. */
@@ -865,14 +865,14 @@ void
 construction_desc(char *buf, Unit *unit, int u)
 {
     int est, u2;
-    char ubuf[10], tmpbuf[100];
+    char ubuf[16], tmpbuf[100];
     Task *task;
     Unit *unit2;
 
     if (u != NONUTYPE) {
 	est = est_completion_time(unit, u);
 	if (est >= 0) {
-	    sprintf(ubuf, "[%2d] ", est);
+	    snprintf(ubuf, sizeof(ubuf), "[%2d] ", est);
 	} else {
 	    strcpy(ubuf, " --  ");
 	}
@@ -1037,7 +1037,7 @@ historical_event_desc(Side *side, HistEvent *hevt, char *buf)
 		&& find_event_type(pattern) == hevt->type) {
 		text = cadr(head);
 		if (stringp(text)) {
-		    sprintf(buf, c_string(text));
+		    snprintf(buf, 500, "%s", c_string(text));
 		} else {
 		    sprintlisp(buf, text, 50);
 		}
@@ -1048,7 +1048,7 @@ historical_event_desc(Side *side, HistEvent *hevt, char *buf)
 		       ) {
 		text = cadr(head);
 		if (stringp(text)) {
-		    sprintf(buf, c_string(text));
+		    snprintf(buf, 500, "%s", c_string(text));
 		} else {
 		    event_desc_from_list(side, text, hevt, buf);
 		}

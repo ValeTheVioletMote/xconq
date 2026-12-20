@@ -301,7 +301,11 @@ parse_xpm_colors(char *name, int *r, int *g, int *b)
 	return;
     }
     n /= 3;
-    sprintf(xpmcbuf, "%%%dx%%%dx%%%dx", n, n, n);
+    if (n < 1 || n > 4) {
+	run_warning("Error parsing color %s", name);
+	return;
+    }
+    snprintf(xpmcbuf, sizeof(xpmcbuf), "%%%dx%%%dx%%%dx", n, n, n);
     q = sscanf(name, xpmcbuf, r, g, b);
     if (q != 3) {
 	run_warning("Error parsing color %s", name);

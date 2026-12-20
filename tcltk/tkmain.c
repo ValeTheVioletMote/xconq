@@ -113,7 +113,7 @@ static int want_to_exit = FALSE;
 /* Declarations of all the tcl commands defined in C code. */
 
 typedef int TclCmdFn(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[]);
+		     int argc, const char *argv[]);
 
 TclCmdFn tk_version_string;
 TclCmdFn tk_copyright_string;
@@ -525,7 +525,7 @@ initial_ui_init(void)
 }
 
 int
-tk_library_paths(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_library_paths(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
 #ifdef AVOID_OBSTACK
     char buf[XCQ_PATH_LEN_MAX*2];
@@ -563,43 +563,43 @@ tk_library_paths(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     ostacksize = obstack_object_size(&(buf.ostack));
     buf.text = (char *)xmalloc(ostacksize);
     strncpy(buf.text, (const char *)obstack_finish(&(buf.ostack)), ostacksize);
-    Tcl_SetResult(interp, buf.text, (void (*)(char *))free);
+    Tcl_SetResult(interp, buf.text, (Tcl_FreeProc *) free);
     obstack_free(&(buf.ostack), 0);
 #endif
     return TCL_OK;
 }
 
 int
-tk_numgames(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numgames(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     collect_possible_games();
-    sprintf(Tcl_GetStringResult(interp), "%d", numgames);
+    xconq_set_resultf(interp, "%d", numgames);
     return TCL_OK;
 }
 
 int
-tk_any_variants(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_any_variants(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", any_variants);
+    xconq_set_resultf(interp, "%d", any_variants);
     return TCL_OK;
 }
 
 int
-tk_listallgames(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_listallgames(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", listallgames);
+    xconq_set_resultf(interp, "%d", listallgames);
     return TCL_OK;
 }
 
 int
-tk_side_lib_size(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_side_lib_size(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", length(g_side_lib()));
+    xconq_set_resultf(interp, "%d", length(g_side_lib()));
     return TCL_OK;
 }
 
 int
-tk_side_lib_entry(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_side_lib_entry(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int entryi;
     Obj *entry, *rest, *anelt;
@@ -616,7 +616,7 @@ tk_side_lib_entry(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 	}
     }
 
-    char* rslt = strcpy(Tcl_Alloc(strlen(name)+1), name);
+    char* rslt = strcpy((char *) Tcl_Alloc(strlen(name)+1), name);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
@@ -624,7 +624,7 @@ tk_side_lib_entry(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 
 int
 tk_side_lib_entry_available(ClientData cldata, Tcl_Interp *interp,
-			    int argc, char *argv[])
+			    int argc, const char *argv[])
 {
     int entryi, rslt;
     const char *name;
@@ -643,13 +643,13 @@ tk_side_lib_entry_available(ClientData cldata, Tcl_Interp *interp,
 	    break;
 	}
     }
-    sprintf(Tcl_GetStringResult(interp), "%d", rslt);
+    xconq_set_resultf(interp, "%d", rslt);
     return TCL_OK;
 }
 
 int
 tk_interpret_variants(ClientData cldata, Tcl_Interp *interp,
-		      int argc, char *argv[])
+		      int argc, const char *argv[])
 {
     interpret_variants();
     return TCL_OK;
@@ -657,7 +657,7 @@ tk_interpret_variants(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_variant_value(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     int n, which;
     /* extern int checkboxpos[], worldsizepos, realtimepos; */
@@ -678,70 +678,70 @@ tk_set_variant_value(ClientData cldata, Tcl_Interp *interp,
 }
 
 int
-tk_numttypes(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numttypes(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", numttypes);
+    xconq_set_resultf(interp, "%d", numttypes);
     return TCL_OK;
 }
 
 int
-tk_numutypes(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numutypes(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", numutypes);
+    xconq_set_resultf(interp, "%d", numutypes);
     return TCL_OK;
 }
 
 int
-tk_nummtypes(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_nummtypes(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", nummtypes);
+    xconq_set_resultf(interp, "%d", nummtypes);
     return TCL_OK;
 }
 
 int
-tk_numatypes(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numatypes(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", numatypes);
+    xconq_set_resultf(interp, "%d", numatypes);
     return TCL_OK;
 }
 
 int
-tk_numsides(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numsides(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", numsides);
+    xconq_set_resultf(interp, "%d", numsides);
     return TCL_OK;
 }
 
 int
-tk_maxsides(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_maxsides(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", g_sides_max());
+    xconq_set_resultf(interp, "%d", g_sides_max());
     return TCL_OK;
 }
 
 int
-tk_minsides(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_minsides(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", g_sides_min());
+    xconq_set_resultf(interp, "%d", g_sides_min());
     return TCL_OK;
 }
 
 int
-tk_numfeatures(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numfeatures(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", numfeatures);
+    xconq_set_resultf(interp, "%d", numfeatures);
     return TCL_OK;
 }
 
 int
-tk_numscorekeepers(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numscorekeepers(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", numscorekeepers);
+    xconq_set_resultf(interp, "%d", numscorekeepers);
     return TCL_OK;
 }
 
 int
-tk_numtreasury(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_numtreasury(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int m, rslt = 0;
 
@@ -749,12 +749,12 @@ tk_numtreasury(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 	if (m_treasury(m))
 	  ++rslt;
     }
-    sprintf(Tcl_GetStringResult(interp), "%d", rslt);
+    xconq_set_resultf(interp, "%d", rslt);
     return TCL_OK;
 }
 
 int
-tk_curmap_number(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_curmap_number(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int n = 0;
     Map *map;
@@ -765,12 +765,12 @@ tk_curmap_number(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 		break;
 	}
     }
-    sprintf(Tcl_GetStringResult(interp), "%d", n);
+    xconq_set_resultf(interp, "%d", n);
     return TCL_OK;
 }
 
 int
-tk_ttype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_ttype_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int t;
     const char *name = "?t?";
@@ -780,14 +780,14 @@ tk_ttype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (is_terrain_type(t))
       name = t_type_name(t);
 
-    char *rslt = strcpy(Tcl_Alloc(strlen(name)+1), name);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(name)+1), name);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_atype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_atype_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int a;
     const char *name = "?a?";
@@ -797,14 +797,14 @@ tk_atype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (is_advance_type(a))
       name = a_type_name(a);
 
-    char *rslt = strcpy(Tcl_Alloc(strlen(name)+1), name);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(name)+1), name);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_t_image_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_t_image_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int t;
     const char *name = "?t?";
@@ -816,14 +816,14 @@ tk_t_image_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 	  name = t_type_name(t);
     }
     
-    char *rslt = strcpy(Tcl_Alloc(strlen(name)+1), name);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(name)+1), name);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_utype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_utype_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int u;
     const char *name = "?u?";
@@ -832,14 +832,14 @@ tk_utype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (is_unit_type(u))
       name = u_type_name(u);
     
-    char *rslt = strcpy(Tcl_Alloc(strlen(name)+1), name);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(name)+1), name);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_u_image_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_u_image_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int u = -1, i = 0, choice = -1;
     const char *str = "?u?";
@@ -872,14 +872,14 @@ tk_u_image_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 	  str = u_internal_name(u);
     }
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_mtype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_mtype_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int m;
     const char *str = "?m?";
@@ -888,14 +888,14 @@ tk_mtype_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (is_material_type(m))
       str = m_type_name(m);
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_m_image_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_m_image_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int m;
     const char *str = "?m?";
@@ -905,14 +905,14 @@ tk_m_image_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 	str = m_image_name(m);
     }
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_side_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_side_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     const char *str = "?s?";
@@ -921,14 +921,14 @@ tk_side_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (between(0, s, numsides))
       str = side_name(side_n(s));
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_side_adjective(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_side_adjective(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     const char *str = "?s?";
@@ -937,14 +937,14 @@ tk_side_adjective(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (between(0, s, numsides))
       str = side_adjective(side_n(s));
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_side_emblem(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_side_emblem(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     const char *str = "?s?";
@@ -964,14 +964,14 @@ tk_side_emblem(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
           str = "null";
     }
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_short_side_title(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_short_side_title(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     const char *str = "?s?";
@@ -981,14 +981,14 @@ tk_short_side_title(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[
       /* (should handle empty string?) */
       str = short_side_title(side_n(s));
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_side_ingame(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_side_ingame(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     char ingame[10];
@@ -1000,14 +1000,14 @@ tk_side_ingame(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
       str = ingame;
     }
         
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_simple_player_title(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_simple_player_title(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int p;
     char abuf[300];
@@ -1021,7 +1021,7 @@ tk_simple_player_title(ClientData cldata, Tcl_Interp *interp, int argc, char *ar
 }
 
 int
-tk_simple_player_name(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_simple_player_name(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int p;
     char abuf[300];
@@ -1035,19 +1035,19 @@ tk_simple_player_name(ClientData cldata, Tcl_Interp *interp, int argc, char *arg
 }
 
 int
-tk_player_advantage(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_player_advantage(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int p;
     Player *player;
 
     p = strtol(argv[1], NULL, 10);
     player = find_player(p);
-    sprintf(Tcl_GetStringResult(interp), "%d", (player ? player->advantage : 0));
+    xconq_set_resultf(interp, "%d", (player ? player->advantage : 0));
     return TCL_OK;
 }
 
 int
-tk_player_aitypename(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_player_aitypename(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int p;
     Player *player;
@@ -1058,14 +1058,14 @@ tk_player_aitypename(ClientData cldata, Tcl_Interp *interp, int argc, char *argv
     if (player->aitypename)
       str = player->aitypename;
 
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_player_displayname(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_player_displayname(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int p;
     Player *player;
@@ -1076,38 +1076,38 @@ tk_player_displayname(ClientData cldata, Tcl_Interp *interp, int argc, char *arg
     if (player->displayname)
       str = player->displayname;
 
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_min_advantage(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_min_advantage(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     Side *side;
 
     s = strtol(argv[1], NULL, 10);
     side = side_n(s);
-    sprintf(Tcl_GetStringResult(interp), "%d", (side ? side->minadvantage : 0));
+    xconq_set_resultf(interp, "%d", (side ? side->minadvantage : 0));
     return TCL_OK;
 }
 
 int
-tk_max_advantage(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_max_advantage(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     Side *side;
 
     s = strtol(argv[1], NULL, 10);
     side = side_n(s);
-    sprintf(Tcl_GetStringResult(interp), "%d", (side ? side->maxadvantage : 0));
+    xconq_set_resultf(interp, "%d", (side ? side->maxadvantage : 0));
     return TCL_OK;
 }
 
 int
-tk_assigned_side(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_assigned_side(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int i;
     Side *side;
@@ -1115,10 +1115,10 @@ tk_assigned_side(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     i = strtol(argv[1], NULL, 10);
     if (between(0, i, numsides)) {
 	side = assignments[i].side;
-	sprintf(Tcl_GetStringResult(interp), "%d", side->id);
+	xconq_set_resultf(interp, "%d", side->id);
     } else {
         const char *str = "?s?";
-        char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+        char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
 	Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
     }
     return TCL_OK;
@@ -1126,7 +1126,7 @@ tk_assigned_side(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 
 int
 tk_assigned_player(ClientData cldata, Tcl_Interp *interp,
-		   int argc, char *argv[])
+		   int argc, const char *argv[])
 {
     int i;
     Player *player;
@@ -1134,30 +1134,30 @@ tk_assigned_player(ClientData cldata, Tcl_Interp *interp,
     i = strtol(argv[1], NULL, 10);
     if (between(0, i, numsides)) {
 	player = assignments[i].player;
-	sprintf(Tcl_GetStringResult(interp), "%d", (player ? player->id : 0));
+	xconq_set_resultf(interp, "%d", (player ? player->id : 0));
     } else {
         const char *str = "?s?";
-        char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+        char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
 	Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
     }
     return TCL_OK;
 }
 
 int
-tk_can_rename(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_can_rename(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int s;
     Side *side;
 
     s = strtol(argv[1], NULL, 10);
     side = side_n(s);
-    sprintf(Tcl_GetStringResult(interp), "%d", side != NULL && !side->nameslocked);
+    xconq_set_resultf(interp, "%d", side != NULL && !side->nameslocked);
     return TCL_OK;
 }
 
 int
 tk_adjust_advantage(ClientData cldata, Tcl_Interp *interp,
-		    int argc, char *argv[])
+		    int argc, const char *argv[])
 {
     int p, amt;
     Player *player;
@@ -1171,32 +1171,32 @@ tk_adjust_advantage(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_add_side_and_player(ClientData cldata, Tcl_Interp *interp,
-		       int argc, char *argv[])
+		       int argc, const char *argv[])
 {
     int n;
 
     n = net_add_side_and_player();
     /* Return the position of the new side/player in the assignment array. */
-    sprintf(Tcl_GetStringResult(interp), "%d", n);
+    xconq_set_resultf(interp, "%d", n);
     return TCL_OK;
 }
 
 int
 tk_remove_side_and_player(ClientData cldata, Tcl_Interp *interp,
-		       int argc, char *argv[])
+		       int argc, const char *argv[])
 {
     int rslt, s;
 
     s = strtol(argv[1], NULL, 10);
     rslt = net_remove_side_and_player(s);
     /* Return TRUE or FALSE depending on the outcome. */
-    sprintf(Tcl_GetStringResult(interp), "%d", rslt);
+    xconq_set_resultf(interp, "%d", rslt);
     return TCL_OK;
 }
 
 int
 tk_rename_side_for_player(ClientData cldata, Tcl_Interp *interp,
-			  int argc, char *argv[])
+			  int argc, const char *argv[])
 {
     int n, n2;
 
@@ -1208,7 +1208,7 @@ tk_rename_side_for_player(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_ai_for_player(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     int n;
     const char *aitype;
@@ -1227,7 +1227,7 @@ tk_set_ai_for_player(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_exchange_players(ClientData cldata, Tcl_Interp *interp,
-		    int argc, char *argv[])
+		    int argc, const char *argv[])
 {
     int n, n2;
 
@@ -1235,10 +1235,10 @@ tk_exchange_players(ClientData cldata, Tcl_Interp *interp,
     n2 = strtol(argv[2], NULL, 10);
     if (between(0, n, numsides)) {
 	n2 = net_exchange_players(n, n2);
-	sprintf(Tcl_GetStringResult(interp), "%d", n2);
+	xconq_set_resultf(interp, "%d", n2);
     } else {
         const char *str = "?s?";
-        char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+        char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
 	Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
     }
     return TCL_OK;
@@ -1246,7 +1246,7 @@ tk_exchange_players(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_indepside_options(ClientData cldata, Tcl_Interp *interp,
-			 int argc, char *argv[])
+			 int argc, const char *argv[])
 {
     int n, n2, n3, n4, n5;
     int u = NONUTYPE;
@@ -1281,14 +1281,14 @@ tk_set_indepside_options(ClientData cldata, Tcl_Interp *interp,
 }
 
 int
-tk_dside(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_dside(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    sprintf(Tcl_GetStringResult(interp), "%d", dside->id);
+    xconq_set_resultf(interp, "%d", dside->id);
     return TCL_OK;
 }
 
 int
-tk_feature_info(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_feature_info(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int fid;
     Feature *feature;
@@ -1296,14 +1296,14 @@ tk_feature_info(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     fid = strtol(argv[1], NULL, 10);
     feature = find_feature(fid);
     if (feature == NULL)
-      sprintf(Tcl_GetStringResult(interp), "{\"%s\" \"%s\"}", "no %t", "feature");
+      xconq_set_resultf(interp, "{\"%s\" \"%s\"}", "no %t", "feature");
     else if (feature->name != NULL || feature->feattype != NULL)
-      sprintf(Tcl_GetStringResult(interp), "{\"%s\" \"%s\"}",
+      xconq_set_resultf(interp, "{\"%s\" \"%s\"}",
 	      (feature->name ? feature->name : ""),
 	      (feature->feattype ? feature->feattype : ""));
     else {
       const char *str = "{?name? ?type?}";
-      char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+      char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
       Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
     }
     
@@ -1311,7 +1311,7 @@ tk_feature_info(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 }
 
 int
-tk_feature_desc(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_feature_desc(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     char abuf[BUFSIZE];
     const char *fdesc;
@@ -1326,7 +1326,7 @@ tk_feature_desc(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (fdesc == NULL)
       fdesc = "no feature";
 
-    char *rslt = strcpy(Tcl_Alloc(strlen(fdesc)+1), fdesc);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(fdesc)+1), fdesc);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
@@ -1334,10 +1334,10 @@ tk_feature_desc(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 
 int
 tk_set_feature_info(ClientData cldata, Tcl_Interp *interp,
-		    int argc, char *argv[])
+		    int argc, const char *argv[])
 {
     int fid;
-    char *fname, *ftypename;
+    const char *fname, *ftypename;
     Feature *feature;
 
     fid = strtol(argv[1], NULL, 10);
@@ -1345,18 +1345,18 @@ tk_set_feature_info(ClientData cldata, Tcl_Interp *interp,
     fname = argv[2];
     ftypename = argv[3];
     if (feature != NULL) {
-	net_set_feature_name(feature, fname);
-	net_set_feature_type_name(feature, ftypename);
+	net_set_feature_name(feature, (char *) fname);
+	net_set_feature_type_name(feature, (char *) ftypename);
     }
     return TCL_OK;
 }
 
 int
 tk_version_string(ClientData cldata, Tcl_Interp *interp, int argc,
-		  char *argv[])
+		  const char *argv[])
 {
     const char *str = version_string();
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
@@ -1364,10 +1364,10 @@ tk_version_string(ClientData cldata, Tcl_Interp *interp, int argc,
 
 int
 tk_copyright_string(ClientData cldata, Tcl_Interp *interp, int argc,
-		  char *argv[])
+		  const char *argv[])
 {
     const char *str = copyright_string();
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
@@ -1375,17 +1375,17 @@ tk_copyright_string(ClientData cldata, Tcl_Interp *interp, int argc,
 
 int
 tk_game_homedir(ClientData cldata, Tcl_Interp *interp, int argc,
-		  char *argv[])
+		  const char *argv[])
 {
     const char *str = game_homedir();
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 
     return TCL_OK;
 }
 
 int
-tk_game_info(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_game_info(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     const char *name, *title, *version, *bname, *picture, *bmodule, *bpicture = NULL;
     char blurb[BLURBSIZE], bigbuf[BLURBSIZE + 25];
@@ -1440,7 +1440,7 @@ tk_game_info(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 
 int
 tk_start_new_game(ClientData cldata, Tcl_Interp *interp,
-		  int argc, char *argv[])
+		  int argc, const char *argv[])
 {
     int gamei;
 
@@ -1456,7 +1456,7 @@ tk_start_new_game(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_start_saved_game(ClientData cldata, Tcl_Interp *interp,
-		    int argc, char *argv[])
+		    int argc, const char *argv[])
 {
     /* Get an anonymous module. */
     mainmodule = get_game_module(NULL);
@@ -1472,7 +1472,7 @@ tk_start_saved_game(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_start_player_pre_setup_stage(ClientData cldata, Tcl_Interp *interp,
-				int argc, char *argv[])
+				int argc, const char *argv[])
 {
     start_player_pre_setup_stage();
     return TCL_OK;
@@ -1480,7 +1480,7 @@ tk_start_player_pre_setup_stage(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_start_game_load_stage(ClientData cldata, Tcl_Interp *interp,
-				int argc, char *argv[])
+				int argc, const char *argv[])
 {
     start_game_load_stage();
     return TCL_OK;
@@ -1488,7 +1488,7 @@ tk_start_game_load_stage(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_start_player_setup_stage(ClientData cldata, Tcl_Interp *interp,
-			    int argc, char *argv[])
+			    int argc, const char *argv[])
 {
     int u = NONUTYPE;
 
@@ -1513,38 +1513,38 @@ tk_start_player_setup_stage(ClientData cldata, Tcl_Interp *interp,
 }
 
 int
-tk_launch_game(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_launch_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     launch_game();
     return TCL_OK;
 }
 
 int
-tk_try_host_game(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_try_host_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    host_the_game(argv[1]);
+    host_the_game((char *) argv[1]);
     return TCL_OK;
 }
 
 int
-tk_try_join_game(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_try_join_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int rslt;
 
-    rslt = try_join_game(argv[1]);
-    sprintf(Tcl_GetStringResult(interp), "%d", rslt);
+    rslt = try_join_game((char *) argv[1]);
+    xconq_set_resultf(interp, "%d", rslt);
     return TCL_OK;
 }
 
 int
-tk_send_chat(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_send_chat(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    net_send_chat(my_rid, argv[1]);
+    net_send_chat(my_rid, (char *) argv[1]);
     return TCL_OK;
 }
 
 int
-tk_run_game(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_run_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int maxactions, rslt = 0, interval;
     int cs1, cs2;
@@ -1616,12 +1616,12 @@ tk_run_game(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 #else
       interval = 50;
 #endif
-    sprintf(Tcl_GetStringResult(interp), "%d", interval);
+    xconq_set_resultf(interp, "%d", interval);
     return TCL_OK;
 }
 
 int
-tk_run_game_idle(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_run_game_idle(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     Map *map;
     Unit *unit, *unit2;
@@ -1688,7 +1688,7 @@ tk_run_game_idle(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 
 int
 tk_animate_selection(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     Map *map;
     const char *activity = "tk_anim_sel";
@@ -1715,7 +1715,7 @@ tk_animate_selection(ClientData cldata, Tcl_Interp *interp,
 }
 
 int
-tk_set_unit_type(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_set_unit_type(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int mapn, u;
     Map *map;
@@ -1731,7 +1731,7 @@ tk_set_unit_type(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 }
 
 int
-tk_mouse_down_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_mouse_down_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int mapn, rawx, rawy, button;
     Map *map;
@@ -1749,7 +1749,7 @@ tk_mouse_down_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 }
 
 int
-tk_mouse_up_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_mouse_up_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int mapn, rawx, rawy, button;
     Map *map;
@@ -1768,7 +1768,7 @@ tk_mouse_up_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 
 int
 tk_mouse_over_cmd(ClientData cldata, Tcl_Interp *interp,
-		  int argc, char *argv[])
+		  int argc, const char *argv[])
 {
     int mapn, rawx, rawy;
     Map *map;
@@ -1845,7 +1845,7 @@ update_mouseover(Map *map, int rawx, int rawy)
 
 int
 tk_world_mouse_down_cmd(ClientData cldata, Tcl_Interp *interp,
-			int argc, char *argv[])
+			int argc, const char *argv[])
 {
     int mapn, rawx, rawy, button;
     Map *map;
@@ -1864,7 +1864,7 @@ tk_world_mouse_down_cmd(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_world_mouse_up_cmd(ClientData cldata, Tcl_Interp *interp,
-		      int argc, char *argv[])
+		      int argc, const char *argv[])
 {
     int mapn, rawx, rawy, button;
     Map *map;
@@ -1883,7 +1883,7 @@ tk_world_mouse_up_cmd(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_world_mouse_over_cmd(ClientData cldata, Tcl_Interp *interp,
-		  int argc, char *argv[])
+		  int argc, const char *argv[])
 {
     int mapn, rawx, rawy;
     Map *map;
@@ -2880,9 +2880,10 @@ update_material_display(void)
 /* Transfer tcl preference settings to C code preferences. */
 
 int
-tk_save_prefs(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_save_prefs(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    char *strval, prefbuf[5000];
+    const char *strval;
+    char prefbuf[5000];
     FILE *fp;
 
     strval = Tcl_GetVar2(interp, "prefs", "power", TCL_GLOBAL_ONLY);
@@ -2932,11 +2933,11 @@ tk_save_prefs(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     strval = Tcl_GetVar2(interp, "prefs", "checkpoint_interval", TCL_GLOBAL_ONLY);
     checkpoint_interval = strtol(strval, NULL, 10);
     strval = Tcl_GetVar2(interp, "prefs", "joinhost", TCL_GLOBAL_ONLY);
-    default_joinhost = strval;
+    default_joinhost = copy_string(strval);
     strval = Tcl_GetVar2(interp, "prefs", "joinport", TCL_GLOBAL_ONLY);
-    default_joinport = strval;
+    default_joinport = copy_string(strval);
     strval = Tcl_GetVar2(interp, "prefs", "myname", TCL_GLOBAL_ONLY);
-    default_myname = strval;
+    default_myname = copy_string(strval);
     ui_update_state();
     sprintlisp(prefbuf, find_at_key(dside->uidata, "unix"), 5000);
     if ((fp = fopen(preferences_filename(), "w")) != NULL) {
@@ -3200,7 +3201,7 @@ describe_map(int arg, const char *key, TextBuffer *buf)
 }
 
 int
-tk_init_help_list(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_init_help_list(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
 	HelpNode *tmp;
 	
@@ -3230,7 +3231,7 @@ tk_init_help_list(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 }
 
 int
-tk_init_help_menu(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_init_help_menu(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
 	HelpNode *tmp;
 	int m;
@@ -3270,9 +3271,9 @@ tk_init_help_menu(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 extern HelpNode *help_system_node;
 
 int
-tk_help_goto(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_help_goto(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    char *arg = argv[1];
+    const char *arg = argv[1];
     const char *nclassname;
     int i, rslt;
     HelpNode *node, *tmp, *prev;
@@ -3380,7 +3381,7 @@ tk_help_goto(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 /* Given a typed character, decide what to do with it. */
 
 int
-tk_interp_key(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_interp_key(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int mapn, rawx, rawy, winx, winy, x, y, cancelled;
     Map *map;
@@ -3473,7 +3474,7 @@ tk_interp_key(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 	}
 	map->prefixarg += (map->inpch - '0');
 	/* Return the prefix arg so we can display it. */
-	sprintf(Tcl_GetStringResult(interp), "%d", map->prefixarg);
+	xconq_set_resultf(interp, "%d", map->prefixarg);
 	return TCL_OK;
     } else {
 	/* In any other situation, the character is a single-letter
@@ -3491,16 +3492,17 @@ tk_interp_key(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
     if (map->modalhandler == NULL)
       map->prefixarg = -1;
     /* Return the prefix arg so we can display it. */
-    sprintf(Tcl_GetStringResult(interp), "%d", map->prefixarg);
+    xconq_set_resultf(interp, "%d", map->prefixarg);
     return TCL_OK;
 }
 
 int
 tk_execute_long_command(ClientData cldata, Tcl_Interp *interp,
-			int argc, char *argv[])
+			int argc, const char *argv[])
 {
     int mapn;
-    char *cmd = argv[2], *ncmd;
+    const char *cmd = argv[2];
+    char *ncmd;
     Map *map;
 
     /* Find the map indicated by the first arg. */
@@ -3519,26 +3521,24 @@ tk_execute_long_command(ClientData cldata, Tcl_Interp *interp,
 	cmd = ncmd;
     }
     dside->ui->curmap = map;
-    execute_long_command(dside, cmd);
+    execute_long_command(dside, (char *) cmd);
     return TCL_OK;
 }
 
 int
-tk_game_save(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_game_save(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
-    char *filename = argv[1];
+    const char *filename = argv[1];
 
-    net_save_game(filename);
+    net_save_game((char *) filename);
     return TCL_OK;
 }
 
 int
 tk_make_default_player_spec(ClientData cldata, Tcl_Interp *interp,
-		   int argc, char *argv[])
+		   int argc, const char *argv[])
 {
-    char *arg = argv[1];
-
-    default_player_spec = arg;
+    default_player_spec = copy_string(argv[1]);
     return TCL_OK;
 }
 
@@ -3546,9 +3546,9 @@ tk_make_default_player_spec(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_design_tool(ClientData cldata, Tcl_Interp *interp,
-		   int argc, char *argv[])
+		   int argc, const char *argv[])
 {
-    char *arg = argv[1];
+    const char *arg = argv[1];
     Map *map;
 
     if (strcmp(arg, "normal") == 0) {
@@ -3612,10 +3612,10 @@ tk_set_design_tool(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_design_data(ClientData cldata, Tcl_Interp *interp,
-		   int argc, char *argv[])
+		   int argc, const char *argv[])
 {
     int set, dir, val;
-    char *type = argv[1];
+    const char *type = argv[1];
     Map *map;
 
     dir = 0;
@@ -3715,13 +3715,13 @@ tk_set_design_data(ClientData cldata, Tcl_Interp *interp,
     for_all_maps(map) {
 	set_tool_cursor(map, 0);
     }
-    sprintf(Tcl_GetStringResult(interp), "%d", val);
+    xconq_set_resultf(interp, "%d", val);
     return TCL_OK;
 }
 
 int
 tk_create_new_feature(ClientData cldata, Tcl_Interp *interp,
-		      int argc, char *argv[])
+		      int argc, const char *argv[])
 {
     extern int nextfid;
     Feature *feature;
@@ -3734,13 +3734,13 @@ tk_create_new_feature(ClientData cldata, Tcl_Interp *interp,
     dside->ui->legends = NULL;
     /* (this won't work if networking is on, feature might not
        exist yet) */
-    sprintf(Tcl_GetStringResult(interp), "%d", (feature ? feature->id : 0));
+    xconq_set_resultf(interp, "%d", (feature ? feature->id : 0));
     return TCL_OK;
 }
 
 int
 tk_destroy_feature(ClientData cldata, Tcl_Interp *interp,
-		      int argc, char *argv[])
+		      int argc, const char *argv[])
 {
     int fid;
     Feature *feature;
@@ -3756,7 +3756,7 @@ tk_destroy_feature(ClientData cldata, Tcl_Interp *interp,
 }
 
 int
-tk_designer_fix(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_designer_fix(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int oldmin = area.minelev, oldmax = area.maxelev;
 
@@ -3769,9 +3769,9 @@ tk_designer_fix(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 
 int
 tk_designer_save(ClientData cldata, Tcl_Interp *interp,
-		 int argc, char *argv[])
+		 int argc, const char *argv[])
 {
-    char *options;
+    const char *options;
     Module *module;
 
     module = create_game_module(NULL);
@@ -3837,7 +3837,7 @@ tk_designer_save(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_numutypes_available(ClientData cldata, Tcl_Interp *interp,
-		       int argc, char *argv[])
+		       int argc, const char *argv[])
 {
     int num, u;
 
@@ -3846,57 +3846,57 @@ tk_numutypes_available(ClientData cldata, Tcl_Interp *interp,
 	if (utype_indexes[u] >=0)
 	  ++num;
     }
-    sprintf(Tcl_GetStringResult(interp), "%d", num);
+    xconq_set_resultf(interp, "%d", num);
     return TCL_OK;
 }
 
 int
-tk_utype_actual(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_utype_actual(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int n, u;
 
     n = strtol(argv[1], NULL, 10);
     for_all_unit_types(u) {
 	if (utype_indexes[u] == n) {
-	    sprintf(Tcl_GetStringResult(interp), "%d", u);
+	    xconq_set_resultf(interp, "%d", u);
 	    return TCL_OK;
 	}
     }
     /* (should make error) */
-    sprintf(Tcl_GetStringResult(interp), "%d", -1);
+    xconq_set_resultf(interp, "%d", -1);
     return TCL_OK;
 }
 
 int
-tk_mtype_actual(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_mtype_actual(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int n, m;
 
     n = strtol(argv[1], NULL, 10);
     for_all_material_types(m) {
 	if (mtype_indexes[m] == n) {
-	    sprintf(Tcl_GetStringResult(interp), "%d", m);
+	    xconq_set_resultf(interp, "%d", m);
 	    return TCL_OK;
 	}
     }
     /* (should make error) */
-    sprintf(Tcl_GetStringResult(interp), "%d", -1);
+    xconq_set_resultf(interp, "%d", -1);
     return TCL_OK;
 }
 
 int
-tk_map_size_at_power(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_map_size_at_power(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int viewpow;
 
     viewpow = strtol(argv[1], NULL, 10);
-    sprintf(Tcl_GetStringResult(interp), "%d %d", area.width * hws[viewpow], 0);
+    xconq_set_resultf(interp, "%d %d", area.width * hws[viewpow], 0);
     return TCL_OK;
 }
 
 int
 tk_center_on_unit(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     int mapn, n;
     Map *map;
@@ -3911,17 +3911,17 @@ tk_center_on_unit(ClientData cldata, Tcl_Interp *interp,
     /* Cheap fallback. */
     if (mapn == 0)
       map = dside->ui->maps;
-    n = find_units_matching(dside, argv[2], &unit);
+    n = find_units_matching(dside, (char *) argv[2], &unit);
     if (n == 1 && in_play(unit)) {
 	recenter(map, unit->x, unit->y);
     }
-    sprintf(Tcl_GetStringResult(interp), "%d", n);
+    xconq_set_resultf(interp, "%d", n);
     return TCL_OK;
 }
 
 int
 tk_available_advance(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     int n, a, i;
 
@@ -3931,7 +3931,7 @@ tk_available_advance(ClientData cldata, Tcl_Interp *interp,
 	if (side_can_research(dside, a)) {
 	    if (i == n) {
 	        const char *str = a_type_name(a);
-		char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+		char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
 		Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
 		return TCL_OK;
 	    } else {
@@ -3940,14 +3940,14 @@ tk_available_advance(ClientData cldata, Tcl_Interp *interp,
 	}
     }
     const char *str = "?";
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
     return TCL_OK;
 }
 
 int
 tk_advance_needed_to_research(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     int this_advance, needed_advance;
 
@@ -3956,18 +3956,18 @@ tk_advance_needed_to_research(ClientData cldata, Tcl_Interp *interp,
     if (numatypes > 0 
         && is_advance_type(this_advance)
         && is_advance_type(needed_advance)) {        
-          sprintf(Tcl_GetStringResult(interp), "%d", aa_needed_to_research(this_advance, needed_advance));
+          xconq_set_resultf(interp, "%d", aa_needed_to_research(this_advance, needed_advance));
 	return TCL_OK;
     } else {
 	/* (should make error) */
-	sprintf(Tcl_GetStringResult(interp), "%d", -1);
+	xconq_set_resultf(interp, "%d", -1);
 	return TCL_OK;
     }
 }
 
 int
 tk_current_advance(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     const char *str;
 
@@ -3977,7 +3977,7 @@ tk_current_advance(ClientData cldata, Tcl_Interp *interp,
     else
       str = a_type_name(dside->research_topic);
     
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
     
     return TCL_OK;
@@ -3985,7 +3985,7 @@ tk_current_advance(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_research_popped_up(ClientData cldata, Tcl_Interp *interp,
-		    int argc, char *argv[])
+		    int argc, const char *argv[])
 {
     research_popped_up = strtol(argv[1], NULL, 10);
     return TCL_OK;
@@ -3993,7 +3993,7 @@ tk_set_research_popped_up(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_side_research(ClientData cldata, Tcl_Interp *interp,
-		     int argc, char *argv[])
+		     int argc, const char *argv[])
 {
     int n, a, i;
 
@@ -4023,7 +4023,7 @@ tk_set_side_research(ClientData cldata, Tcl_Interp *interp,
 #if 0
 
 int
-tk_agreements(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_agreements(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     char listbuf[BUFSIZE];
     Agreement *ag;
@@ -4039,17 +4039,17 @@ tk_agreements(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 #endif
 
 int
-tk_get_scores(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_get_scores(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     const char *str = get_scores(dside);
-    char *rslt = strcpy(Tcl_Alloc(strlen(str)+1), str);
+    char *rslt = strcpy((char *) Tcl_Alloc(strlen(str)+1), str);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
     return TCL_OK;
 }
 
 int
 tk_reset_popup_flag(ClientData cldata, Tcl_Interp *interp,
-		    int argc, char *argv[])
+		    int argc, const char *argv[])
 {
     error_popped_up = FALSE;
     return TCL_OK;
@@ -4057,14 +4057,14 @@ tk_reset_popup_flag(ClientData cldata, Tcl_Interp *interp,
 
 int
 tk_set_want_to_exit(ClientData cldata, Tcl_Interp *interp,
-		    int argc, char *argv[])
+		    int argc, const char *argv[])
 {
     want_to_exit = strtol(argv[1], NULL, 10);
     return TCL_OK;
 }
 
 int
-tk_exit_xconq(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_exit_xconq(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     exit_xconq(dside);
     return TCL_OK;
@@ -4895,7 +4895,7 @@ end_printing_forms(void)
 }
 
 int
-tk_withdraw_window(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+tk_withdraw_window(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     if (2 > argc){
         /* TODO: How should we report the error? */

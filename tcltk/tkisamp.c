@@ -19,7 +19,6 @@ extern "C" {
 #endif
 
 /* For tcltk 8.4.0 source compatibility. */
-#define USE_NON_CONST
 #define USE_INTERP_RESULT
 
 #ifdef MAC
@@ -41,6 +40,8 @@ extern "C" {
 #include "misc.h"
 #include "lisp.h"
 #include "imf.h"
+
+#include "tkcompat.h"
 
 #ifndef MAC
 #include "xlibstuff.h"
@@ -173,15 +174,15 @@ static Tk_ConfigSpec config_specs[] = {
 
 static void imfsample_cmd_deleted_proc(ClientData cldata);
 static int imfsample_configure(Tcl_Interp *interp, Imfsample *imfsample,
-			       int argc, char **argv, int flags);
-static void imfsample_destroy(char *memPtr);
+			       int argc, const char **argv, int flags);
+static void imfsample_destroy(XCONQ_TCL_FREE_ARG memPtr);
 static void imfsample_display(ClientData cldata);
 static void imfsample_event_proc(ClientData cldata, XEvent *eventPtr);
 static int imfsample_widget_cmd(ClientData cldata, Tcl_Interp *interp,
-				int argc, char **argv);
+				int argc, const char **argv);
 static void imfsample_add_imf(Imfsample *imfsample, const char *imfname);
-static void imfsample_replace_imf(Imfsample *imfsample, char *imfname);
-static void imfsample_replace_emblem(Imfsample *imfsample, char *imfname);
+static void imfsample_replace_imf(Imfsample *imfsample, const char *imfname);
+static void imfsample_replace_emblem(Imfsample *imfsample, const char *imfname);
 static void imfsample_remove_imf(Imfsample *imfsample, const char *imfname);
 static void draw_one_main_image(Imfsample *imfsample, Drawable d, GC gc,
 				ImageFamily *imf,
@@ -192,7 +193,7 @@ static void draw_one_image(Imfsample *imfsample, Drawable d, GC gc,
 /* The command to create an image sample window. */
 
 int
-imfsample_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+imfsample_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     Tk_Window mainw = (Tk_Window) cldata;
     Imfsample *imfsample;
@@ -264,7 +265,7 @@ imfsample_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 }
 
 static int
-imfsample_widget_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char **argv)
+imfsample_widget_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char **argv)
 {
     Imfsample *imfsample = (Imfsample *) cldata;
     int result = TCL_OK;
@@ -306,7 +307,7 @@ imfsample_widget_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char **arg
 	}
     } else if ((c == 'c') && (strncmp(argv[1], "curselection", cmdlength) == 0)
 	       && (cmdlength >= 2)) {
-        sprintf(Tcl_GetStringResult(interp), "%d", imfsample->selected);
+        xconq_set_resultf(interp, "%d", imfsample->selected);
     } else if ((c == 'a') && (strncmp(argv[1], "add", cmdlength) == 0)
 	       && (cmdlength >= 2)) {
 	if (strcmp(argv[2], "imf") == 0) {
@@ -475,7 +476,7 @@ imfsample_add_imf(Imfsample *imfsample, const char *imfname)
 }
 
 static void
-imfsample_replace_imf(Imfsample *imfsample, char *imfname)
+imfsample_replace_imf(Imfsample *imfsample, const char *imfname)
 {
     ImageFamily *imf = NULL;
 
@@ -496,7 +497,7 @@ imfsample_replace_imf(Imfsample *imfsample, char *imfname)
 }
 
 static void
-imfsample_replace_emblem(Imfsample *imfsample, char *imfname)
+imfsample_replace_emblem(Imfsample *imfsample, const char *imfname)
 {
     ImageFamily *imf = NULL;
 
@@ -528,11 +529,11 @@ imfsample_remove_imf(Imfsample *imfsample, const char *imfname)
 
 static int
 imfsample_configure(Tcl_Interp *interp, Imfsample *imfsample,
-		    int argc, char **argv, int flags)
+		    int argc, const char **argv, int flags)
 {
     /* Interpret the configuration arguments according to the specs. */
-    if (Tk_ConfigureWidget(interp, imfsample->tkwin, config_specs,
-			   argc, argv, (char *) imfsample, flags) != TCL_OK)
+    if (xconq_tk_configure_widget(interp, imfsample->tkwin, config_specs,
+				      argc, argv, imfsample, flags) != TCL_OK)
       return TCL_ERROR;
 
     /* Set the background for the window and create a graphics context
@@ -945,7 +946,7 @@ imfsample_display(ClientData cldata)
 }
 
 static void
-imfsample_destroy(char *ptr)
+imfsample_destroy(XCONQ_TCL_FREE_ARG ptr)
 {
     Imfsample *imfsample = (Imfsample *) ptr;
 

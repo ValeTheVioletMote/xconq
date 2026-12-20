@@ -291,7 +291,7 @@ proc Dialog::draw { path {focus ""} {overrideredirect 0} {geometry ""}} {
         if {[info exists _widget($path,result)]} { 
             unset _widget($path,result)
         }
-        tkwait variable Dialog::_widget($path,result)
+        tkwait variable ::Dialog::_widget($path,result)
         if { [info exists _widget($path,result)] } {
             set res $_widget($path,result)
             unset _widget($path,result)

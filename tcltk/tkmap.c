@@ -13,6 +13,8 @@ any later version.  See the file COPYING.  */
 #include "kpublic.h"
 #include "tkconq.h"
 
+#include "tkcompat.h"
+
 extern int error_popped_up;
 extern int grid_matches_unseen;
 
@@ -190,14 +192,14 @@ static Tk_ConfigSpec config_specs[] = {
 
 static void mapw_cmd_deleted_proc(ClientData cldata);
 static int mapw_configure(Tcl_Interp *interp, MapW *MapW,
-			  int argc, char **argv, int flags);
+			  int argc, const char **argv, int flags);
 #if 0
 static void set_scrollbars(MapW *mapw);
 #endif
-static void mapw_destroy(char *memPtr);
+static void mapw_destroy(XCONQ_TCL_FREE_ARG memPtr);
 static void mapw_event_proc(ClientData cldata, XEvent *eventPtr);
 static int mapw_widget_cmd(ClientData cldata, Tcl_Interp *interp,
-			   int argc, char **argv);
+			   int argc, const char **argv);
 static void mapw_display(ClientData cldata);
 static void draw_map_widget(MapW *mapw);
 static void draw_map_overhead(MapW *mapw);
@@ -280,7 +282,7 @@ static void eventually_redraw(MapW *mapw, int sx, int sy, int sw, int sh);
 #define GRAY(over) ((over) == -1 ? lightgray : \
 		    ((over) == -2 ? gray : darkgray))
 
-int mapw_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[]);
+int mapw_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[]);
 
 /* Draw a rectangle in a platform-independent way. */
 
@@ -304,7 +306,7 @@ draw_rectangle(MapW* mapw, int sx, int sy, int sw, int sh)
 }
 
 int
-mapw_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
+mapw_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
     int x, y;
     Tk_Window mainw = (Tk_Window) cldata;
@@ -387,7 +389,7 @@ mapw_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char *argv[])
 }
 
 static int
-mapw_widget_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char **argv)
+mapw_widget_cmd(ClientData cldata, Tcl_Interp *interp, int argc, const char **argv)
 {
     MapW *mapw = (MapW *) cldata;
     int result = TCL_OK;
@@ -438,7 +440,7 @@ mapw_widget_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char **argv)
 	    fraction = 0;
 	    fraction2 = 1;
 	    printf("map xview %g %g\n", fraction, fraction2);
-	    sprintf(Tcl_GetStringResult(interp), "%g %g", fraction, fraction2);
+	    xconq_set_resultf(interp, "%g %g", fraction, fraction2);
 	} else {
 	    type = Tk_GetScrollInfo(interp, argc, argv, &fraction, &count);
 	    switch (type) {
@@ -468,7 +470,7 @@ mapw_widget_cmd(ClientData cldata, Tcl_Interp *interp, int argc, char **argv)
 	    fraction = 0;
 	    fraction2 = 1;
 	    printf("map yview %g %g\n", fraction, fraction2);
-	    sprintf(Tcl_GetStringResult(interp), "%g %g", fraction, fraction2);
+	    xconq_set_resultf(interp, "%g %g", fraction, fraction2);
 	} else {
 	    type = Tk_GetScrollInfo(interp, argc, argv, &fraction, &count);
 	    switch (type) {
@@ -554,14 +556,14 @@ error:
 }
 
 static int
-mapw_configure(Tcl_Interp *interp, MapW *mapw, int argc, char **argv,
+mapw_configure(Tcl_Interp *interp, MapW *mapw, int argc, const char **argv,
 	       int flags)
 {
     int wid, hgt, viewpow;
     XGCValues gc_values;
 
-    if (Tk_ConfigureWidget(interp, mapw->tkwin, config_specs,
-			   argc, argv, (char *) mapw, flags) != TCL_OK)
+    if (xconq_tk_configure_widget(interp, mapw->tkwin, config_specs,
+				  argc, argv, mapw, flags) != TCL_OK)
       return TCL_ERROR;
 
     /* Set the background for the window and create graphics contexts
@@ -857,7 +859,7 @@ set_scrollbars(MapW *mapw)
 #endif
 
 static void
-mapw_destroy(char *ptr)
+mapw_destroy(XCONQ_TCL_FREE_ARG ptr)
 {
     MapW *mapw = (MapW *) ptr;
 

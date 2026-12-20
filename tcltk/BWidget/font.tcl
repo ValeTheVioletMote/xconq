@@ -148,7 +148,7 @@ proc SelectFont::create { path args } {
 	    append fam [Widget::getoption "$path#SelectFont" -families]
 	}
         eval [list $lbf insert end] $_families($fam)
-        set script "set [list SelectFont::${path}(family)] \[%W curselection\];\
+        set script "set [list ::SelectFont::${path}(family)] \[%W curselection\];\
 		        SelectFont::_update [list $path]"
         bind $lbf <ButtonRelease-1> $script
         bind $lbf <space>           $script
@@ -164,7 +164,7 @@ proc SelectFont::create { path args } {
         ScrolledWindow::setwidget $sw $lbs
         LabelFrame::configure $labf2 -focus $lbs
         eval [list $lbs insert end] $_sizes
-        set script "set [list SelectFont::${path}(size)] \[%W curselection\];\
+        set script "set [list ::SelectFont::${path}(size)] \[%W curselection\];\
 			SelectFont::_update [list $path]"
         bind $lbs <ButtonRelease-1> $script
         bind $lbs <space>           $script
@@ -180,7 +180,7 @@ proc SelectFont::create { path args } {
                 set name [string toupper $name 0]
             }
             checkbutton $subf.$st -text $name \
-                -variable   SelectFont::$path\($st\) \
+                -variable   ::SelectFont::$path\($st\) \
                 -background $bg \
                 -command    [list SelectFont::_update $path]
             bind $subf.$st <Return> break
@@ -231,14 +231,14 @@ proc SelectFont::create { path args } {
         set lbf [ComboBox::create $path.font \
                      -highlightthickness 0 -takefocus 0 -background $bg \
                      -values   $_families($fams) \
-                     -textvariable SelectFont::$path\(family\) \
+                     -textvariable ::SelectFont::$path\(family\) \
                      -editable 0 \
                      -modifycmd [list SelectFont::_update $path]]
         set lbs [ComboBox::create $path.size \
                      -highlightthickness 0 -takefocus 0 -background $bg \
                      -width    4 \
                      -values   $_sizes \
-                     -textvariable SelectFont::$path\(size\) \
+                     -textvariable ::SelectFont::$path\(size\) \
                      -editable 0 \
                      -modifycmd [list SelectFont::_update $path]]
         pack $lbf -side left -anchor w

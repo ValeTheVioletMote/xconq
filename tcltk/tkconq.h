@@ -11,7 +11,6 @@ extern "C" {
 #endif
 
 /* For tcltk 8.4 source compatibility. */
-#define USE_NON_CONST
 
 #ifdef MAC
 #include <tclMacCommonPch.h>
@@ -21,6 +20,8 @@ extern "C" {
 #include <tcl.h>
 #include <tk.h>
 #endif /* MAC */
+
+#include "tkcompat.h"
 
 #ifdef __cplusplus
 }

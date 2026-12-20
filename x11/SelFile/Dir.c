@@ -49,8 +49,8 @@
 int /* NB not tested after conversion to C++ compliance and tidy up. */
 SFcompareEntries(const void *p, const void *q)
 {
-	register char	*r, *s;
-	register char	c1, c2;
+	char	*r, *s;
+	char	c1, c2;
 
 	r = ((SFEntry *)p)->real;
 	s = ((SFEntry *)q)->real;

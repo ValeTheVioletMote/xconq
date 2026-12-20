@@ -5067,8 +5067,8 @@ versioned_files="kernel/version.h pkg/xconq.spec pkg/xconq.nsi"
 
 
 save_CPPFLAGS="$CPPFLAGS"
-save_CFLAGS="$CFLAGS -fpermissive -Wno-write-strings"
-save_CXXFLAGS="$CXXFLAGS -fpermissive -Wno-write-strings"
+save_CFLAGS="$CFLAGS"
+save_CXXFLAGS="$CXXFLAGS"
 
 
 if test "x$x_includes" != "x"; then

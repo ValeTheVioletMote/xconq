@@ -17,7 +17,7 @@
 # ----------------------------------------------------------------------------
 
 # ComboBox uses the 8.3 -listvariable listbox option
-package require Tk 8.3
+package require Tk 8.3-
 
 namespace eval ComboBox {
     Widget::define ComboBox combobox ArrowButton Entry ListBox
