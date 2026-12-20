@@ -1,3 +1,6 @@
+# Build artifacts from ci/
+/out/
+
 # Object files
 *.o
 *.ko

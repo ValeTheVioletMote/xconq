@@ -1,0 +1,27 @@
+# CI build image for the 2024 (a159065) preservation build of Xconq.
+#
+# Ubuntu 18.04 (Bionic, glibc 2.27) is the newest userspace that still
+# carries the era-appropriate toolchain (GCC 7, default -std=gnu++14) and
+# Tcl/Tk 8.6 packages this 2005-era codebase is happy with. Building on
+# this floor keeps the resulting AppImage runnable on any system with
+# glibc >= 2.27, which is the point of the preservation effort: a frozen,
+# working copy of the 2024 game that does not depend on a modern host.
+FROM docker.io/library/ubuntu:18.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential \
+      ca-certificates curl file \
+      tcl-dev tk-dev \
+      libx11-dev libxext-dev libxmu-dev libxaw7-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+# appimagetool packs the staged AppDir into the final AppImage.
+# It ships as an AppImage itself, so it is always run with
+# --appimage-extract-and-run (no FUSE inside containers).
+RUN curl -fL --retry 3 \
+      -o /opt/appimagetool \
+      https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage \
+ && chmod +x /opt/appimagetool
