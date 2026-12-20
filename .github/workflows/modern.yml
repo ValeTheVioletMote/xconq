@@ -1,0 +1,43 @@
+name: Modern Tcl/Tk CI
+
+on:
+  push:
+    branches: [ "modernize" ]
+  pull_request:
+    branches: [ "modernize" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Tcl/Tk 9.0
+            tclconfig: /usr/lib/tcl9.0
+            tkconfig: /usr/lib/tk9.0
+          - name: Tcl/Tk 8.6
+            tclconfig: /usr/lib/tcl8.6
+            tkconfig: /usr/lib/tk8.6
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential git \
+            tcl-dev tk-dev tcl9.0-dev tk9.0-dev libtommath-dev \
+            libx11-dev libxext-dev libxmu-dev libxaw7-dev \
+            xvfb xauth xdotool x11-utils
+      - uses: actions/checkout@v4
+      - name: Configure (${{ matrix.name }})
+        run: |
+          ./configure --prefix=/usr \
+            --with-tclconfig=${{ matrix.tclconfig }} \
+            --with-tkconfig=${{ matrix.tkconfig }}
+      - name: Build Tcl/Tk UI (${{ matrix.name }})
+        run: make all-tkconq CFLAGS="-g -O2" CXXFLAGS="-g -O2"
+      - name: Startup smoke test (${{ matrix.name }})
+        run: ./ci-modern/smoke-test.sh
