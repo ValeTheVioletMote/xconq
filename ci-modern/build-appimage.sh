@@ -1,7 +1,9 @@
 #!/bin/bash
 # Entry point for the modernized build:
-#   1. build the ci-modern/Containerfile (Ubuntu 26.04, Tcl/Tk 9),
-#   2. run ci-modern/inner-build.sh inside it (strict build, smoke test, pack).
+#   1. build the ci-modern/Containerfile (Ubuntu 18.04/glibc 2.27,
+#      Tcl/Tk 9 built from source),
+#   2. run ci-modern/inner-build.sh inside it (strict build, glibc-floor
+#      check, staged-AppDir smoke test, pack).
 #
 # Output lands in <repo>/out/Xconq-modern.AppImage unless overridden:
 #   ci-modern/build-appimage.sh [output-dir]

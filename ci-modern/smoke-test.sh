@@ -6,8 +6,9 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
-if [ ! -x tcltk/xconq ]; then
-    echo "tcltk/xconq is not built" >&2
+xconq=${XCONQ_BIN:-"$root/tcltk/xconq"}
+if [ ! -x "$xconq" ]; then
+    echo "xconq executable not found: $xconq" >&2
     exit 1
 fi
 
@@ -33,7 +34,7 @@ Xvfb "$display" -screen 0 1280x1024x24 >"$tmp/xvfb.log" 2>&1 &
 xpid=$!
 sleep 1
 
-./tcltk/xconq >"$tmp/xconq.log" 2>&1 &
+"$xconq" >"$tmp/xconq.log" 2>&1 &
 pid=$!
 
 if ! timeout 15 xdotool search --sync --onlyvisible --name 'Xconq Welcome' \
