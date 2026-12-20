@@ -27,7 +27,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential git \
+            build-essential ca-certificates git \
             tcl-dev tk-dev tcl9.0-dev tk9.0-dev libtommath-dev \
             libx11-dev libxext-dev libxmu-dev libxaw7-dev \
             xvfb xauth xdotool x11-utils
