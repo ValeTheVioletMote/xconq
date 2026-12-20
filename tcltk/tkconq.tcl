@@ -36,13 +36,10 @@ set mbcolor DarkGray
 # The listbox and scrollable canvas color.
 #set lcolor azure
 set lcolor AntiqueWhite
-# The select color is on all the time on Windows ...
-if { "$tcl_platform(platform)" == "windows" } {
-	set scolor white
-} else {
-	set scolor MediumBlue
-}
-# ... but not for menu item checkmarks.
+# Use the Windows checkbutton color on all platforms so the black
+# checkmark remains legible against the selected-indicator fill.
+set scolor white
+# The select color is only for menu item checkmarks.
 set micolor MediumBlue
 # The foreground color.
 set fgcolor black
