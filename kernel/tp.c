@@ -5249,7 +5249,7 @@ receive_assignment_setting(char *str)
     } else if (strncmp(p, "rename ", 7) == 0) {
 	p += 7;
 	if (!tp_parse_bound_ints(&p, &val, 1)
-	    || val < -1 || val > MAXSIDES) {
+	    || val < -1 || (val >= 0 && val >= length(g_side_lib()))) {
 	    run_warning("Malformed a rename packet \"%s\", ignoring", str);
 	    return;
 	}

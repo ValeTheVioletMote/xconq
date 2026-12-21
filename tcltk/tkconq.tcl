@@ -80,6 +80,8 @@ set firstside_entry 0
 
 set num_avail_side_names 0
 
+set num_select_choices 0
+
 # This global is the id/number of the side using the display.
 
 set dside 0
@@ -1235,6 +1237,57 @@ proc layout_player_list {} {
     .newgame.top config -width $need -height $needheight
 }
 
+# Rebuild the Select menu from the side library when the loaded game
+# provides one, otherwise from the sides currently in the game.
+proc rebuild_select_side_menu {} {
+    global num_select_choices
+
+    if { ![ winfo exists .newgame.top.plbuttons.select.menu ] } {
+	return
+    }
+    set menu .newgame.top.plbuttons.select.menu
+    $menu delete 0 end
+    set num_select_choices 0
+    set numsidelib [ side_lib_size ]
+    if { $numsidelib > 0 } {
+	for { set i 0 } { $i < $numsidelib } { incr i } {
+	    set colbreak 0
+	    if { $i % 25 == 0 } {
+		set colbreak 1
+	    }
+	    $menu add command \
+		    -label "[ side_lib_entry $i ]" \
+		    -command [ list select_side_for_player_cmd $i ] \
+		    -columnbreak $colbreak
+	    incr num_select_choices
+	}
+    } else {
+	set nums [ numsides ]
+	for { set i 1 } { $i <= $nums } { incr i } {
+	    $menu add command \
+		    -label "[ short_side_title $i ]" \
+		    -command [ list select_existing_side_for_player_cmd $i ]
+	    incr num_select_choices
+	}
+    }
+    update_select_button_state
+}
+
+proc update_select_button_state {} {
+    global selected_player
+    global num_select_choices
+
+    if { ![ winfo exists .newgame.top.plbuttons.select ] } {
+	return
+    }
+    if { $selected_player > 0 && $selected_player <= [ numsides ] \
+	     && $num_select_choices > 0 } {
+	.newgame.top.plbuttons.select config -state normal
+    } else {
+	.newgame.top.plbuttons.select config -state disabled
+    }
+}
+
 proc add_player_dialog_items {} {
     global num_avail_side_names
     global selected_player
@@ -1393,6 +1446,15 @@ proc add_player_dialog_items {} {
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
     grid .newgame.top.plbuttons.computer -columnspan 2 -sticky ew -padx 4 -pady 2
+    menubutton .newgame.top.plbuttons.select -text "Select" \
+	    -menu .newgame.top.plbuttons.select.menu \
+	    -borderwidth 2 -relief raised -width 8 \
+	    -bg $bgcolor -highlightbackground $hbcolor \
+	    -activebackground $abcolor \
+	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
+    menu .newgame.top.plbuttons.select.menu -tearoff 0 \
+	    -bg $bgcolor -activebackground $abcolor -fg $fgcolor -activeforeground $afcolor -font $boldfont
+    grid .newgame.top.plbuttons.select -columnspan 2 -sticky ew -padx 4 -pady 2
     button .newgame.top.plbuttons.exchange -text "Exchange" \
 	    -command { exchange_players_cmd } -width 8 -state normal \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
@@ -1435,6 +1497,9 @@ proc add_player_dialog_items {} {
     } else {
 	.newgame.top.plbuttons.sidelib config -state normal    
     }
+    # Populate the player Select menu with the sides available in this
+    # game/variant.
+    rebuild_select_side_menu
     if { !"[ side_ingame 0 ]" } {
 	.newgame.top.plbuttons.indepside config -state disabled
 	.newgame.top.plbuttons.indepconfig config -state disabled
@@ -1521,6 +1586,49 @@ proc exchange_players_cmd {} {
     }
 }
 
+proc select_side_for_player_cmd { n } {
+    global selected_player
+
+    set nums [ numsides ]
+    if { $selected_player <= 0 || $selected_player > $nums } {
+	return
+    }
+    set owner [ side_lib_entry_owner $n ]
+    if { $owner > 0 && $owner <= $nums } {
+	if { $owner == $selected_player } {
+	    return
+	}
+	set newsel [ exchange_players $selected_player $owner ]
+	if { $newsel >= 0 } {
+	    update_player_entry $selected_player
+	    update_player_entry $newsel
+	    select_player $newsel
+	    update_allplayer_buttons
+	}
+    } else {
+	rename_side_for_player $selected_player $n
+	update_player_entry $selected_player
+	update_allplayer_buttons
+    }
+}
+
+proc select_existing_side_for_player_cmd { n } {
+    global selected_player
+
+    set nums [ numsides ]
+    if { $selected_player <= 0 || $selected_player > $nums
+	 || $n < 1 || $n > $nums || $n == $selected_player } {
+	return
+    }
+    set newsel [ exchange_players $selected_player $n ]
+    if { $newsel >= 0 } {
+	update_player_entry $selected_player
+	update_player_entry $newsel
+	select_player $newsel
+	update_allplayer_buttons
+    }
+}
+
 proc select_player { newsel } {
     global num_avail_side_names
     global selected_player
@@ -1593,6 +1701,7 @@ proc select_player { newsel } {
     }
     .newgame.top.plbuttons.computer config -state $state
     .newgame.top.plbuttons.exchange config -state $state
+    update_select_button_state
 }
 
 # Given the index of an assignment, update the side and player info at
@@ -1653,6 +1762,9 @@ proc update_player_entry { i } {
 	    }
 	    .newgame.top.plbuttons.sidelib.menu entryconfig $i -state $sstate
 	}
+    }
+    if { [ side_lib_size ] == 0 } {
+	rebuild_select_side_menu
     }
     layout_player_list
 }

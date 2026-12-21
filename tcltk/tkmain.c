@@ -130,6 +130,7 @@ TclCmdFn tk_listallgames;
 TclCmdFn tk_side_lib_size;
 TclCmdFn tk_side_lib_entry;
 TclCmdFn tk_side_lib_entry_available;
+TclCmdFn tk_side_lib_entry_owner;
 TclCmdFn tk_interpret_variants;
 TclCmdFn tk_set_variant_value;
 TclCmdFn tk_numttypes;
@@ -407,6 +408,7 @@ initial_ui_init(void)
     tcl_cmd("side_lib_size", tk_side_lib_size);
     tcl_cmd("side_lib_entry", tk_side_lib_entry);
     tcl_cmd("side_lib_entry_available", tk_side_lib_entry_available);
+    tcl_cmd("side_lib_entry_owner", tk_side_lib_entry_owner);
     tcl_cmd("interpret_variants", tk_interpret_variants);
     tcl_cmd("set_variant_value", tk_set_variant_value);
     tcl_cmd("numttypes", tk_numttypes);
@@ -672,23 +674,116 @@ tk_side_lib_size(ClientData cldata, Tcl_Interp *interp, int argc, const char *ar
     return TCL_OK;
 }
 
-int
-tk_side_lib_entry(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
+static const char *
+side_lib_entry_label(Obj *entry)
 {
-    int entryi;
-    Obj *entry, *rest, *anelt;
-    const char *name = "?name?";
-
-    entryi = strtol(argv[1], NULL, 10);
-    entry = elt(g_side_lib(), entryi);
+    Obj *rest, *anelt;
+    const char *fallback = NULL, *name = NULL, *noun = NULL;
+    const char *plural = NULL, *adjective = NULL;
 
     for_all_list(entry, rest) {
 	anelt = car(rest);
 	if (consp(anelt) && stringp(cadr(anelt))) {
-	    name = c_string(cadr(anelt));
-	    break;
+	    const char *val = c_string(cadr(anelt));
+	    if (fallback == NULL)
+	      fallback = val;
+	    if (symbolp(car(anelt))) {
+		const char *key = c_string(car(anelt));
+		if (strcmp(key, "name") == 0)
+		  name = val;
+		else if (strcmp(key, "noun") == 0)
+		  noun = val;
+		else if (strcmp(key, "plural-noun") == 0)
+		  plural = val;
+		else if (strcmp(key, "adjective") == 0)
+		  adjective = val;
+	    }
 	}
     }
+    if (name != NULL)
+      return name;
+    if (noun != NULL)
+      return noun;
+    if (plural != NULL)
+      return plural;
+    if (adjective != NULL)
+      return adjective;
+    return fallback;
+}
+
+static int
+parse_side_lib_index(const char *arg, int *entryi)
+{
+    char *endp = NULL;
+    long val;
+
+    if (arg == NULL || *arg == '\0')
+      return FALSE;
+    val = strtol(arg, &endp, 10);
+    if (endp == arg || *endp != '\0')
+      return FALSE;
+    if (val < 0 || val >= length(g_side_lib()))
+      return FALSE;
+    *entryi = (int) val;
+    return TRUE;
+}
+
+static int
+side_matches_name(Side *side, const char *name)
+{
+    if (side == NULL || empty_string(name))
+      return FALSE;
+    return ((side->name && strcmp(side->name, name) == 0)
+	    || (side->noun && strcmp(side->noun, name) == 0)
+	    || (side->pluralnoun && strcmp(side->pluralnoun, name) == 0)
+	    || (side->adjective && strcmp(side->adjective, name) == 0)
+	    || (side->colorscheme && strcmp(side->colorscheme, name) == 0));
+}
+
+static int
+side_matches_lib_entry(Side *side, Obj *entry)
+{
+    Obj *rest, *anelt;
+
+    if (side == NULL)
+      return FALSE;
+    for_all_list(entry, rest) {
+	anelt = car(rest);
+	if (consp(anelt) && stringp(cadr(anelt))
+	    && side_matches_name(side, c_string(cadr(anelt))))
+	  return TRUE;
+    }
+    return FALSE;
+}
+
+static int
+side_lib_entry_owner_id(Obj *entry)
+{
+    Side *side;
+
+    for_all_sides(side) {
+	if (side != indepside && side_matches_lib_entry(side, entry))
+	  return side->id;
+    }
+    return -1;
+}
+
+int
+tk_side_lib_entry(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
+{
+    int entryi;
+    Obj *entry;
+    const char *name = "?name?", *label;
+
+    if (argc < 2 || !parse_side_lib_index(argv[1], &entryi)) {
+	char *rslt = strcpy((char *) Tcl_Alloc(strlen(name)+1), name);
+	Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
+	return TCL_OK;
+    }
+    entry = elt(g_side_lib(), entryi);
+    label = side_lib_entry_label(entry);
+    if (label != NULL)
+      name = label;
 
     char* rslt = strcpy((char *) Tcl_Alloc(strlen(name)+1), name);
     Tcl_SetResult(interp, rslt, TCL_DYNAMIC);
@@ -700,24 +795,27 @@ int
 tk_side_lib_entry_available(ClientData cldata, Tcl_Interp *interp,
 			    int argc, const char *argv[])
 {
-    int entryi, rslt;
-    const char *name;
-    Obj *entry, *rest, *anelt;
+    int entryi;
 
-    entryi = strtol(argv[1], NULL, 10);
-    entry = elt(g_side_lib(), entryi);
-    name = "?name?";
-    rslt = TRUE;
-    for_all_list(entry, rest) {
-	anelt = car(rest);
-	if (consp(anelt) && stringp(cadr(anelt))) {
-	    name = c_string(cadr(anelt));
-	    if (name_in_use(NULL, name))
-	      rslt = FALSE;
-	    break;
-	}
+    if (argc < 2 || !parse_side_lib_index(argv[1], &entryi)) {
+	xconq_set_resultf(interp, "%d", FALSE);
+	return TCL_OK;
     }
-    xconq_set_resultf(interp, "%d", rslt);
+    xconq_set_resultf(interp, "%d",
+		      side_lib_entry_owner_id(elt(g_side_lib(), entryi)) < 0);
+    return TCL_OK;
+}
+
+int
+tk_side_lib_entry_owner(ClientData cldata, Tcl_Interp *interp,
+			int argc, const char *argv[])
+{
+    int entryi, sid = -1;
+
+    if (argc >= 2 && parse_side_lib_index(argv[1], &entryi)) {
+	sid = side_lib_entry_owner_id(elt(g_side_lib(), entryi));
+    }
+    xconq_set_resultf(interp, "%d", sid);
     return TCL_OK;
 }
 
@@ -1310,7 +1408,8 @@ tk_rename_side_for_player(ClientData cldata, Tcl_Interp *interp,
     }
     n = strtol(argv[1], NULL, 10);
     n2 = strtol(argv[2], NULL, 10);
-    if (n < 0 || n > MAXSIDES || n2 < -1 || n2 > MAXSIDES) {
+    if (n < 0 || n > MAXSIDES || n2 < -1
+	|| (n2 >= 0 && n2 >= length(g_side_lib()))) {
 	run_warning("invalid indices in rename_side_for_player");
 	return TCL_OK;
     }
