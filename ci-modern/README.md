@@ -8,9 +8,10 @@ commit `a159065` and tag `0.1.0`.
 ## Layout
 
 - `Containerfile` — the packaging image (Ubuntu 18.04, glibc 2.27). It
-  builds Tcl/Tk 9.0.3 from pinned upstream source archives so the
+  builds Tcl/Tk 9.0.5 from pinned upstream source archives so the
   bundled libraries do not inherit the much newer glibc requirements of
-  a rolling distribution.
+  a rolling distribution. It applies `patches/tk-menubar-double-buffer.patch`
+  so the X11 menubar is redrawn atomically without flicker.
 - `build-appimage.sh` — host-side entry point; builds the image and runs
   the build inside it. Output goes to `../out/Xconq-modern.AppImage`
   (override: pass a directory).
@@ -36,7 +37,7 @@ Requirements: `podman`. No sudo needed — the build runs rootless.
 `.github/workflows/modern.yml` runs the strict build on Ubuntu 26.04 for
 both **Tcl/Tk 9.0** and **Tcl/Tk 8.6** (system libraries), with the
 startup smoke test. The portable AppImage packaging path uses Ubuntu
-18.04 (glibc 2.27) with source-built Tcl/Tk 9.0.3.
+18.04 (glibc 2.27) with source-built Tcl/Tk 9.0.5.
 
 ## Notes
 

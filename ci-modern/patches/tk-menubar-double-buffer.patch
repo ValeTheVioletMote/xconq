@@ -1,0 +1,59 @@
+--- a/generic/tkMenuDraw.c
++++ b/generic/tkMenuDraw.c
+@@ -644,9 +644,11 @@
+     border = Tk_Get3DBorderFromObj(menuPtr->tkwin, menuPtr->borderPtr);
+ 
+     if (menuPtr->menuType == MENUBAR) {
++#ifdef TK_NO_DOUBLE_BUFFERING
+ 	Tk_Fill3DRectangle(tkwin, Tk_WindowId(tkwin), border, borderWidth,
+ 		borderWidth, Tk_Width(tkwin) - 2 * borderWidth,
+ 		Tk_Height(tkwin) - 2 * borderWidth, 0, TK_RELIEF_FLAT);
++#endif
+     }
+ 
+     strictMotif = Tk_StrictMotif(menuPtr->tkwin);
+@@ -659,6 +661,44 @@
+     tkfont = Tk_GetFontFromObj(menuPtr->tkwin, menuPtr->fontPtr);
+     Tk_GetFontMetrics(tkfont, &menuMetrics);
+ 
++#ifndef TK_NO_DOUBLE_BUFFERING
++    if (menuPtr->menuType == MENUBAR) {
++	/*
++	 * Draw the entire menubar into an off-screen pixmap and copy it to
++	 * the screen in one operation.  Redrawing the bar piecemeal (fill
++	 * the background, then copy each entry) makes the menubar items
++	 * flicker while the pointer moves across them.  [Bug 791527]
++	 */
++
++	int winWidth = Tk_Width(tkwin);
++	int winHeight = Tk_Height(tkwin);
++
++	if (winWidth > 0 && winHeight > 0) {
++	    Pixmap pixmap = Tk_GetPixmap(menuPtr->display,
++		    Tk_WindowId(tkwin), winWidth, winHeight,
++		    Tk_Depth(tkwin));
++
++	    Tk_Fill3DRectangle(tkwin, pixmap, border, borderWidth,
++		    borderWidth, winWidth - 2 * borderWidth,
++		    winHeight - 2 * borderWidth, 0, TK_RELIEF_FLAT);
++	    for (index = 0; index < menuPtr->numEntries; index++) {
++		mePtr = menuPtr->entries[index];
++		mePtr->entryFlags &= ~ENTRY_NEEDS_REDISPLAY;
++		TkpDrawMenuEntry(mePtr, pixmap, tkfont, &menuMetrics,
++			mePtr->x, mePtr->y, mePtr->width, mePtr->height,
++			strictMotif, 1);
++	    }
++	    Tk_Draw3DRectangle(tkwin, pixmap, border, 0, 0,
++		    winWidth, winHeight, borderWidth, menuPtr->relief);
++	    XCopyArea(menuPtr->display, pixmap, Tk_WindowId(tkwin),
++		    menuPtr->textGC, 0, 0, (unsigned) winWidth,
++		    (unsigned) winHeight, 0, 0);
++	    Tk_FreePixmap(menuPtr->display, pixmap);
++	}
++	return;
++    }
++#endif /* TK_NO_DOUBLE_BUFFERING */
++
+     /*
+      * Loop through all of the entries, drawing them one at a time.
+      */

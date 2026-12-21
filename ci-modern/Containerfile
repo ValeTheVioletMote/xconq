@@ -2,7 +2,7 @@
 #
 # Ubuntu 18.04 (Bionic, glibc 2.27) is used as the packaging floor so the
 # bundled libraries only require GLIBC symbols available on older and
-# current distributions alike.  Tcl/Tk 9.0.3 is built from source against
+# current distributions alike.  Tcl/Tk 9.0.5 is built from source against
 # this older glibc instead of bundling Ubuntu 26.04's Tcl/Tk libraries
 # (which require GLIBC_2.42).
 FROM docker.io/library/ubuntu:18.04
@@ -18,24 +18,30 @@ RUN apt-get update \
       x11-xserver-utils \
  && rm -rf /var/lib/apt/lists/*
 
-# Build Tcl/Tk 9.0.3 with shared libraries and without the embedded zip
+COPY patches/tk-menubar-double-buffer.patch /tmp/tk-menubar-double-buffer.patch
+
+# Build Tcl/Tk 9.0.5 with shared libraries and without the embedded zip
 # filesystem, so the script libraries are installed as ordinary files that
 # can be relocated inside the AppImage.  Both upstream source archives are
-# pinned by SHA-256.
+# pinned by SHA-256.  The Tk patch draws the whole menubar into an
+# off-screen pixmap before copying it on-screen, avoiding the remaining
+# X11 menubar redraw flicker (Tk bug 791527).
 RUN set -eux; \
     mkdir -p /tmp/tcltk; cd /tmp/tcltk; \
-    curl -fL --retry 3 -o tcl9.0.3.tar.gz \
-      https://github.com/tcltk/tcl/archive/refs/tags/core-9-0-3.tar.gz; \
-    echo "3f7e6a03adeb8e949454f69ca308dcb3eccf6ae9ae01aa24f72ce3c65faf9dc2  tcl9.0.3.tar.gz" | sha256sum -c -; \
-    curl -fL --retry 3 -o tk9.0.3.tar.gz \
-      https://github.com/tcltk/tk/archive/refs/tags/core-9-0-3.tar.gz; \
-    echo "a8a018d50959f8446568053b8031da0dbfb9b9dc3d199c1ed62b42f783cc0b07  tk9.0.3.tar.gz" | sha256sum -c -; \
-    tar -xzf tcl9.0.3.tar.gz; \
-    tar -xzf tk9.0.3.tar.gz; \
-    cd tcl-core-9-0-3/unix; \
+    curl -fL --retry 3 -o tcl9.0.5.tar.gz \
+      https://github.com/tcltk/tcl/archive/refs/tags/core-9-0-5.tar.gz; \
+    echo "be06029d79cdf16fda38ec36f4a35e80a5348558be6d4f5c5ae94f8e029c97a9  tcl9.0.5.tar.gz" | sha256sum -c -; \
+    curl -fL --retry 3 -o tk9.0.5.tar.gz \
+      https://github.com/tcltk/tk/archive/refs/tags/core-9-0-5.tar.gz; \
+    echo "983a1898e2ca285c5317b483bcb493cc6d9d1421a607c5cd7dde2b8b146d7f49  tk9.0.5.tar.gz" | sha256sum -c -; \
+    tar -xzf tcl9.0.5.tar.gz; \
+    tar -xzf tk9.0.5.tar.gz; \
+    cd tk-core-9-0-5; \
+    patch -p1 < /tmp/tk-menubar-double-buffer.patch; \
+    cd ../tcl-core-9-0-5/unix; \
     ./configure --prefix=/opt/tcl9 --enable-shared --disable-zipfs; \
     make -j2; make install; \
-    cd ../../tk-core-9-0-3/unix; \
+    cd ../../tk-core-9-0-5/unix; \
     ./configure --prefix=/opt/tcl9 --with-tcl=/opt/tcl9/lib \
       --enable-shared --disable-zipfs; \
     make -j2; make install; \

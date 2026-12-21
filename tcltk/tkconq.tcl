@@ -3612,7 +3612,7 @@ proc create_map_menus { map } {
 #	    -command [ list execute_long_command $mapn "ai iplayer" ] \
 #	    -variable dside_ai -value "iplayer" -selectcolor $micolor
     $map.menubar.side add check -label "AI May Resign" \
-	    -state active \
+	    -state normal \
 	    -command { toggle_ai_may_resign } \
 	    -variable ai_may_resign -offvalue 0 -onvalue 1 -selectcolor $micolor
     $map.menubar.side add separator
@@ -4001,7 +4001,7 @@ proc adjust_view_menu { map } {
 proc adjust_menu_entry { map menu entryname val } {
     set state disabled
     if { $val } {
-	set state active
+	set state normal
     }
     $map.menubar.$menu entryconfig $entryname -state $state
 }
