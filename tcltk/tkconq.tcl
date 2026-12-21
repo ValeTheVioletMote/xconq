@@ -558,6 +558,29 @@ proc remove_new_game_dialog_items {} {
     pack forget .newgame.top.right
 }
 
+# Widen the new-game info pane when the selected game title is wider
+# than the original fixed-width pane at larger font sizes.  Keep the
+# left list at its current width so its entries stay visible.
+proc layout_new_game_dialog {} {
+    if { ![winfo exists .newgame.top.right.version] } {
+	return
+    }
+    if { ![winfo exists .newgame.top.left] } {
+	return
+    }
+    update idletasks
+    set right .newgame.top.right
+    set needw [expr { max(260, [winfo reqwidth $right.version] + 12) }]
+    if { [winfo width $right] == $needw } {
+	return
+    }
+    set leftw [winfo width .newgame.top.left]
+    $right config -width $needw
+    set topw [expr { max(500, $leftw + $needw) }]
+    .newgame.top config -width $topw
+    update idletasks
+}
+
 # Adjust the right-side elements to reflect the currently-selected
 # game.
 
@@ -628,6 +651,7 @@ proc select_game {} {
     .newgame.top.right.blurb.t insert end $game_blurb($i)
     .newgame.top.right.blurb.t configure -state disabled
     set selected_game_title $game_title($i)
+    layout_new_game_dialog
 }
 
 proc new_game {} {
@@ -1054,6 +1078,158 @@ set selected_player -1
 
 set indepside_up 0
 
+# Lay out the side/player rows from the actual font metrics.  The
+# original hard-coded pixel offsets assume a specific font width and
+# cause adjacent columns to overlap (or spill outside the row outline)
+# when the font differs, so compute column starts from the headers and
+# current row contents instead.
+proc layout_player_list {} {
+    global bigfont titlefont indepside_up
+
+    if { ![winfo exists .newgame.top.f1.f11.c] } {
+	return
+    }
+    if { ![winfo exists .newgame.top.listheadings] } {
+	return
+    }
+    if { ![winfo exists .newgame.top.plbuttons.sidelib.menu] } {
+	return
+    }
+    # Flush pending geometry requests so requested widget sizes below
+    # reflect the widgets that were just configured.
+    update idletasks
+
+    set side_x 40
+    set gap 8
+    array set colw [list \
+	    side [font measure $titlefont "Side"] \
+	    player [font measure $titlefont "Player"] \
+	    aitype [font measure $titlefont "AI"] \
+	    advantage [font measure $titlefont "Adv"]]
+
+    set maxs [ maxsides ]
+    if { $indepside_up } {
+	incr maxs
+    }
+    for { set i 0 } { $i <= $maxs } { incr i } {
+	set sp_entry .newgame.top.f1.f11.c.f2.s$i
+	if { ![winfo exists $sp_entry] } {
+	    continue
+	}
+	foreach tag {side player aitype advantage} {
+	    if { [catch { set txt [ $sp_entry itemcget $tag -text ] }] } {
+		continue
+	    }
+	    if { "$txt" != "" } {
+		set w [font measure $bigfont $txt]
+		if { $w > $colw($tag) } {
+		    set colw($tag) $w
+		}
+	    }
+	}
+    }
+
+    # Keep the original column steps as minimums so the dialog does not
+    # become unnecessarily narrow with the default font, but expand any
+    # column whose actual contents need more room.
+    set side_step [expr { $colw(side) + $gap }]
+    if { $side_step < 136 } {
+	set side_step 136
+    }
+    set player_x [expr { $side_x + $side_step }]
+    set player_step [expr { $colw(player) + $gap }]
+    if { $player_step < 94 } {
+	set player_step 94
+    }
+    set ai_x [expr { $player_x + $player_step }]
+    set ai_step [expr { $colw(aitype) + $gap }]
+    if { $ai_step < 76 } {
+	set ai_step 76
+    }
+    set adv_x [expr { $ai_x + $ai_step }]
+    set innerwidth [expr { $adv_x + $colw(advantage) + 6 }]
+    set maxwidth [expr { $innerwidth + 10 }]
+
+    # Leave enough vertical room for the row font; larger fonts
+    # otherwise draw through the row outline and get clipped.
+    set bf_ascent [font metrics $bigfont -ascent]
+    set bf_descent [font metrics $bigfont -descent]
+    set bf_height [expr { $bf_ascent + $bf_descent }]
+    set setuplineheight [expr { max(30, $bf_height + 6) }]
+    set innerheight [expr { $setuplineheight - 1 }]
+    set emblem_y [expr { max(4, 4 + ($bf_height - 16) / 2) }]
+
+    # Size the scrollable area to the rows that are actually packed
+    # (indepside is only shown on demand).
+    set packed_rows 0
+    foreach child [pack slaves .newgame.top.f1.f11.c.f2] {
+	if { [string match "*.s*" $child] } {
+	    incr packed_rows
+	}
+    }
+    set maxheight [expr { $packed_rows * ($setuplineheight + 2) + 2 }]
+
+    # Align the headings with the corresponding row text.
+    grid columnconfig .newgame.top.listheadings 0 \
+	    -minsize [expr { $side_x - 2 }] -weight 0
+    grid columnconfig .newgame.top.listheadings 1 \
+	    -minsize $side_step -weight 0
+    grid columnconfig .newgame.top.listheadings 2 \
+	    -minsize $player_step -weight 0
+    grid columnconfig .newgame.top.listheadings 3 \
+	    -minsize $ai_step -weight 0
+    grid columnconfig .newgame.top.listheadings 4 \
+	    -minsize $colw(advantage) -weight 0
+
+    set c .newgame.top.f1.f11.c
+    $c config -width $maxwidth -height $maxheight \
+	    -scrollregion [list 0 0 $maxwidth $maxheight]
+    if { [winfo exists .newgame.top.f1.f11.c.f2.dummy] } {
+	.newgame.top.f1.f11.c.f2.dummy config -width $maxwidth
+    }
+
+    for { set i 0 } { $i <= $maxs } { incr i } {
+	set sp_entry .newgame.top.f1.f11.c.f2.s$i
+	if { ![winfo exists $sp_entry] } {
+	    continue
+	}
+	$sp_entry config -width $maxwidth -height $setuplineheight
+	$sp_entry coords outline 32 3 $innerwidth $innerheight
+	$sp_entry coords side $side_x 4
+	$sp_entry coords player $player_x 4
+	$sp_entry coords aitype $ai_x 4
+	$sp_entry coords advantage $adv_x 4
+	if { ![catch { $sp_entry coords emblem 6 $emblem_y }] } {
+	    # (older windows have no tagged emblem item)
+	}
+    }
+
+    # Make sure the enclosing game-setup frame grows when a font or a
+    # long side/player name makes the player list wider.
+    set plbuttons_w [winfo reqwidth .newgame.top.plbuttons]
+    if { $plbuttons_w <= 1 } {
+	set plbuttons_w 160
+    }
+    set need [expr { $maxwidth + 26 + 16 + $plbuttons_w + 8 + 16 }]
+    if { $need < 500 } {
+	set need 500
+    }
+    # Let the dialog grow vertically when larger fonts make the button
+    # column or the player list taller than the original fixed height.
+    set plbuttons_h [winfo reqheight .newgame.top.plbuttons]
+    set needheight [expr { $plbuttons_h + 10 }]
+    set left_need [expr { [winfo reqheight .newgame.top.dummy] + 6 + \
+	    [winfo reqheight .newgame.top.listheadings] + 4 + \
+	    $maxheight + 10 }]
+    if { $left_need > $needheight } {
+	set needheight $left_need
+    }
+    if { $needheight < 370 } {
+	set needheight 370
+    }
+    .newgame.top config -width $need -height $needheight
+}
+
 proc add_player_dialog_items {} {
     global num_avail_side_names
     global selected_player
@@ -1089,12 +1265,14 @@ proc add_player_dialog_items {} {
    	   .newgame.top.listheadings.aitype \
    	   .newgame.top.listheadings.adv -sticky w
    	   
-    # Enforce the same pixel positions as for the text in sp_entry below.
+    # The column positions are computed from the actual font metrics in
+    # layout_player_list below; initialize the grid columns to the old
+    # defaults so the dialog has a sensible size before the first layout.
     grid columnconfig .newgame.top.listheadings 0 -minsize 38 -weight 0
     grid columnconfig .newgame.top.listheadings 1 -minsize 136 -weight 0
     grid columnconfig .newgame.top.listheadings 2 -minsize 94 -weight 0
-    grid columnconfig .newgame.top.listheadings 3 -minsize 68 -weight 0
-    grid columnconfig .newgame.top.listheadings 4 -minsize 6 -weight 0
+    grid columnconfig .newgame.top.listheadings 3 -minsize 76 -weight 0
+    grid columnconfig .newgame.top.listheadings 4 -minsize [font measure $titlefont "Adv"] -weight 0
 
     set bufwidth 10
     set setuplineheight 30
@@ -1131,7 +1309,7 @@ proc add_player_dialog_items {} {
     # We make entries for all sides including the indepside, but we
     # choose whether to pack the indepside based on whether it is
     # active in the game or not.
-    canvas .newgame.top.f1.f11.c.f2.dummy -width $maxwidth -height -3 -borderwidth 0 \
+    canvas .newgame.top.f1.f11.c.f2.dummy -width $maxwidth -height 1 -borderwidth 0 \
 	     -bg $lcolor -highlightbackground $lcolor
     pack .newgame.top.f1.f11.c.f2.dummy -side top -fill x
     for { set i 0 } { $i <= $maxs } { incr i } {
@@ -1147,7 +1325,7 @@ proc add_player_dialog_items {} {
 	$sp_entry create text 270 4 -tag aitype -anchor nw -text "" -font $bigfont -fill $fgcolor
 	$sp_entry create text 346 4 -tag advantage -anchor nw -text "" -font $bigfont -fill $fgcolor
 	imfsample $sp_entry.emblem -width 16 -height 16 -iwidth 16 -iheight 16 -bg $lcolor
-	$sp_entry create window 6 6 -window $sp_entry.emblem -anchor nw
+	$sp_entry create window 6 6 -tag emblem -window $sp_entry.emblem -anchor nw
 	if { $i <= $nums } {
 	    $sp_entry itemconfig outline -width 1 -outline $fgcolor
 	    update_player_entry $i
@@ -1258,6 +1436,7 @@ proc add_player_dialog_items {} {
     }
     set_indepside initial
 
+    layout_player_list
     select_player 1
     update_allplayer_buttons
 }
@@ -1309,6 +1488,7 @@ proc add_player_cmd {} {
     $sp_entry itemconfig player -text ""
     $sp_entry itemconfig aitype -text ""
     $sp_entry itemconfig advantage -text ""
+    layout_player_list
 }
 
 proc rename_side_for_player_cmd { n } {
@@ -1435,6 +1615,7 @@ proc update_player_entry { i } {
     	$sp_entry itemconfig player -text ""
     	$sp_entry itemconfig aitype -text ""
     	$sp_entry itemconfig advantage -text ""
+	layout_player_list
     	return
     }
     # Ersatz images don't exist yet, so skip if none found.
@@ -1468,6 +1649,7 @@ proc update_player_entry { i } {
 	    .newgame.top.plbuttons.sidelib.menu entryconfig $i -state $sstate
 	}
     }
+    layout_player_list
 }
 
 # Set the state of buttons that affect the whole list of side/players.
@@ -1563,12 +1745,8 @@ proc set_indepside { mode } {
 	pack forget $indepside_entry
 	.newgame.top.plbuttons.indepside config -text "Activate"
     }
-    # Recompute the length of the player list.
-    set setuplineheight 30
-    set maxheight [ expr $maxs * ($setuplineheight + 2) + 2 ]
-    set maxwidth 370
-    .newgame.top.f1.f11.c config -width $maxwidth -height $maxheight \
-	    -scrollregion [ list 0 0 $maxwidth $maxheight ]
+    # Recompute the length and width of the player list.
+    layout_player_list
 }
 
 proc popup_indepside_config {} {
@@ -2081,7 +2259,24 @@ proc create_map_window { mapn } {
     		-command "popup_map $map2"
     }	
 
-    create_left_right_panes $map 0.80
+    # Give the right sidebar enough room for the material columns
+    # computed from the actual font metrics, without letting it take
+    # over the map area.
+    set minrightpix [expr { int(0.20 * $mainwid) }]
+    set rightpix $minrightpix
+    if { [ nummtypes ] > 0 } {
+	set needcanvas [ material_list_required_width ]
+	set needpane [expr { $needcanvas + 26 }]
+	if { $needpane > $rightpix } {
+	    set rightpix $needpane
+	}
+    }
+    set maxrightpix [expr { int(0.50 * $mainwid) }]
+    if { $rightpix > $maxrightpix } {
+	set rightpix $maxrightpix
+    }
+    set leftratio [expr { 1.0 - (double($rightpix) / $mainwid) }]
+    create_left_right_panes $map $leftratio
 
     # Set up the left side's subpanes.
 
@@ -2183,7 +2378,9 @@ proc create_map_window { mapn } {
 
     # Set up the right side's subpanes.
 
-    set rightwid [ expr (1.0 - 0.75) * $mainwid ]
+    # Account for the border and scrollbar thickness in the pane
+    # width so that the canvas scroll regions match the visible area.
+    set rightwid [expr { $rightpix - 26 }]
 
     # Create the turn/date pane.
 
@@ -2281,13 +2478,7 @@ proc create_map_window { mapn } {
 
     set numu [ numutypes_available $dside ]
     set numm [ nummtypes ]
-    set utype_entry_height [ expr $utype_icon_size + 4 ]
-    set mtype_entry_height [ expr $mtype_icon_size + 4 ]
-    set listwinheight [ expr $numu * $utype_entry_height ]
-    if { $numm > 0 } {
-    	incr listwinheight $utype_entry_height
-    	incr listwinheight [ expr $numm * $mtype_entry_height ]
-    }
+    set listwinheight [ unitlist_content_height $numu $numm ]
     canvas $map.rightside.listf.unitlist -height $listwinheight \
 	    -scrollregion [ list 0 0 $rightwid $listwinheight ] \
 	    -yscrollcommand "$map.rightside.listf.yscroll set" \
@@ -2444,6 +2635,218 @@ proc fill_in_button_box { mapn buttonbox } {
     pack $buttonbox.rotr -side top
 }
 
+# Compute the x positions of the two treasury material columns from the
+# current font metrics and their texts.  Amounts are right-aligned and
+# names left-aligned, matching the original 40/45 and 120/125 layout
+# when the default font is used.
+proc treasury_column_positions { sidelist } {
+    global stdfont dside
+
+    set numtreas [ numtreasury ]
+    if { $numtreas <= 0 } {
+	return [list 40 45 120 125 125]
+    }
+    set amt1_w 0
+    set name1_w 0
+    set amt2_w 0
+    set name2_w 0
+    for { set j 0 } { $j < $numtreas } { incr j } {
+	set amt "0"
+	set name ""
+	if { $sidelist != "" && [winfo exists $sidelist] } {
+	    catch { set amt [ $sidelist itemcget m$dside,$j -text ] }
+	    catch { set name [ $sidelist itemcget mt$dside,$j -text ] }
+	}
+	if { "$name" == "" } {
+	    catch { set name [ mtype_name [ mtype_actual $j ] ] }
+	}
+	set aw [font measure $stdfont $amt]
+	set nw [font measure $stdfont $name]
+	if { $j % 2 == 0 } {
+	    if { $aw > $amt1_w } { set amt1_w $aw }
+	    if { $nw > $name1_w } { set name1_w $nw }
+	} else {
+	    if { $aw > $amt2_w } { set amt2_w $aw }
+	    if { $nw > $name2_w } { set name2_w $nw }
+	}
+    }
+    set amt1_x [expr { max(40, 4 + $amt1_w) }]
+    set name1_x [expr { $amt1_x + 5 }]
+    set col1_right [expr { $name1_x + $name1_w }]
+    set amt2_x [expr { max(120, $col1_right + 5 + $amt2_w) }]
+    set name2_x [expr { $amt2_x + 5 }]
+    set right [expr { max(125, $name2_x + $name2_w) }]
+    return [list $amt1_x $name1_x $amt2_x $name2_x $right]
+}
+
+# Return the minimum canvas width needed by the side list for the
+# current side/player/score texts and treasury columns.
+proc side_list_required_width { map } {
+    set sidelist $map.rightside.gamef.game
+    if { ![winfo exists $sidelist] } {
+	return 0
+    }
+    set tcols [ treasury_column_positions $sidelist ]
+    set maxright [lindex $tcols 4]
+    set nums [ numsides ]
+    set numscores [ numscorekeepers ]
+    set firstside 1
+    if { [ info exists ::indepside_player ] && "$::indepside_player" != "" } {
+	set firstside 0
+    }
+    for { set i $firstside } { $i <= $nums } { incr i } {
+	foreach tag [list s$i player$i] {
+	    if { [llength [ $sidelist find withtag $tag ]] == 0 } {
+		continue
+	    }
+	    set txt [ $sidelist itemcget $tag -text ]
+	    if { "$txt" == "" } {
+		continue
+	    }
+	    if { [catch { set fnt [ $sidelist itemcget $tag -font ] }] } {
+		set fnt $::stdfont
+	    }
+	    set right [expr { 24 + [font measure $fnt $txt] }]
+	    if { $right > $maxright } {
+		set maxright $right
+	    }
+	}
+	for { set j 1 } { $j <= $numscores } { incr j } {
+	    set tag score$j$i
+	    if { [llength [ $sidelist find withtag $tag ]] == 0 } {
+		continue
+	    }
+	    set txt [ $sidelist itemcget $tag -text ]
+	    if { "$txt" == "" } {
+		continue
+	    }
+	    if { [catch { set fnt [ $sidelist itemcget $tag -font ] }] } {
+		set fnt $::stdfont
+	    }
+	    set right [expr { 24 + [font measure $fnt $txt] }]
+	    if { $right > $maxright } {
+		set maxright $right
+	    }
+	}
+    }
+    return [expr { $maxright + 6 }]
+}
+
+proc _side_canvas_move { c tag x y } {
+    if { [llength [ $c find withtag $tag ]] > 0 } {
+	$c coords $tag $x $y
+    }
+}
+
+proc layout_side_list { map } {
+    global lineheight stdfont boldfont bgcolor fgcolor indepside_player
+
+    set sidelist $map.rightside.gamef.game
+    if { ![winfo exists $sidelist] } {
+	return
+    }
+    set nums [ numsides ]
+    set dside [ dside ]
+    set numtreas [ numtreasury ]
+    set numscores [ numscorekeepers ]
+    if { "$indepside_player" == "" } {
+	set firstside 1
+    } else {
+	set firstside 0
+    }
+    set tcols [ treasury_column_positions $sidelist ]
+    set amt1_x [lindex $tcols 0]
+    set name1_x [lindex $tcols 1]
+    set amt2_x [lindex $tcols 2]
+    set name2_x [lindex $tcols 3]
+    set game_entry_height [expr { (2 + $numscores) * $lineheight + 20 }]
+
+    set sy 0
+    for { set i $firstside } { $i <= $nums } { incr i } {
+	set tsy [expr { $sy + $lineheight }]
+	set tpy [expr { $sy + 2 * $lineheight }]
+	set msy [expr { $sy + floor($lineheight * 0.60) }]
+	set rtop [expr { $sy + 2 * $lineheight + 4 }]
+	set rbot [expr { $sy + 2 * $lineheight + 12 }]
+	_side_canvas_move $sidelist eicon$i 4 $sy
+	_side_canvas_move $sidelist s$i 24 $tsy
+	if { [llength [ $sidelist find withtag sep$i ]] > 0 } {
+	    $sidelist coords sep$i 0 [expr { $sy - 4 }] 2000 [expr { $sy - 4 }]
+	}
+	_side_canvas_move $sidelist player$i 24 $tpy
+	foreach tag [list left$i resv$i] {
+	    if { [llength [ $sidelist find withtag $tag ]] > 0 } {
+		set old [ $sidelist coords $tag ]
+		if { [llength $old] >= 4 } {
+		    $sidelist coords $tag [lindex $old 0] [expr { $rtop + 1 }] \
+			    [lindex $old 2] $rbot
+		}
+	    }
+	}
+	if { [llength [ $sidelist find withtag frame$i ]] > 0 } {
+	    $sidelist coords frame$i 23 $rtop 125 $rbot
+	}
+	for { set j 1 } { $j <= $numscores } { incr j } {
+	    set scy [expr { $sy + (2 + $j) * $lineheight + 15 }]
+	    _side_canvas_move $sidelist score$j$i 24 $scy
+	}
+	if { [llength [ $sidelist find withtag lost$i ]] > 0 } {
+	    set old [ $sidelist coords lost$i ]
+	    if { [llength $old] >= 4 } {
+		$sidelist coords lost$i [lindex $old 0] $msy \
+			[lindex $old 2] $msy
+	    }
+	}
+	if { [llength [ $sidelist find withtag won$i ]] > 0 } {
+	    set old [ $sidelist coords won$i ]
+	    if { [llength $old] >= 2 } {
+		$sidelist coords won$i [lindex $old 0] \
+			[expr { $sy + 22 }]
+	    }
+	}
+	incr sy $game_entry_height
+	if { $numtreas > 0 && $i == $dside } {
+	    set rows [expr { ($numtreas + 1) / 2 }]
+	    set j 0
+	    for { set row 0 } { $row < $rows } { incr row } {
+		set ty [expr { $sy - 4 }]
+		_side_canvas_move $sidelist m$i,$j $amt1_x $ty
+		_side_canvas_move $sidelist mt$i,$j $name1_x $ty
+		incr j
+		if { $j < $numtreas } {
+		    _side_canvas_move $sidelist m$i,$j $amt2_x $ty
+		    _side_canvas_move $sidelist mt$i,$j $name2_x $ty
+		    incr j
+		}
+		incr sy $lineheight
+	    }
+	}
+    }
+    set sr [ $sidelist cget -scrollregion ]
+    set srw [lindex $sr 2]
+    if { $srw <= 1 } {
+	set srw [winfo width $sidelist]
+    }
+    set mainhgt [expr { int(0.90 * [winfo screenheight .]) }]
+    set limith [expr { ($mainhgt * 40) / 100 }]
+    if { $sy > $limith } {
+	set actualh $limith
+    } else {
+	set actualh $sy
+    }
+    if { $actualh < 1 } {
+	set actualh 1
+    }
+    $sidelist config -height $actualh -scrollregion [list 0 0 $srw $sy]
+    if { [winfo exists $map.rightside.turnf.turn] } {
+	$map.rightside.turnf.turn config -height [expr { $lineheight + 4 }]
+    }
+    if { [winfo exists $map.leftside.botside.uf.unitinfo] } {
+	$map.leftside.botside.uf.unitinfo config \
+		-height [expr { 5 * $lineheight + $lineheight / 2 }]
+    }
+}
+
 # This proc adds all the informational elements about each side in the
 # side list.
 
@@ -2467,6 +2870,11 @@ proc fill_in_side_list { map } {
     }
     set sidelist $map.rightside.gamef.game
     set game_entry_height [ expr (2 + $numscores ) * $lineheight + 20 ]
+    set tcols [ treasury_column_positions "" ]
+    set amt1_x [lindex $tcols 0]
+    set name1_x [lindex $tcols 1]
+    set amt2_x [lindex $tcols 2]
+    set name2_x [lindex $tcols 3]
 
     set sy 0
     for { set i $firstside } { $i <= $nums } { incr i } {
@@ -2476,12 +2884,13 @@ proc fill_in_side_list { map } {
 	set rtop [ expr $sy + (2 * $lineheight) + 4 ]
 	set rbot [ expr $sy + (2 * $lineheight) + 12 ]
 	if { $i > $firstside } {
-	    $sidelist create line 0 [ expr $sy - 4 ] 2000 [ expr $sy - 4 ] -fill gray
+	    $sidelist create line 0 [ expr $sy - 4 ] 2000 [ expr $sy - 4 ] \
+		-tag sep$i -fill gray
 	}
 	imfsample $sidelist.e$i -width 16 -height 16 -bg $bgcolor
 	$sidelist.e$i add imf [ side_emblem $i ]
-	$sidelist create window 4 [ expr $sy + 0 ] -window $sidelist.e$i \
-		-anchor nw
+	$sidelist create window 4 [ expr $sy + 0 ] -tag eicon$i \
+		-window $sidelist.e$i -anchor nw
 	$sidelist create text 24 $tsy -tag s$i -anchor sw -font $stdfont -fill $fgcolor
 	$sidelist create text 24 $tpy -tag player$i -anchor sw -font $stdfont -fill $fgcolor
 	# (should make conditional on liveness of side)
@@ -2504,14 +2913,14 @@ proc fill_in_side_list { map } {
 	    set rows [ expr ($numtreas + 1) / 2 ]
 	    set j 0
 	    for { set row 0 } { $row < $rows } { incr row } {
-		$sidelist create text 40 [ expr $sy - 4 ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
-		$sidelist create text 45 [ expr $sy - 4 ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
+		$sidelist create text $amt1_x [ expr $sy - 4 ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
+		$sidelist create text $name1_x [ expr $sy - 4 ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
 			-anchor nw -font $stdfont -fill $fgcolor
 		incr j
 		# Only do second column if sufficient treasury materials.
 		if { $j < $numtreas } {
-		    $sidelist create text 120 [ expr $sy - 4 ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
-		    $sidelist create text 125 [ expr $sy - 4 ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
+		    $sidelist create text $amt2_x [ expr $sy - 4 ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
+		    $sidelist create text $name2_x [ expr $sy - 4 ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
 		    	-anchor nw -font $stdfont -fill $fgcolor
 		    incr j
 		}
@@ -2521,6 +2930,266 @@ proc fill_in_side_list { map } {
     }
 
     $sidelist itemconfig s$dside -font $boldfont
+}
+
+# Compute the horizontal positions of the material columns from the
+# actual font metrics and (when available) the current item texts.
+# The original hard-coded positions (10/110/145/185) overlap with wider
+# fonts and let the column labels run into each other.
+proc material_column_positions { {unitlist ""} } {
+    global stdfont boldfont
+
+    set mat_right [expr { 10 + [font measure $boldfont "Material:"] }]
+    set supply_w [font measure $stdfont "supply"]
+    set prod_w [font measure $stdfont "prod"]
+    set capac_w [font measure $stdfont "capac"]
+    set numm [ nummtypes ]
+    if { $unitlist != "" && [winfo exists $unitlist] } {
+	for { set i 0 } { $i < $numm } { incr i } {
+	    foreach { tag kind } [list \
+		    material$i material supply$i supply \
+		    production$i prod capacity$i capac] {
+		set txt ""
+		catch { set txt [ $unitlist itemcget $tag -text ] }
+		if { "$txt" == "" } {
+		    continue
+		}
+		set w [font measure $stdfont $txt]
+		switch -- $kind {
+		    material {
+			set right [expr { 30 + $w }]
+			if { $right > $mat_right } {
+			    set mat_right $right
+			}
+		    }
+		    supply {
+			if { $w > $supply_w } {
+			    set supply_w $w
+			}
+		    }
+		    prod {
+			if { $w > $prod_w } {
+			    set prod_w $w
+			}
+		    }
+		    capac {
+			if { $w > $capac_w } {
+			    set capac_w $w
+			}
+		    }
+		}
+	    }
+	}
+    } else {
+	for { set i 0 } { $i < $numm } { incr i } {
+	    set w [font measure $stdfont [ mtype_name [ mtype_actual $i ] ]]
+	    set right [expr { 30 + $w }]
+	    if { $right > $mat_right } {
+		set mat_right $right
+	    }
+	}
+    }
+    set gap 6
+    set supply_x [expr { $mat_right + $gap + $supply_w }]
+    set prod_x [expr { $supply_x + $gap + $prod_w }]
+    set capac_x [expr { $prod_x + $gap + $capac_w }]
+    return [list $mat_right $supply_x $prod_x $capac_x]
+}
+
+# Return the minimum canvas width needed by the material section.
+proc material_list_required_width { {unitlist ""} } {
+    set pos [ material_column_positions $unitlist ]
+    set capac_x [lindex $pos 3]
+    # Leave right padding plus a little slack for numeric values that
+    # change during the game.
+    return [expr { $capac_x + 14 }]
+}
+
+# Move the material column headers and values to the computed x
+# positions each time their contents or the fonts change.
+proc layout_material_list { map } {
+    set unitlist $map.rightside.listf.unitlist
+    if { ![winfo exists $unitlist] } {
+	return
+    }
+    update_map_sidebar_width $map
+    set pos [ material_column_positions $unitlist ]
+    set supply_x [lindex $pos 1]
+    set prod_x [lindex $pos 2]
+    set capac_x [lindex $pos 3]
+
+    foreach { tag x } [list supply $supply_x production $prod_x \
+			   capacity $capac_x] {
+	if { ![catch { set xy [ $unitlist coords $tag ] }] && \
+		[llength $xy] >= 2 } {
+	    $unitlist coords $tag $x [lindex $xy 1]
+	}
+    }
+    set numm [ nummtypes ]
+    for { set i 0 } { $i < $numm } { incr i } {
+	foreach { tag x } [list supply$i $supply_x \
+				   production$i $prod_x capacity$i $capac_x] {
+	    if { ![catch { set xy [ $unitlist coords $tag ] }] && \
+		    [llength $xy] >= 2 } {
+		$unitlist coords $tag $x [lindex $xy 1]
+	    }
+	}
+    }
+}
+
+# Compute the vertical metrics used by the unit and material lists from
+# the actual fonts.  The original fixed row heights clip text at the top
+# of the list and let adjacent rows overlap when larger fonts are used.
+proc unitlist_layout_metrics {} {
+    global stdfont boldfont utype_icon_size mtype_icon_size
+
+    set asc [font metrics $stdfont -ascent]
+    set dsc [font metrics $stdfont -descent]
+    set text_h [expr { $asc + $dsc }]
+    set line_h [expr { $text_h + 1 }]
+    set bold_h [expr { [font metrics $boldfont -ascent] + \
+	    [font metrics $boldfont -descent] }]
+    set utype_row_h [expr { max($utype_icon_size + 4, $text_h + $line_h + 2) }]
+    set mtype_row_h [expr { max($mtype_icon_size + 4, $text_h + 2) }]
+    set header_gap [expr { max($bold_h, $text_h) + 4 }]
+    return [list $utype_row_h $mtype_row_h $header_gap $text_h $line_h $bold_h]
+}
+
+proc unitlist_content_height { numu numm } {
+    set metrics [unitlist_layout_metrics]
+    set uh [lindex $metrics 0]
+    set mh [lindex $metrics 1]
+    set hg [lindex $metrics 2]
+    set h [expr { 1 + $numu * $uh }]
+    if { $numm > 0 } {
+	incr h $hg
+	incr h [expr { $numm * $mh }]
+    }
+    return [expr { $h + 2 }]
+}
+
+# Widen an existing map's right sidebar if a font preference change makes
+# the material columns wider than the current canvas.
+proc update_map_sidebar_width { map } {
+    if { ![winfo exists $map] } {
+	return
+    }
+    set canvas $map.rightside.listf.unitlist
+    if { ![winfo exists $canvas] } {
+	return
+    }
+    set curwidth [winfo width $canvas]
+    if { $curwidth <= 1 } {
+	return
+    }
+    set needcanvas 0
+    if { [nummtypes] > 0 } {
+	set needcanvas [material_list_required_width $canvas]
+    }
+    set sidelist_need [side_list_required_width $map]
+    if { $sidelist_need > $needcanvas } {
+	set needcanvas $sidelist_need
+    }
+    if { $needcanvas <= $curwidth } {
+	return
+    }
+    set mainwid [winfo width $map]
+    if { $mainwid <= 1 } {
+	return
+    }
+    set needpane [expr { $needcanvas + 26 }]
+    set maxrightpix [expr { int(0.50 * $mainwid) }]
+    if { $needpane > $maxrightpix } {
+	set needpane $maxrightpix
+    }
+    if { $needpane <= $curwidth + 26 } {
+	return
+    }
+    set leftratio [expr { 1.0 - (double($needpane) / $mainwid) }]
+    place $map.leftside -relwidth $leftratio
+    place $map.rightside -relwidth [expr { 1.0 - $leftratio }]
+    place $map.grip -relx $leftratio
+    set newwid [expr { $needpane - 26 }]
+    foreach c [list $map.rightside.gamef.game $canvas] {
+	if { [winfo exists $c] } {
+	    set sr [ $c cget -scrollregion ]
+	    if { [llength $sr] >= 4 } {
+		$c config -scrollregion [list 0 0 $newwid [lindex $sr 3]]
+	    }
+	}
+    }
+    update idletasks
+}
+
+# This proc adds all the informational elements about each unit type.
+
+proc layout_unit_type_list { map } {
+    global utype_icon_size mtype_icon_size
+    global dside
+
+    set unitlist $map.rightside.listf.unitlist
+    if { ![winfo exists $unitlist] } {
+	return
+    }
+    set metrics [unitlist_layout_metrics]
+    set utype_row_h [lindex $metrics 0]
+    set mtype_row_h [lindex $metrics 1]
+    set header_gap [lindex $metrics 2]
+    set text_h [lindex $metrics 3]
+    set line_h [lindex $metrics 4]
+    set bold_h [lindex $metrics 5]
+
+    set pos [ material_column_positions $unitlist ]
+    set supply_x [lindex $pos 1]
+    set prod_x [lindex $pos 2]
+    set capac_x [lindex $pos 3]
+
+    set sy 1
+    set numu [ numutypes_available $dside ]
+    for { set i 0 } { $i < $numu } { incr i } {
+	set icon_y [expr { $sy + ($utype_row_h - $utype_icon_size) / 2 }]
+	set text_pad [expr { ($utype_row_h - ($text_h + $line_h)) / 2 }]
+	set tsy [expr { $sy + $text_pad + $text_h }]
+	set tsy2 [expr { $tsy + $line_h }]
+	_side_canvas_move $unitlist uicon$i 4 $icon_y
+	_side_canvas_move $unitlist u$i [expr { $utype_icon_size + 12 }] $tsy
+	_side_canvas_move $unitlist name$i [expr { $utype_icon_size + 24 }] $tsy
+	_side_canvas_move $unitlist n$i [expr { $utype_icon_size + 42 }] $tsy2
+	_side_canvas_move $unitlist i$i [expr { $utype_icon_size + 44 }] $tsy2
+	set rtop [expr { $icon_y - 1 }]
+	set rbot [expr { $icon_y + $utype_icon_size + 1 }]
+	if { [llength [ $unitlist find withtag rect$i ]] > 0 } {
+	    $unitlist coords rect$i 3 $rtop [expr { $utype_icon_size + 5 }] $rbot
+	}
+	incr sy $utype_row_h
+    }
+    set numm [ nummtypes ]
+    if { $numm > 0 } {
+	set hdr_top [expr { $sy + 2 }]
+	set hdr_bottom [expr { $hdr_top + max($bold_h, $text_h) }]
+	_side_canvas_move $unitlist material 10 $hdr_bottom
+	_side_canvas_move $unitlist supply $supply_x $hdr_bottom
+	_side_canvas_move $unitlist production $prod_x $hdr_bottom
+	_side_canvas_move $unitlist capacity $capac_x $hdr_bottom
+	incr sy $header_gap
+	for { set i 0 } { $i < $numm } { incr i } {
+	    set icon_y [expr { $sy + ($mtype_row_h - $mtype_icon_size) / 2 }]
+	    set tsy [expr { $sy + ($mtype_row_h + $text_h) / 2 }]
+	    _side_canvas_move $unitlist micon$i 10 $icon_y
+	    _side_canvas_move $unitlist material$i 30 $tsy
+	    _side_canvas_move $unitlist supply$i $supply_x $tsy
+	    _side_canvas_move $unitlist production$i $prod_x $tsy
+	    _side_canvas_move $unitlist capacity$i $capac_x $tsy
+	    incr sy $mtype_row_h
+	}
+    }
+    set total [ unitlist_content_height $numu $numm ]
+    set sr [ $unitlist cget -scrollregion ]
+    set srw [lindex $sr 2]
+    if { $srw <= 1 } {
+	set srw [winfo width $unitlist]
+    }
+    $unitlist config -scrollregion [list 0 0 $srw $total] -height $total
 }
 
 # This proc adds all the informational elements about each unit type.
@@ -2535,11 +3204,8 @@ proc fill_in_unit_type_list { map } {
     set unitlist $map.rightside.listf.unitlist
 
     set sy 1
-    set utype_entry_height [ expr $utype_icon_size + 4 ]
     set numu [ numutypes_available $dside ]
     for { set i 0 } { $i < $numu } { incr i } {
-	# Compute the y position of text items.
-	set tsy [ expr $sy + $utype_icon_size / 2 ]
 	imfsample $unitlist.u$i -width 32 -iwidth 32 -height 32 -iheight 32 \
 		-bg $bgcolor
 #	whelp $unitlist.u$i "name$i"
@@ -2548,49 +3214,41 @@ proc fill_in_unit_type_list { map } {
 	# as an image; instead declare as the "emblem".
 	$unitlist.u$i add imf [ side_emblem $dside ]
 	$unitlist.u$i emblem 1
-	$unitlist create window 4 $sy -window $unitlist.u$i -anchor nw
-	$unitlist create text [ expr $utype_icon_size + 12 ] $tsy -tag u$i \
+	$unitlist create window 0 0 -tag uicon$i -window $unitlist.u$i -anchor nw
+	$unitlist create text 0 0 -tag u$i \
 		-anchor s -font $stdfont -fill $fgcolor
-	$unitlist create text [ expr $utype_icon_size + 24 ] $tsy -tag name$i \
+	$unitlist create text 0 0 -tag name$i \
 		-anchor sw -font $stdfont -fill $fgcolor
-	set tsy [ expr $sy + $utype_icon_size / 2 + $lineheight ]
-	$unitlist create text [ expr $utype_icon_size + 42 ] $tsy -tag n$i \
+	$unitlist create text 0 0 -tag n$i \
 		-anchor se -font $stdfont -fill $fgcolor
-	$unitlist create text [ expr $utype_icon_size + 44 ] $tsy -tag i$i \
+	$unitlist create text 0 0 -tag i$i \
 		-anchor sw -font $stdfont -fill $fgcolor
-	set rtop [ expr $sy - 1 ]
-	set rbot [ expr $sy + $utype_icon_size + 1 ]
-	$unitlist create rect 3 $rtop [ expr $utype_icon_size + 5 ] $rbot \
+	$unitlist create rect 3 0 5 0 \
 		-tag rect$i -outline $bgcolor
-	incr sy $utype_entry_height
     }
-    set mtype_entry_height [ expr $mtype_icon_size + 4 ]
     set numm [nummtypes ]
     if { $numm > 0 } {
-	set tsy [ expr $sy + $utype_icon_size / 2 + 6 ]
-	$unitlist create text 10 $tsy -tag material -anchor sw -font $boldfont -fill $fgcolor -text "Material:"
-	$unitlist create text 110 $tsy -tag supply -anchor se -font $stdfont -fill $fgcolor -text "supply"
-	$unitlist create text 145 $tsy -tag production -anchor se -font $stdfont -fill $fgcolor -text "prod"
-	$unitlist create text 185 $tsy -tag capacity -anchor se -font $stdfont -fill $fgcolor -text "capac"
-	incr sy $utype_entry_height
+	$unitlist create text 0 0 -tag material -anchor sw -font $boldfont -fill $fgcolor -text "Material:"
+	$unitlist create text 0 0 -tag supply -anchor se -font $stdfont -fill $fgcolor -text "supply"
+	$unitlist create text 0 0 -tag production -anchor se -font $stdfont -fill $fgcolor -text "prod"
+	$unitlist create text 0 0 -tag capacity -anchor se -font $stdfont -fill $fgcolor -text "capac"
 	for { set i 0 } { $i < $numm } { incr i } {
-		set tsy [ expr $sy + $mtype_icon_size / 2  ]
-		imfsample $unitlist.m$i -width 16 -iwidth 16 \
-		    -height 16 -iheight 16 -bg $bgcolor
-		$unitlist.m$i add imf [ m_image_name $i ]
-		$unitlist create window 10 [ expr $sy - 8 ] \
-		    -window $unitlist.m$i -anchor nw	
-		$unitlist create text 30 $tsy -tag material$i \
-			-anchor sw -font $stdfont -fill $fgcolor
-		$unitlist create text 110 $tsy -tag supply$i \
-			-anchor se -font $stdfont -fill $fgcolor
-		$unitlist create text 145 $tsy -tag production$i \
-			-anchor se -font $stdfont -fill $fgcolor
-		$unitlist create text 185 $tsy -tag capacity$i \
-			-anchor se -font $stdfont -fill $fgcolor
-		incr sy $mtype_entry_height
+	    imfsample $unitlist.m$i -width 16 -iwidth 16 \
+		-height 16 -iheight 16 -bg $bgcolor
+	    $unitlist.m$i add imf [ m_image_name $i ]
+	    $unitlist create window 0 0 \
+		-tag micon$i -window $unitlist.m$i -anchor nw
+	    $unitlist create text 0 0 -tag material$i \
+		-anchor sw -font $stdfont -fill $fgcolor
+	    $unitlist create text 0 0 -tag supply$i \
+		-anchor se -font $stdfont -fill $fgcolor
+	    $unitlist create text 0 0 -tag production$i \
+		-anchor se -font $stdfont -fill $fgcolor
+	    $unitlist create text 0 0 -tag capacity$i \
+		-anchor se -font $stdfont -fill $fgcolor
 	}
-    }    	
+    }
+    layout_unit_type_list $map
 }
 
 # The following collection of flags govern what is enabled and disabled
@@ -3678,6 +4336,7 @@ proc update_game_side_info { s str str2 everingame beforestart ingame status } {
 		$sidelist raise lost$s
 	    }
 	}
+	update_map_sidebar_width $map_widget($i)
     }
 }
 
@@ -3687,6 +4346,7 @@ proc update_game_side_score { which str } {
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set game $map_widget($i).rightside.gamef.game
 	$game itemconfig $which -text $str
+	update_map_sidebar_width $map_widget($i)
     }
 }
 
@@ -3730,6 +4390,8 @@ proc update_side_treasury { s j amt } {
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set game $map_widget($i).rightside.gamef.game
 	$game itemconfig m$s,$j -text $amt
+	update_map_sidebar_width $map_widget($i)
+	layout_side_list $map_widget($i)
     }
 }
 
@@ -3775,6 +4437,7 @@ proc update_unitlist_material { n str } {
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set unitlist $map_widget($i).rightside.listf.unitlist
 	$unitlist itemconfig material$n -text $str
+	layout_material_list $map_widget($i)
     }
 }
 
@@ -3784,6 +4447,7 @@ proc update_unitlist_supply { n str } {
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set unitlist $map_widget($i).rightside.listf.unitlist
 	$unitlist itemconfig supply$n -text $str
+	layout_material_list $map_widget($i)
     }
 }
 
@@ -3793,6 +4457,7 @@ proc update_unitlist_production { n str } {
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set unitlist $map_widget($i).rightside.listf.unitlist
 	$unitlist itemconfig production$n -text $str
+	layout_material_list $map_widget($i)
     }
 }
 
@@ -3802,6 +4467,7 @@ proc update_unitlist_capacity { n str } {
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set unitlist $map_widget($i).rightside.listf.unitlist
 	$unitlist itemconfig capacity$n -text $str
+	layout_material_list $map_widget($i)
      }
  }
  
@@ -5117,6 +5783,7 @@ proc ok_preferences {} {
     global prefs newprefs
     global nummaps map_widget
     global stdfont bigfont boldfont titlefont hugefont
+    global lineheight
 
     set nums [ numsides ]
     set dside [ dside ]
@@ -5147,6 +5814,9 @@ proc ok_preferences {} {
 	    set titlefont [ list "-family" $prefs(font_family) \
 		    "-size" [ expr $prefs(font_size) + 2 ] "-weight" "bold" ]
     }
+    set asc [font metrics $stdfont -ascent]
+    set dsc [font metrics $stdfont -descent]
+    set lineheight [expr { $asc + $dsc + 1 }]
     # Update existing map windows that use text.
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set map $map_widget($i)
@@ -5209,6 +5879,10 @@ proc ok_preferences {} {
 		$unitlist itemconfig production$j -font $stdfont
 		$unitlist itemconfig capacity$j -font $stdfont
 	}
+	update_map_sidebar_width $map
+	layout_side_list $map
+	layout_unit_type_list $map
+	layout_material_list $map
     }
     # Update fonts in the help window.
     if { [ winfo exists .help ] } {
@@ -5220,6 +5894,10 @@ proc ok_preferences {} {
 	.help.bot.topics.list config -font $stdfont
 	.help.bot.t.txt config -font $stdfont
 	.help.bot.t.txt tag config heading -font $titlefont
+	layout_help_dialog
+	if { [winfo ismapped .help] } {
+	    center_above_curmap .help
+	}
     }
     # Update fonts in the scores window.
     if { [ winfo exists .scores ] } {
@@ -5462,10 +6140,10 @@ proc popup_help_dialog {} {
     }
 
     if { [ winfo exists .help ] } {
-	# Kick the window manager awake.
+	# Re-layout in case the font preferences changed while hidden.
 	wm withdraw .help
-	wm deiconify .help
-	focus -force .help
+	layout_help_dialog
+	center_above_curmap .help
 	return
     }
 
@@ -5550,7 +6228,50 @@ proc popup_help_dialog {} {
     help_goto "map"
     # But scroll to the head of the list.
     .help.bot.topics.list see 0				
+    layout_help_dialog
     center_above_curmap .help
+}
+
+# Keep the help window within the map/screen bounds when a larger font
+# makes its requested size exceed the available area.  The text panes
+# already have scrollbars, so reducing their requested width/height only
+# changes how much is shown at once.
+proc layout_help_dialog {} {
+    if { ![winfo exists .help.bot.t.txt] } {
+	return
+    }
+    set txt .help.bot.t.txt
+    set base_width 60
+    set base_height 30
+    set maxw [expr { int(0.95 * [winfo screenwidth .help]) }]
+    set maxh [expr { int(0.90 * [winfo screenheight .help]) }]
+
+    $txt config -width $base_width -height $base_height
+    update idletasks
+
+    set fnt [ $txt cget -font ]
+    set charw [font measure $fnt "0"]
+    if { $charw <= 0 } {
+	set charw 1
+    }
+    if { [winfo reqwidth .help] > $maxw } {
+	set avail [expr { $maxw - [winfo reqwidth .help.bot.topics] - 50 }]
+	set chars [expr { max(20, $avail / $charw) }]
+	if { $chars < $base_width } {
+	    $txt config -width $chars
+	}
+	update idletasks
+    }
+    if { [winfo reqheight .help] > $maxh } {
+	set txth [winfo reqheight $txt]
+	set other [expr { [winfo reqheight .help] - $txth }]
+	set availh [expr { max(1, $maxh - $other) }]
+	set lines [expr { max(5, ($availh * $base_height) / max(1, $txth)) }]
+	if { $lines < $base_height } {
+	    $txt config -height $lines
+	}
+	update idletasks
+    }
 }
 
 # Dig up the selected topic and go to that node.
