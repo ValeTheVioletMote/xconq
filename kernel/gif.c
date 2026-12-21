@@ -12,6 +12,7 @@
 #include "misc.h"
 #include "lisp.h"
 #include "imf.h"
+#include <limits.h>
 
 /* Fake defns. */
 
@@ -26,6 +27,8 @@
 #define CM_BLUE                2
 
 #define        MAX_LWZ_BITS            12
+#define        MAX_GIF_PIXELS          (16u * 1024u * 1024u)
+#define        LWZ_STACK_SIZE          ((1 << MAX_LWZ_BITS) * 2)
 
 #define INTERLACE              0x40
 #define LOCALCOLORMAP  0x80
@@ -65,7 +68,10 @@ static int DoExtension( FILE *fd, int label );
 static int GetDataBlock( FILE *fd, unsigned char  *buf );
 static int GetCode( FILE *fd, int code_size, int flag );
 static int LWZReadByte( FILE *fd, int flag, int input_code_size );
-static int ReadImage( FILE *fd, int len, int height, int gray, int interlace, int ignore, char **rawdata );
+static int ReadImage( FILE *fd, int len, int height, int gray, int interlace, int ignore, char **rawdata, int numcolors );
+
+static int GifImageWidth = 0;
+static int GifImageHeight = 0;
 
 static int get_gif_from_file(FileImage *fimg, FILE *fp);
 
@@ -79,12 +85,19 @@ get_gif(FileImage *fimg)
     LibraryPath *p;
     FILE *fp;
 
+    if (fimg == NULL || empty_string(fimg->name)
+	|| !xconq_valid_filename(fimg->name))
+      return FALSE;
     /* First try a sibling images dir in case we opened a game 
     file from a non-standard location. */
 #ifdef MAC
-    sprintf(fallback, "::images:%s", fimg->name);
+    if (snprintf(fallback, sizeof(fallback), "::images:%s",
+		 fimg->name) >= (int) sizeof(fallback))
+      return FALSE;
 #else
-    sprintf(fallback, "../images/%s", fimg->name);
+    if (snprintf(fallback, sizeof(fallback), "../images/%s",
+		 fimg->name) >= (int) sizeof(fallback))
+      return FALSE;
 #endif    
     if ((fp = open_file(fallback, "rb")) != NULL) {
 	rslt = get_gif_from_file(fimg, fp);
@@ -93,7 +106,9 @@ get_gif(FileImage *fimg)
     }
     /* Then look in the standard locations. */
     for_all_library_paths(p) {
-	make_pathname(p->path, fimg->name, "", spbuf);
+	if (!xconq_make_pathname(p->path, fimg->name, "", spbuf,
+				 BUFSIZE))
+	  continue;
 	if ((fp = open_file(spbuf, "rb")) != NULL) {
 	    rslt = get_gif_from_file(fimg, fp);
 	    fclose(fp);
@@ -106,19 +121,37 @@ get_gif(FileImage *fimg)
 int
 get_gif_from_file(FileImage *fimg, FILE *fp)
 {
-    char *rawdata;
-    int rslt, i, j, numcolors, rawpal[1024];
+    char *rawdata = NULL;
+    int rslt, i, j, numcolors = 0, rawpal[1024];
     int blacki = -1;
+    size_t total;
 
-    rslt = ReadGIF(fp, 1, &numcolors, rawpal, &rawdata);
-    if (rslt == 0)
+    if (fimg == NULL || fp == NULL)
       return FALSE;
-    fimg->width = GifScreen.Width;  fimg->height = GifScreen.Height;
+    memset(rawpal, 0, sizeof(rawpal));
+    rslt = ReadGIF(fp, 1, &numcolors, rawpal, &rawdata);
+    if (rslt == 0 || rawdata == NULL
+	|| numcolors < 1 || numcolors > MAXCOLORMAPSIZE
+	|| GifImageWidth < 1 || GifImageWidth > SHRT_MAX
+	|| GifImageHeight < 1 || GifImageHeight > SHRT_MAX) {
+	free(rawdata);
+	return FALSE;
+    }
+    total = (size_t) GifImageWidth * (size_t) GifImageHeight;
+    if (total == 0 || total > MAX_GIF_PIXELS) {
+	free(rawdata);
+	return FALSE;
+    }
+    fimg->width = (short) GifImageWidth;
+    fimg->height = (short) GifImageHeight;
+    fimg->data_size = (int) total;
     fimg->data = rawdata;
     /* Collect the transparent colors. */
     fimg->transparent = (char *) xmalloc(12);
     fimg->transparent[0] = rawdata[0];
     for (i = 1; i < 12; ++i) {
+	if ((size_t) (2 * i) >= total)
+	  break;
 	if (rawdata[2 * i] != fimg->transparent[0])
 	  fimg->transparent[i] = rawdata[2 * i];
 	else
@@ -133,7 +166,7 @@ get_gif_from_file(FileImage *fimg, FILE *fp)
 	}
     }
     fimg->numcolors = numcolors;
-    fimg->palette = (int *) xmalloc(4 * fimg->numcolors * sizeof(int));
+    fimg->palette = (int *) xmalloc(257 * 4 * sizeof(int));
     for (i = 0; i < numcolors; ++i) {
 	fimg->palette[4*i] = i;
 	for (j = 1; j < 4; ++j)
@@ -155,6 +188,9 @@ ReadGIF(FILE *fd, int imageNumber, int *numcolsp, int *rawpal, char **rawdata)
        char            version[4];
        int rslt;
 
+       *rawdata = NULL;
+       *numcolsp = 0;
+       GifImageWidth = GifImageHeight = 0;
        if (! ReadOK(fd,buf,6)) {
 	 init_warning("error reading magic number" );
 	 return FALSE;
@@ -180,6 +216,12 @@ ReadGIF(FILE *fd, int imageNumber, int *numcolsp, int *rawpal, char **rawdata)
 
        GifScreen.Width           = LM_to_uint(buf[0],buf[1]);
        GifScreen.Height          = LM_to_uint(buf[2],buf[3]);
+       if (GifScreen.Width == 0 || GifScreen.Height == 0
+	   || GifScreen.Width > SHRT_MAX || GifScreen.Height > SHRT_MAX) {
+	 init_warning("bogus GIF dimensions %ux%u",
+		      GifScreen.Width, GifScreen.Height);
+	 return FALSE;
+       }
        GifScreen.BitPixel        = 2<<(buf[4]&0x07);
        GifScreen.ColorResolution = (((buf[4]&0x70)>>3)+1);
        GifScreen.Background      = buf[5];
@@ -208,9 +250,11 @@ ReadGIF(FILE *fd, int imageNumber, int *numcolsp, int *rawpal, char **rawdata)
 	 }
 
                if (c == ';') {         /* GIF terminator */
-                       if (imageCount < imageNumber)
+                       if (imageCount < imageNumber) {
                                init_warning("only %d image%s found in file",
                                         imageCount, imageCount>1?"s":"" );
+			       return FALSE;
+		       }
                        return 1;
                }
 
@@ -219,7 +263,8 @@ ReadGIF(FILE *fd, int imageNumber, int *numcolsp, int *rawpal, char **rawdata)
 		   init_warning("EOF / read error on extention function code");
 		   return FALSE;
 		 }
-		 DoExtension(fd, c);
+		 if (!DoExtension(fd, c))
+		   return FALSE;
 		 continue;
                }
 
@@ -249,7 +294,7 @@ ReadGIF(FILE *fd, int imageNumber, int *numcolsp, int *rawpal, char **rawdata)
 			   grayScale,
 			   BitSet(buf[8], INTERLACE),
 			   imageCount != imageNumber,
-			   rawdata);
+			   rawdata, bitPixel);
 		 if (rslt == FALSE)
 		   return FALSE;
 		 {
@@ -265,7 +310,7 @@ ReadGIF(FILE *fd, int imageNumber, int *numcolsp, int *rawpal, char **rawdata)
                                  GifScreen.GrayScale,
                                  BitSet(buf[8], INTERLACE),
 				 imageCount != imageNumber,
-				 rawdata);
+				 rawdata, GifScreen.BitPixel);
 		 if (rslt == FALSE)
 		   return FALSE;
 		       {
@@ -288,11 +333,18 @@ ReadColorMap(FILE *fd, int number, unsigned char buffer[3][MAXCOLORMAPSIZE], int
        unsigned char   rgb[3];
        int             flag;
 
+       if (number < 1 || number > MAXCOLORMAPSIZE) {
+	 init_warning("invalid colormap size %d", number);
+	 return TRUE;
+       }
+       memset(buffer, 0, 3 * MAXCOLORMAPSIZE);
        flag = TRUE;
 
        for (i = 0; i < number; ++i) {
-               if (! ReadOK(fd, rgb, sizeof(rgb)))
+               if (! ReadOK(fd, rgb, sizeof(rgb))) {
                        init_warning("bad colormap" );
+		       return TRUE;
+	       }
 
                buffer[CM_RED][i] = rgb[0] ;
                buffer[CM_GREEN][i] = rgb[1] ;
@@ -312,71 +364,55 @@ ReadColorMap(FILE *fd, int number, unsigned char buffer[3][MAXCOLORMAPSIZE], int
 static int
 DoExtension(FILE *fd, int label)
 {
-       static char     buf[256];
-       const char            *str;
+       unsigned char   buf[257];
+       const char      *str;
+       int             n;
 
+       memset(buf, 0, sizeof(buf));
        switch (label) {
        case 0x01:              /* Plain Text Extension */
                str = "Plain Text Extension";
-#ifdef notdef
-               if (GetDataBlock(fd, (unsigned char*) buf) == 0)
-                       ;
-
-               lpos   = LM_to_uint(buf[0], buf[1]);
-               tpos   = LM_to_uint(buf[2], buf[3]);
-               width  = LM_to_uint(buf[4], buf[5]);
-               height = LM_to_uint(buf[6], buf[7]);
-               cellw  = buf[8];
-               cellh  = buf[9];
-               foreground = buf[10];
-               background = buf[11];
-
-               while (GetDataBlock(fd, (unsigned char*) buf) != 0) {
-                       PPM_ASSIGN(image[ypos][xpos],
-                                       cmap[CM_RED][v],
-                                       cmap[CM_GREEN][v],
-                                       cmap[CM_BLUE][v]);
-                       ++index;
-               }
-
-               return FALSE;
-#else
                break;
-#endif
        case 0xff:              /* Application Extension */
                str = "Application Extension";
                break;
        case 0xfe:              /* Comment Extension */
                str = "Comment Extension";
-               while (GetDataBlock(fd, (unsigned char*) buf) != 0) {
+               while ((n = GetDataBlock(fd, buf)) > 0) {
+		       buf[n] = '\0';
                        if (showComment)
                                run_warning("gif comment: %s", buf );
                }
-               return FALSE;
+	       if (n < 0)
+		 return FALSE;
+               return TRUE;
        case 0xf9:              /* Graphic Control Extension */
                str = "Graphic Control Extension";
-               (void) GetDataBlock(fd, (unsigned char*) buf);
-               Gif89.disposal    = (buf[0] >> 2) & 0x7;
-               Gif89.inputFlag   = (buf[0] >> 1) & 0x1;
-               Gif89.delayTime   = LM_to_uint(buf[1],buf[2]);
-               if ((buf[0] & 0x1) != 0)
-                       Gif89.transparent = buf[3];
-
-               while (GetDataBlock(fd, (unsigned char*) buf) != 0)
+               n = GetDataBlock(fd, buf);
+	       if (n < 0)
+		 return FALSE;
+	       if (n >= 4) {
+		       Gif89.disposal    = (buf[0] >> 2) & 0x7;
+		       Gif89.inputFlag   = (buf[0] >> 1) & 0x1;
+		       Gif89.delayTime   = LM_to_uint(buf[1],buf[2]);
+		       if ((buf[0] & 0x1) != 0)
+			       Gif89.transparent = buf[3];
+	       }
+               while ((n = GetDataBlock(fd, buf)) > 0)
                        ;
-               return FALSE;
+	       if (n < 0)
+		 return FALSE;
+               return TRUE;
        default:
-               str = buf;
-               sprintf(buf, "UNKNOWN (0x%02x)", label);
+               str = "UNKNOWN extension";
                break;
        }
 
        run_warning("got a '%s' extension", str );
 
-       while (GetDataBlock(fd, (unsigned char*) buf) != 0)
+       while ((n = GetDataBlock(fd, buf)) > 0)
                ;
-
-       return FALSE;
+       return n >= 0;
 }
 
 int    ZeroDataBlock = FALSE;
@@ -404,41 +440,46 @@ GetDataBlock(FILE *fd, unsigned char *buf)
 static int
 GetCode(FILE *fd, int code_size, int flag)
 {
-       static unsigned char    buf[280];
-       static int              curbit, lastbit, done, last_byte;
-       int                     i, j, ret;
-       unsigned char           count;
+       static unsigned char    buf[256];
+       static int              bufpos = 0, buflen = 0;
+       static unsigned int     bitbuf = 0;
+       static int              bitcount = 0;
+       static int              done = FALSE;
+       int                     count, ret;
 
        if (flag) {
-               curbit = 0;
-               lastbit = 0;
-               done = FALSE;
-               return 0;
+	       bufpos = 0;
+	       buflen = 0;
+	       bitbuf = 0;
+	       bitcount = 0;
+	       done = FALSE;
+	       return 0;
        }
-
-       if ( (curbit+code_size) >= lastbit) {
-               if (done) {
-                       if (curbit >= lastbit)
-                               init_warning("ran off the end of my bits" );
-                       return -1;
-               }
-               buf[0] = buf[last_byte-2];
-               buf[1] = buf[last_byte-1];
-
-               if ((count = GetDataBlock(fd, &buf[2])) == 0)
-                       done = TRUE;
-
-               last_byte = 2 + count;
-               curbit = (curbit - lastbit) + 16;
-               lastbit = (2+count)*8 ;
+       if (code_size < 1 || code_size > MAX_LWZ_BITS)
+	 return -1;
+       while (bitcount < code_size) {
+	       if (bufpos >= buflen) {
+		       if (done) {
+			       if (bitcount > 0)
+				 init_warning("ran off the end of my bits");
+			       return -1;
+		       }
+		       count = GetDataBlock(fd, buf);
+		       if (count < 0)
+			 return -1;
+		       if (count == 0) {
+			       done = TRUE;
+			       continue;
+		       }
+		       buflen = count;
+		       bufpos = 0;
+	       }
+	       bitbuf |= ((unsigned int) buf[bufpos++]) << bitcount;
+	       bitcount += 8;
        }
-
-       ret = 0;
-       for (i = curbit, j = 0; j < code_size; ++i, ++j)
-               ret |= ((buf[ i / 8 ] & (1 << (i % 8))) != 0) << j;
-
-       curbit += code_size;
-
+       ret = (int) (bitbuf & ((1u << code_size) - 1u));
+       bitbuf >>= code_size;
+       bitcount -= code_size;
        return ret;
 }
 
@@ -452,10 +493,12 @@ LWZReadByte(FILE *fd, int flag, int input_code_size)
        static int      firstcode, oldcode;
        static int      clear_code, end_code;
        static int      table[2][(1<< MAX_LWZ_BITS)];
-       static int      stack[(1<<(MAX_LWZ_BITS))*2], *sp;
+       static int      stack[LWZ_STACK_SIZE], *sp;
        int    i;
 
        if (flag) {
+	       if (input_code_size < 2 || input_code_size > 8)
+		 return -3;
                set_code_size = input_code_size;
                code_size = set_code_size+1;
                clear_code = 1 << set_code_size ;
@@ -467,22 +510,29 @@ LWZReadByte(FILE *fd, int flag, int input_code_size)
                
                fresh = TRUE;
 
-               for (i = 0; i < clear_code; ++i) {
+               for (i = 0; i < clear_code && i < (1<<MAX_LWZ_BITS); ++i) {
                        table[0][i] = 0;
                        table[1][i] = i;
                }
                for (; i < (1<<MAX_LWZ_BITS); ++i)
-                       table[0][i] = table[1][0] = 0;
+                       table[0][i] = table[1][i] = 0;
 
                sp = stack;
+               firstcode = oldcode = -1;
 
                return 0;
        } else if (fresh) {
                fresh = FALSE;
                do {
-                       firstcode = oldcode =
-                               GetCode(fd, code_size, FALSE);
-               } while (firstcode == clear_code);
+                       code = GetCode(fd, code_size, FALSE);
+               } while (code == clear_code);
+               if (code < 0)
+		 return code;
+               if (code == end_code)
+		 return -2;
+               if (code >= clear_code)
+		 return -3;
+               firstcode = oldcode = code;
                return firstcode;
        }
 
@@ -491,7 +541,7 @@ LWZReadByte(FILE *fd, int flag, int input_code_size)
 
        while ((code = GetCode(fd, code_size, FALSE)) >= 0) {
                if (code == clear_code) {
-                       for (i = 0; i < clear_code; ++i) {
+                       for (i = 0; i < clear_code && i < (1<<MAX_LWZ_BITS); ++i) {
                                table[0][i] = 0;
                                table[1][i] = i;
                        }
@@ -501,8 +551,16 @@ LWZReadByte(FILE *fd, int flag, int input_code_size)
                        max_code_size = 2*clear_code;
                        max_code = clear_code+2;
                        sp = stack;
-                       firstcode = oldcode =
-                                       GetCode(fd, code_size, FALSE);
+                       do {
+                               code = GetCode(fd, code_size, FALSE);
+                       } while (code == clear_code);
+                       if (code < 0)
+                               return code;
+                       if (code == end_code)
+                               return -2;
+                       if (code >= clear_code)
+                               return -3;
+                       firstcode = oldcode = code;
                        return firstcode;
                } else if (code == end_code) {
                        int             count;
@@ -514,19 +572,31 @@ LWZReadByte(FILE *fd, int flag, int input_code_size)
                        while ((count = GetDataBlock(fd, buf)) > 0)
                                ;
 
+                       if (count < 0)
+                               return -3;
                        if (count != 0)
                                run_warning("missing EOD in data stream (common occurence)");
                        return -2;
                }
 
+               if (code >= (1<<MAX_LWZ_BITS))
+                       return -3;
                incode = code;
 
                if (code >= max_code) {
+                       if (code > max_code || oldcode < 0 || oldcode >= max_code)
+                               return -3;
+                       if (sp >= stack + LWZ_STACK_SIZE)
+                               return -3;
                        *sp++ = firstcode;
                        code = oldcode;
                }
 
                while (code >= clear_code) {
+                       if (code >= max_code || code >= (1<<MAX_LWZ_BITS))
+                               return -3;
+                       if (sp >= stack + LWZ_STACK_SIZE)
+                               return -3;
                        *sp++ = table[1][code];
                        if (code == table[0][code]) {
 			 init_warning("circular table entry BIG ERROR");
@@ -534,12 +604,16 @@ LWZReadByte(FILE *fd, int flag, int input_code_size)
 		       }
                        code = table[0][code];
                }
+               if (code < 0 || code >= clear_code)
+                       return -3;
 
+               if (sp >= stack + LWZ_STACK_SIZE)
+                       return -3;
                *sp++ = firstcode = table[1][code];
 
-               if ((code = max_code) <(1<<MAX_LWZ_BITS)) {
-                       table[0][code] = oldcode;
-                       table[1][code] = firstcode;
+               if (max_code < (1<<MAX_LWZ_BITS)) {
+                       table[0][max_code] = oldcode;
+                       table[1][max_code] = firstcode;
                        ++max_code;
                        if ((max_code >= max_code_size) &&
                                (max_code_size < (1<<MAX_LWZ_BITS))) {
@@ -557,13 +631,25 @@ LWZReadByte(FILE *fd, int flag, int input_code_size)
 }
 
 static int
-ReadImage(FILE *fd, int len, int height, int pbm_format, int interlace, int ignore, char **rawdata)
+ReadImage(FILE *fd, int len, int height, int pbm_format, int interlace, int ignore, char **rawdata, int numcolors)
 {
        unsigned char   c;      
        int             v;
        int             xpos = 0, ypos = 0, pass = 0;
-       char *image;
+       size_t          total, written = 0;
+       char *image = NULL;
+       static const int il_start[4] = { 0, 4, 2, 1 };
+       static const int il_step[4] = { 8, 8, 4, 2 };
 
+       if (len < 1 || height < 1 || len > SHRT_MAX || height > SHRT_MAX) {
+	 init_warning("bogus GIF image dimensions %dx%d", len, height);
+	 return FALSE;
+       }
+       total = (size_t) len * (size_t) height;
+       if (total == 0 || total > MAX_GIF_PIXELS) {
+	 init_warning("GIF image too large %dx%d", len, height);
+	 return FALSE;
+       }
        /*
        **  Initialize the Compression routines
        */
@@ -572,7 +658,7 @@ ReadImage(FILE *fd, int len, int height, int pbm_format, int interlace, int igno
 	 return FALSE;
        }
 
-       if (LWZReadByte(fd, TRUE, c) < 0) {
+       if (c < 2 || c > 8 || LWZReadByte(fd, TRUE, c) < 0) {
 	 init_warning("error reading image" );
 	 return FALSE;
        }
@@ -584,64 +670,70 @@ ReadImage(FILE *fd, int len, int height, int pbm_format, int interlace, int igno
                if (verbose)
                        run_warning("skipping image..." );
 
-               while (LWZReadByte(fd, FALSE, c) >= 0)
+               while ((v = LWZReadByte(fd, FALSE, c)) >= 0)
                        ;
+	       if (v == -3)
+		 return FALSE;
                return TRUE;
        }
 
-       image = (char *)malloc(len * height);
+       image = (char *)malloc(total);
+       if (image == NULL) {
+	 init_warning("could not allocate memory for GIF image");
+	 return FALSE;
+       }
+       memset(image, 0, total);
 
        if (verbose)
                run_warning("reading %d by %d%s GIF image",
                        len, height, interlace ? " interlaced" : "" );
 
+       if (interlace) {
+	       pass = 0;
+	       ypos = il_start[0];
+       }
        while ((v = LWZReadByte(fd,FALSE,c)) >= 0 ) {
-	 image[ypos*len+xpos] = v;
-#if 0
-               PPM_ASSIGN(image[ypos][xpos], cmap[CM_RED][v],
-                                       cmap[CM_GREEN][v], cmap[CM_BLUE][v]);
-#endif
+	 if (written >= total || xpos < 0 || xpos >= len
+	     || ypos < 0 || ypos >= height) {
+	     init_warning("too much input data, ignoring extra...");
+	     break;
+	 }
+	 if (v >= numcolors) {
+	     init_warning("GIF pixel value %d out of palette range", v);
+	     free(image);
+	     return FALSE;
+	 }
+	 image[(size_t) ypos * (size_t) len + (size_t) xpos] = (char) v;
+	 ++written;
 
                ++xpos;
                if (xpos == len) {
                        xpos = 0;
                        if (interlace) {
-                               switch (pass) {
-                               case 0:
-                               case 1:
-                                       ypos += 8; break;
-                               case 2:
-                                       ypos += 4; break;
-                               case 3:
-                                       ypos += 2; break;
-                               }
-
-                               if (ypos >= height) {
-                                       ++pass;
-                                       switch (pass) {
-                                       case 1:
-                                               ypos = 4; break;
-                                       case 2:
-                                               ypos = 2; break;
-                                       case 3:
-                                               ypos = 1; break;
-                                       default:
-                                               goto fini;
-                                       }
-                               }
+			       ypos += il_step[pass];
+			       while (ypos >= height && pass < 3) {
+				       ++pass;
+				       ypos = il_start[pass];
+			       }
                        } else {
                                ++ypos;
                        }
                }
-               if (ypos >= height)
-                       break;
        }
 
-fini:
-       if (LWZReadByte(fd,FALSE,c)>=0)
-               run_warning("too much input data, ignoring extra...");
+       if (v == -3) {
+	 init_warning("error decoding GIF image");
+	 free(image);
+	 return FALSE;
+       }
+       if (written < total) {
+	 init_warning("truncated GIF image data");
+	 free(image);
+	 return FALSE;
+       }
 
+       GifImageWidth = len;
+       GifImageHeight = height;
        *rawdata = image;
        return TRUE;
 }
-

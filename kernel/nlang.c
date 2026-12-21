@@ -163,7 +163,8 @@ notify_all(const char *fmt, ...)
 	if (active_display(side)) {
 	    maybe_mention_date(side);
 	    va_start(ap, fmt);
-	    vsprintf(tmpnbuf, fmt, ap);
+	    vsnprintf(tmpnbuf, BUFSIZE, fmt, ap);
+    tmpnbuf[BUFSIZE - 1] = '\0';
 	    va_end(ap);
 	    /* Always capitalize first char of notice. */
 	    capitalize(tmpnbuf);
@@ -181,8 +182,9 @@ notify(Side *side, const char *fmt, ...)
       return;
     maybe_mention_date(side);
     va_start(ap, fmt);
-    vsprintf(tmpnbuf, fmt, ap);
+    vsnprintf(tmpnbuf, BUFSIZE, fmt, ap);
     va_end(ap);
+    tmpnbuf[BUFSIZE - 1] = '\0';
     /* Always capitalize first char of notice. */
     capitalize(tmpnbuf);
     low_notify(side, tmpnbuf);
@@ -194,7 +196,8 @@ vnotify(Side *side, const char *fmt, va_list ap)
     if (!active_display(side))
       return;
     maybe_mention_date(side);
-    vsprintf(tmpnbuf, fmt, ap);
+    vsnprintf(tmpnbuf, BUFSIZE, fmt, ap);
+    tmpnbuf[BUFSIZE - 1] = '\0';
     /* Always capitalize first char of notice. */
     capitalize(tmpnbuf);
     low_notify(side, tmpnbuf);

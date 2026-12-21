@@ -13,6 +13,7 @@ any later version.  See the file COPYING.  */
 #include "misc.h"
 #include "lisp.h"
 #include "imf.h"
+#include <limits.h>
 #include "module.h"
 #include "system.h"
 
@@ -105,7 +106,83 @@ int use_clip_mask = TRUE;
 
 short poor_memory = FALSE;
 
-/* Create and return an image family. */
+#define MAX_IMF_DIM 16384
+#define MAX_IMF_PIXELS (16 * 1024 * 1024)
+#define MAX_IMF_SUBIMAGES 4096
+#define MAX_IMF_PALETTE 256
+
+static int
+imf_hexval(int c)
+{
+    if (c >= '0' && c <= '9')
+      return c - '0';
+    if (c >= 'a' && c <= 'f')
+      return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+      return c - 'A' + 10;
+    return -1;
+}
+
+static int
+next_bitmap_byte(const char **datap, int *jp, Obj **listp, int *statusp)
+{
+    const char *data;
+    int j, hi, lo;
+
+    if (statusp != NULL)
+      *statusp = 0;
+    if (datap == NULL || jp == NULL || listp == NULL || statusp == NULL)
+      return 0;
+    for (;;) {
+	data = *datap;
+	j = *jp;
+	if (data != NULL) {
+	    while (data[j] == '/')
+	      ++j;
+	    if (data[j] != '\0') {
+		hi = imf_hexval((unsigned char) data[j]);
+		lo = imf_hexval((unsigned char) data[j + 1]);
+		if (hi < 0 || lo < 0) {
+		    *statusp = -1;
+		    return 0;
+		}
+		*jp = j + 2;
+		*statusp = 1;
+		return hi * 16 + lo;
+	    }
+	}
+	if (*listp == lispnil) {
+	    *statusp = 0;
+	    return 0;
+	}
+	if (!stringp(car(*listp))) {
+	    *statusp = -1;
+	    return 0;
+	}
+	*datap = c_string(car(*listp));
+	*jp = 0;
+	*listp = cdr(*listp);
+    }
+}
+
+static int
+imf_valid_dims(int w, int h)
+{
+    return (w > 0 && h > 0 && w <= MAX_IMF_DIM && h <= MAX_IMF_DIM
+	    && (size_t) w * (size_t) h <= (size_t) MAX_IMF_PIXELS);
+}
+
+static int
+imf_valid_pixelsize(int psize)
+{
+    return (psize == 1 || psize == 2 || psize == 4 || psize == 8);
+}
+
+static int
+imf_valid_short_value(int val)
+{
+    return (val >= SHRT_MIN && val <= SHRT_MAX);
+}
 
 static ImageFamily *
 new_imf(char *name)
@@ -124,6 +201,8 @@ clone_imf(ImageFamily *imf)
     Image *img, *img2, *truenext;
     ImageFamily *imf2;
 
+    if (imf == NULL)
+      return NULL;
     imf2 = new_imf(imf->name);
     memcpy(imf2, imf, sizeof(ImageFamily));
     /* Clear the hook, we expect that the caller of this routine will
@@ -134,6 +213,8 @@ clone_imf(ImageFamily *imf)
     /* Clone the images. */
     for_all_images(imf, img) {
 	img2 = get_img(imf2, img->w, img->h);
+	if (img2 == NULL)
+	  continue;
 	truenext = img2->next;
 	memcpy(img2, img, sizeof(Image));
 	/* Clear the hook, we expect that the caller of this routine
@@ -155,10 +236,15 @@ int
 valid_imf_name(const char *name)
 {
     const char *tmp;
+    size_t len = 0;
 
+    if (name == NULL || *name == '\0')
+      return FALSE;
     for (tmp = name; *tmp; ++tmp) {
-	if (!(isalnum(*tmp)
-	      || (tmp != name && *tmp == '-')))
+	unsigned char c = (unsigned char) *tmp;
+	if (++len > XCONQ_MAX_FILENAME_LEN)
+	  return FALSE;
+	if (!(isalnum(c) || (tmp != name && c == '-')))
 	  return FALSE;
     }
     return TRUE;
@@ -172,9 +258,10 @@ validify_imf_name(char *buf)
     char *tmp;
 
     for (tmp = buf; *tmp; ++tmp) {
+	unsigned char c = (unsigned char) *tmp;
 	if (tmp == buf && *tmp == '-')
 	  *tmp = 'Z';
-	if (!isalnum(*tmp) && *tmp != '-')
+	if (!isalnum(c) && *tmp != '-')
 	  *tmp = '-';
     }
 }
@@ -217,8 +304,10 @@ get_image_file(char *name)
 {
     ImageFile *imfile;
     
-    if (name == NULL)
-      run_error("can't get an unnamed image file");
+    if (name == NULL || !xconq_valid_path(name)) {
+	init_warning("Invalid image file name \"%s\"", name ? name : "(null)");
+	return NULL;
+    }
     for (imfile = image_files; imfile != NULL; imfile = imfile->next) {
 	if (strcmp(name, imfile->name) == 0)
 	  return imfile;
@@ -268,9 +357,15 @@ load_image_families(FILE *fp, int loadnow,
 		break;
 	    }
 	} else {
+	    if (!xconq_valid_filename(buf2)) {
+		init_warning("Invalid image file name \"%s\" in imf dir", buf2);
+		continue;
+	    }
 	    imf = get_imf(buf1);
 	    if (imf != NULL) {
 		imfile = get_image_file(buf2);
+		if (imfile == NULL)
+		  continue;
 		imf->location = imfile;
 		if (loadnow && !imfile->loaded) {
 		    load_imf_file(imfile->name, callback);
@@ -298,6 +393,10 @@ load_imf_file(char *filename, void (*callback)(ImageFamily *imf, int loadnow))
     Obj *form;
     FILE *fp;
 
+    if (filename == NULL || !xconq_valid_path(filename)) {
+	init_warning("Invalid imf file name \"%s\"", filename ? filename : "(null)");
+	return FALSE;
+    }
     fp = open_file(filename, "r");
     if (fp != NULL) {
 	/* Read everything in the file. */
@@ -327,6 +426,8 @@ interp_imf_form(Obj *form, char *filename, void (*imf_callback)(ImageFamily *imf
 	imf = interp_imf(form);
 	if (imf != NULL) {
 		imfile = get_image_file(filename);
+		if (imfile == NULL)
+		  return;
 		imf->location = imfile;
 		imf->location->loaded = TRUE;
 		if (imf_callback != NULL) {
@@ -361,6 +462,11 @@ get_img(ImageFamily *imf, int w, int h)
 {
     Image *img, *nimg, *previmg;
 
+    if (imf == NULL || w <= 0 || h <= 0 || w > MAX_IMF_DIM
+	|| h > MAX_IMF_DIM || (size_t) w * (size_t) h > MAX_IMF_PIXELS) {
+	init_warning("Invalid image size %dx%d", w, h);
+	return NULL;
+    }
     for_all_images(imf, img) {
 	if (w == img->w && h == img->h)
 	  return img;
@@ -491,10 +597,14 @@ interp_image(ImageFamily *imf, Obj *size, Obj *parts)
     Image *img, *subimg;
     Obj *head, *rest, *typ, *prop, *proptype, *datalist;
     
+    if (imf == NULL || !consp(size) || !consp(cdr(size)))
+      return;
     w = c_number(car(size));  h = c_number(cadr(size));
     img = get_img(imf, w, h);
-    if (img == NULL)
-      run_error("no image?");
+    if (img == NULL) {
+	init_warning("invalid image size %dx%d in \"%s\"", w, h, imf->name);
+	return;
+    }
     if (img->w == 1 && img->h == 1) {
 	/* A color is more like a tile than an icon. */
 	img->istile = TRUE;
@@ -525,38 +635,69 @@ interp_image(ImageFamily *imf, Obj *size, Obj *parts)
 	} else if (match_keyword(typ, K_FILE)) {
 	    imtype = K_FILE_;
 	} else if (match_keyword(typ, K_EMBED)) {
-	    name = c_string(cadr(head));
-	    if (img->embedname != NULL
-		&& strcmp(img->embedname, name) != 0)
-	      run_warning("Changing embed name from \"%s\" to \"%s\" in %dx%d image of \"%s\"",
-			  img->embedname, name, w, h, imf->name);
-	    img->embedname = name;
+	    if (stringp(cadr(head)) || symbolp(cadr(head))) {
+		name = c_string(cadr(head));
+		if (img->embedname != NULL
+		    && strcmp(img->embedname, name) != 0)
+		  run_warning("Changing embed name from \"%s\" to \"%s\" in %dx%d image of \"%s\"",
+			      img->embedname, name, w, h, imf->name);
+		img->embedname = name;
+	    }
 	} else if (match_keyword(typ, K_EMBED_AT)) {
 	    emx = c_number(cadr(head));  emy = c_number(caddr(head));
+	    if (!imf_valid_short_value(emx) || !imf_valid_short_value(emy)
+		|| emx < 0 || emy < 0) {
+		init_warning("invalid embed position in \"%s\"", imf->name);
+		continue;
+	    }
 	    if ((img->embedx >= 0 && emx != img->embedx)
 		|| (img->embedy >= 0 && emy != img->embedy))
 	      run_warning("Changing embed x,y from %d,%d to %d,%d in %dx%d image of \"%s\"",
 			  img->embedx, img->embedy, emx, emy, w, h, imf->name);
-	    img->embedx = emx;  img->embedy = emy;
+	    img->embedx = (short) emx;  img->embedy = (short) emy;
 	} else if (match_keyword(typ, K_EMBED_SIZE)) {
 	    emw = c_number(cadr(head));  emh = c_number(caddr(head));
+	    if (!imf_valid_short_value(emw) || !imf_valid_short_value(emh)
+		|| emw <= 0 || emh <= 0) {
+		init_warning("invalid embed size in \"%s\"", imf->name);
+		continue;
+	    }
 	    if ((img->embedw >= 0 && emw != img->embedw)
 		|| (img->embedh >= 0 && emh != img->embedh))
 	      run_warning("Changing embed w,h from %d,%d to %d,%d in %dx%d image of \"%s\"",
 			  img->embedw, img->embedh, emw, emh, w, h, imf->name);
-	    img->embedw = emw;  img->embedh = emh;
+	    img->embedw = (short) emw;  img->embedh = (short) emh;
 	} else if (match_keyword(typ, K_HEXGRID)) {
-	    img->hexgridx = c_number(cadr(head));
-	    img->hexgridy = c_number(caddr(head));
-	    numsubs = img->hexgridx*img->hexgridy;
+	    int hgx = c_number(cadr(head)), hgy = c_number(caddr(head));
+	    if (hgx < 0 || hgy < 0 || !imf_valid_short_value(hgx)
+		|| !imf_valid_short_value(hgy)
+		|| (hgx > 0 && hgy > 0
+		    && (long) hgx * (long) hgy > MAX_IMF_SUBIMAGES)) {
+		init_warning("invalid hexgrid in \"%s\"", imf->name);
+		hgx = hgy = 0;
+	    }
+	    img->hexgridx = (short) hgx;
+	    img->hexgridy = (short) hgy;
+	    if (hgx > 0 && hgy > 0)
+	      numsubs = hgx * hgy;
 	} else if (match_keyword(typ, K_NOTES)) {
 	    img->notes = cadr(head);
-	    syntax_error(head, "extra junk after image notes property");
+	    if (cddr(head) != lispnil)
+	      syntax_error(head, "extra junk after image notes property");
 	} else if (match_keyword(typ, K_X)) {
 	    numsubs = c_number(cadr(head));
+	    if (numsubs < 0 || numsubs > MAX_IMF_SUBIMAGES) {
+		init_warning("invalid subimage count %d in \"%s\"",
+			     numsubs, imf->name);
+		numsubs = 0;
+	    }
 	    if (cddr(head) != lispnil) {
-		img->subx = c_number(caddr(head));
-		img->suby = c_number(car(cdddr(head)));
+		int sx = c_number(caddr(head));
+		int sy = c_number(car(cdddr(head)));
+		if (imf_valid_short_value(sx) && imf_valid_short_value(sy)) {
+		    img->subx = (short) sx;
+		    img->suby = (short) sy;
+		}
 	    }
 	} else {
 	    run_warning("unknown image property in \"%s\"", imf->name);
@@ -571,10 +712,22 @@ interp_image(ImageFamily *imf, Obj *size, Obj *parts)
 	    prop = car(datalist);
 	    proptype = car(prop);
 	    if (match_keyword(proptype, K_ACTUAL)) {
-		img->actualw = c_number(cadr(prop));
-		img->actualh = c_number(caddr(prop));
+		int aw = c_number(cadr(prop)), ah = c_number(caddr(prop));
+		if (aw <= 0 || aw > w || ah <= 0 || ah > h) {
+		    init_warning("invalid actual size %dx%d in \"%s\"",
+				 aw, ah, imf->name);
+		} else {
+		    img->actualw = (short) aw;
+		    img->actualh = (short) ah;
+		}
 	    } else if (match_keyword(proptype, K_PIXEL_SIZE)) {
-		img->pixelsize = c_number(cadr(prop));
+		int ps = c_number(cadr(prop));
+		if (!imf_valid_pixelsize(ps)) {
+		    init_warning("invalid pixel size %d in \"%s\"",
+				 ps, imf->name);
+		} else {
+		    img->pixelsize = (short) ps;
+		}
 	    } else if (match_keyword(proptype, K_PALETTE)) {
 		img->palette = cdr(prop);
 	    } else {
@@ -594,6 +747,8 @@ interp_image(ImageFamily *imf, Obj *size, Obj *parts)
 	    img->monodata = datalist;
 	    break;
 	  case K_COLR_:
+	    if (!imf_valid_pixelsize(img->pixelsize))
+	      img->pixelsize = 1;
 	    if (img->colrdata != lispnil && !equal(datalist, img->colrdata))
 	      run_warning("Changing color data in %dx%d image of \"%s\"",
 			  w, h, imf->name);
@@ -627,13 +782,18 @@ interp_image(ImageFamily *imf, Obj *size, Obj *parts)
     } else if (poor_memory) { /* FIXME - what about hexgrid? */
     	numsubs = min(numsubs, 3);
     }
+    if (numsubs < 0 || numsubs > MAX_IMF_SUBIMAGES) {
+	init_warning("invalid subimage count %d in \"%s\"",
+		     numsubs, imf->name);
+	numsubs = 0;
+    }
     /* Deal with possible weird situations. */
     if (img->numsubimages > 0 && numsubs != img->numsubimages) {
 	run_warning("Going from %d to %d subimages in %dx%d image of \"%s\"",
 		    img->numsubimages, numsubs, w, h, imf->name);
 	img->subimages = NULL;
     }
-    img->numsubimages = numsubs;
+    img->numsubimages = (short) numsubs;
     if (img->subimages == NULL) {
 	img->subimages = (Image **) xmalloc(numsubs * sizeof(Image *));
 	for (subi = 0; subi < numsubs; ++subi) {
@@ -658,11 +818,14 @@ compute_image_bboxes(ImageFamily *imf)
 void
 compute_image_bbox(Image *img)
 {
-    int numbytes, i, j = 0, byte, x, y, x1, x2, k;
+    int numbytes, i, byte, x, y, x1, x2, k;
     int xmin, ymin, xmax, ymax;
     const char *data = NULL;
     Obj *datalist, *next;
+    int j = 0, status = 1;
 
+    if (img == NULL || !imf_valid_dims(img->w, img->h))
+      return;
     datalist = img->maskdata;
     numbytes = img->h * computed_rowbytes(img->w, 1);
     x = y = 0;
@@ -670,21 +833,19 @@ compute_image_bbox(Image *img)
     xmax = 0;  ymax = 0;
     for (i = 0; i < numbytes; ++i) {
 	if (img->maskdata != lispnil) {
-	    if (data == NULL || data[j] == '\0') {
-		next = car(datalist);
-		if (!stringp(next)) {
-		    syntax_error(datalist, "garbage in image data list");
+	    if (status != 0) {
+		byte = next_bitmap_byte(&data, &j, &datalist, &status);
+		if (status < 0) {
+		    syntax_error(img->maskdata, "bad image data");
 		    return;
 		}
-		data = c_string(next);
-		j = 0;
-		datalist = cdr(datalist);
+	    } else {
+		byte = 0;
 	    }
-	    /* Just skip over slashes, which are for readability only. */
-	    if (data[j] == '/')
-	      ++j;
-	    byte = hextoi(data[j]) * 16 + hextoi(data[j+1]);
-	    j += 2;
+	    if (status == 0) {
+		/* Missing trailing bytes are treated as zero. */
+		byte = 0;
+	    }
 	} else if (img->rawmaskdata != NULL) {
 	    byte = img->rawmaskdata[i] & 0xff;
 	} else {
@@ -727,6 +888,9 @@ image_pixel_at(Image *img, int imtype, int x, int y)
     int rowbytes, psize, i, byte, rslt;
     char *rawdata = NULL;
 
+    if (img == NULL || !imf_valid_dims(img->w, img->h)
+	|| x < 0 || x >= img->w || y < 0 || y >= img->h)
+      return 0;
     if (imtype == K_MONO_) {
 	rawdata = img->rawmonodata;
 	psize = 1;
@@ -736,12 +900,16 @@ image_pixel_at(Image *img, int imtype, int x, int y)
     } else if (imtype == K_COLR_) {
 	rawdata = img->rawcolrdata;
 	psize = img->pixelsize;
+	if (!imf_valid_pixelsize(psize))
+	  return 0;
+    } else {
+	return 0;
     }
     if (rawdata == NULL)
       return 0;
     rowbytes = computed_rowbytes(img->w, psize);
     i = y * rowbytes + ((x * psize) >> 3);
-    byte = rawdata[i];
+    byte = (unsigned char) rawdata[i];
     rslt = (byte >> ((8 - psize) - ((x * psize) & 0x7))) & ((1 << psize) - 1);
     return rslt;
 }
@@ -754,6 +922,9 @@ set_image_pixel_at(Image *img, int imtype, int x, int y, int val)
     int rowbytes, psize, i, byte;
     char *rawdata = NULL;
 
+    if (img == NULL || !imf_valid_dims(img->w, img->h)
+	|| x < 0 || x >= img->w || y < 0 || y >= img->h)
+      return;
     if (imtype == K_MONO_) {
 	rawdata = img->rawmonodata;
 	psize = 1;
@@ -763,14 +934,19 @@ set_image_pixel_at(Image *img, int imtype, int x, int y, int val)
     } else if (imtype == K_COLR_) {
 	rawdata = img->rawcolrdata;
 	psize = img->pixelsize;
+	if (!imf_valid_pixelsize(psize))
+	  return;
+    } else {
+	return;
     }
     if (rawdata != NULL) {
 	rowbytes = computed_rowbytes(img->w, psize);
 	i = y * rowbytes + ((x * psize) >> 3);
-	byte = rawdata[i];
+	byte = (unsigned char) rawdata[i];
         byte &= ~ (((1 << psize) - 1) << ((8 - psize) - ((x * psize) & 0x7)));
+	val &= ((1 << psize) - 1);
 	byte |= val << ((8 - psize) - ((x * psize) & 0x7));
-	rawdata[i] = byte;
+	rawdata[i] = (char) byte;
     }
 }
 
@@ -799,7 +975,9 @@ add_to_mf(ModeFilter mf, int val)
     MFEntry mfe;
    
     if (mf == NULL) return;
-    for (i = 0; (mf[i].value != val) && (mf[i].count != 0); i++);
+    for (i = 0; i < 256 && (mf[i].value != val) && (mf[i].count != 0); i++);
+    if (i >= 256)
+      return;
     mf[i].value = val;
     mf[i].count++;
     if (mf[i].count > mf[0].count) {
@@ -828,7 +1006,7 @@ zero_mf(ModeFilter mf)
     int i;
    
     if (mf == NULL) return;
-    for (i = 0; mf[i].count != 0; i++)
+    for (i = 0; i < 257 && mf[i].count != 0; i++)
         mf[i].count = 0;
     mf[0].value = 0;
 }
@@ -860,11 +1038,11 @@ add_hex_mask(Image *img)
 {
     int tw, th, x, y, numbytes;
    
-    if (img == NULL)
+    if (img == NULL || !imf_valid_dims(img->w, img->h))
         return;
     if (img->w > img->h)
         return;
-  
+    numbytes = img->h * computed_rowbytes(img->w, 1);
     /* Ensure that binary version of mask exists.  Create one even if none
        was specified. */
     if (img->rawmaskdata == NULL) {
@@ -905,11 +1083,11 @@ remove_hex_mask(Image *img)
 {
     int tw, th, x, y, ylim, c1, c2, c3, c4, numbytes;
    
-    if (img == NULL)
+    if (img == NULL || !imf_valid_dims(img->w, img->h))
         return;
     if (img->w > img->h)
         return;
-  
+    numbytes = img->h * computed_rowbytes(img->w, 1);
     /* Ensure that binary version of mask exists.  Abort if no mask.  */
     if (img->rawmaskdata == NULL) {
 	img->rawmaskdata = (char *)xmalloc(numbytes);
@@ -1032,6 +1210,12 @@ scale_image(ImageFamily *imf, Image *img, Image *img2, int dhm)
     int numbytes, numbytes2;
     ModeFilter mf;
 
+    if (imf == NULL || img == NULL || img2 == NULL
+	|| !imf_valid_dims(img->w, img->h)
+	|| !imf_valid_dims(img2->w, img2->h))
+      return;
+    if (!imf_valid_pixelsize(img->pixelsize))
+      img->pixelsize = 1;
     /* Scale the embedding coordinates. */
     img2->embedx = (img->embedx*img2->w)/img->w;
     img2->embedy = (img->embedy*img2->h)/img->h;
@@ -1117,12 +1301,16 @@ scale_image(ImageFamily *imf, Image *img, Image *img2, int dhm)
    
     /* Recognize flat colors */
     if (img2->w == 1 && img2->h == 1 && img2->rawcolrdata != NULL) {
+	unsigned int pix;
 	if (img2->rawpalette == NULL)
 	    make_raw_palette(img2);
         img2->istile = TRUE;
-        img2->r = img2->rawpalette[4 * img2->rawcolrdata[0] + 1];
-        img2->g = img2->rawpalette[4 * img2->rawcolrdata[0] + 2];
-        img2->b = img2->rawpalette[4 * img2->rawcolrdata[0] + 3];
+	if (img2->rawpalette != NULL) {
+	    pix = (unsigned char) img2->rawcolrdata[0];
+	    img2->r = img2->rawpalette[4 * pix + 1];
+	    img2->g = img2->rawpalette[4 * pix + 2];
+	    img2->b = img2->rawpalette[4 * pix + 3];
+	}
     }
    
     /* Call the interface hook */
@@ -1144,6 +1332,8 @@ add_scaled_image(ImageFamily *imf, Image *img, int w, int h)
    
     /* Create a data structure for the output. */
     rval = get_img(imf, w, h);
+    if (rval == NULL)
+      return NULL;
    
     /* Figure out whether to Do Hex Masking */
     dhm = (img->isterrain || img->isconnection
@@ -1170,8 +1360,11 @@ add_scaled_image(ImageFamily *imf, Image *img, int w, int h)
 void
 make_raw_mono_data(Image *img, int force)
 {
-    int numbytes = img->h * computed_rowbytes(img->w, 1);
+    int numbytes;
 
+    if (img == NULL || !imf_valid_dims(img->w, img->h))
+      return;
+    numbytes = img->h * computed_rowbytes(img->w, 1);
     if ((img->rawmonodata == NULL || force) && img->monodata != lispnil) {
 	img->rawmonodata = (char *)xmalloc(numbytes);
 	interp_bytes(img->monodata, numbytes, img->rawmonodata, 0);
@@ -1184,34 +1377,37 @@ make_raw_mono_data(Image *img, int force)
 void
 interp_bytes(Obj *datalist, int numbytes, char *destaddr, int jump)
 {
-    int i, j = 0;
+    int i, j = 0, status = 1, byte;
     const char *data = NULL;
+    Obj *list = datalist;
 
+    if (destaddr == NULL || numbytes <= 0)
+      return;
+    if (jump < 0)
+      jump = 0;
+    memset(destaddr, 0, (size_t) numbytes);
     for (i = 0; i < numbytes; ++i) {
-	if (data == NULL || data[j] == '\0') {
-	    if (datalist == lispnil) {
-		return;
-	    } else if (stringp(car(datalist))) {
-		data = c_string(car(datalist));
-		j = 0;
-	    } else {
-		syntax_error(datalist, "Non-string in image data list");
-		/* Have to give up now. */
-		return;
-	    }
-	    datalist = cdr(datalist);
+	if (status == 0) {
+	    /* Ran out of image data; leave remaining bytes zero. */
+	    break;
 	}
-	/* Just skip over slashes, which are for readability only. */
-	if (data[j] == '/')
-	  ++j;
-	destaddr[i] = hextoi(data[j]) * 16 + hextoi(data[j+1]);
-	if (jump == 1 || (jump > 0 && i % jump == 0)) {
+	byte = next_bitmap_byte(&data, &j, &list, &status);
+	if (status < 0) {
+	    if (list != lispnil && !stringp(car(list)))
+	      syntax_error(list, "Non-string in image data list");
+	    else
+	      init_warning("invalid hex data in image data list");
+	    break;
+	}
+	if (status == 0)
+	  break;
+	destaddr[i] = (char) byte;
+	if (jump > 0 && (jump == 1 || i % jump == 0)) {
+	    int k;
+	    for (k = i + 1; k <= i + jump && k < numbytes; ++k)
+	      destaddr[k] = 0;
 	    i += jump;
-	    /* Be neat, put a zero in the location we're jumping over. */
-	    /* (doesn't work for jump > 1, but that never happens anymore?) */
-	    destaddr[i] = 0;
 	}
-	j += 2;
     }
 }
 
@@ -1466,8 +1662,14 @@ blacken_masked_area(ImageFamily *imf, Image *img, int rd, int g, int b)
     int black = -1;
     int rowsz = -1;
 
+    if (img == NULL || imf == NULL || !imf_valid_dims(img->w, img->h)
+	|| img->rawcolrdata == NULL || img->rawmaskdata == NULL
+	|| !imf_valid_pixelsize(img->pixelsize))
+      return;
     if (img->rawpalette == NULL)
       make_raw_palette(img);
+    if (img->rawpalette == NULL)
+      return;
     for (c = 0; c < img->numcolors; c++) {
 	if (img->rawpalette[4 * c + 1] == rd
 	    && img->rawpalette[4 * c + 2] == g
@@ -1542,14 +1744,18 @@ blacken_masked_area(ImageFamily *imf, Image *img, int rd, int g, int b)
 	      be relied upon, the designer should have the option of 
 	      specifying a 'mask-color' keyword with a RGB triplet. */
     if (black < 0) {
-	black = ((int) *rp >> ri) & rmask;
 	rowsz = computed_rowbytes(img->w, img->pixelsize);
-	/* Check pixels in UR and LL corners. */
-	/* If the corners don't match, then grab something from the LR 
-	   corner and hope for the best. (This is very hackish!) */
-	if ((black != (((int) rp[rowsz - 1] >> ri) & rmask))
-	    || (black != (((int) rp[rowsz * (img->h - 2)] >> ri) & rmask))) {
-	    black = ((int) rp[(rowsz * img->h) - 1] >> ri) & rmask;
+	if (img->h >= 2 && img->w >= 1) {
+	    black = ((int) *rp >> ri) & rmask;
+	    /* Check pixels in UR and LL corners. */
+	    /* If the corners don't match, then grab something from the LR 
+	       corner and hope for the best. (This is very hackish!) */
+	    if ((black != (((int) rp[rowsz - 1] >> ri) & rmask))
+		|| (black != (((int) rp[rowsz * (img->h - 2)] >> ri) & rmask))) {
+		black = ((int) rp[(rowsz * img->h) - 1] >> ri) & rmask;
+	    }
+	} else {
+	    black = image_pixel_at(img, K_COLR_, 0, 0);
 	}
 	img->rawpalette[4 * black + 1] = rd;
 	img->rawpalette[4 * black + 2] = g;
@@ -1599,6 +1805,9 @@ blacken_mono_masked_area(ImageFamily *imf, Image *img, int rd, int g, int b)
     int rmi, rmc, rmmask;
     char *rp, *rmp;
 
+    if (img == NULL || imf == NULL || !imf_valid_dims(img->w, img->h)
+	|| img->rawmonodata == NULL || img->rawmaskdata == NULL)
+      return;
     rmask = 1;
     ri = 7;
     rp = img->rawmonodata;
@@ -1646,15 +1855,22 @@ make_raw_palette(Image *img)
     int c, ln;
     Obj *pal;
 
+    if (img == NULL)
+      return;
     /* Parse the Lispified palette. */
     /* (should allocate and store directly instead of using ipal) */
+    memset(ipal, 0, sizeof(ipal));
     c = 0;
     for_all_list(img->palette, pal) {
+	if (c >= 256) {
+	    init_warning("palette has too many entries, ignoring extras");
+	    break;
+	}
 	parse_lisp_palette_entry(car(pal), &ipal[0][c],
 				 &ipal[1][c], &ipal[2][c], &ipal[3][c]);
 	c++;
     }
-    img->numcolors = c;
+    img->numcolors = (short) c;
     if (c == 0)
       return;
     /* store palette */
@@ -1715,24 +1931,23 @@ check_imf(ImageFamily *imf)
 static int
 bitmaps_match(int w, int h, Obj *lispdata, char *rawdata)
 {
-    int i, j = 0, rowbytes, numbytes, byte;
+    int i, j = 0, rowbytes, numbytes, byte, status = 1;
     const char *datastr = NULL;
+    Obj *list = lispdata;
 
+    if (rawdata == NULL || !imf_valid_dims(w, h))
+      return FALSE;
     rowbytes = computed_rowbytes(w, 1);
     numbytes =  h * rowbytes;
     for (i = 0; i < numbytes; ++i) {
-	if (datastr == NULL || datastr[j] == '\0') {
-		if (!stringp(car(lispdata)))
-		  break;
-		datastr = c_string(car(lispdata));
-		j = 0;
-		lispdata = cdr(lispdata);
-	}
-	if (datastr[j] == '/')
-	  ++j;
-	byte = hextoi(datastr[j]) * 16 + hextoi(datastr[j+1]);
-	j += 2;
-	if (byte != rawdata[i])
+	if (status == 0)
+	  return FALSE;
+	byte = next_bitmap_byte(&datastr, &j, &list, &status);
+	if (status < 0)
+	  return FALSE;
+	if (status == 0)
+	  return FALSE;
+	if (byte != (unsigned char) rawdata[i])
 	  return FALSE;
     }
     return TRUE;
@@ -1921,11 +2136,15 @@ write_imf(FILE *fp, ImageFamily *imf)
 static int
 color_matches_mono(Image *img)
 {
-    int i, cj, mj, rowbytes, numbytes, cbyte, mbyte;
+    int i, cj = 0, mj = 0, rowbytes, numbytes, cbyte, mbyte;
+    int cstatus, mstatus;
+    int use_clisp, use_mlisp;
     int col[2], red[2], grn[2], blu[2];
     const char *cdatastr = NULL, *mdatastr = NULL;
-    Obj *clispdata = img->colrdata, *mlispdata = img->monodata, *palette;
+    Obj *clispdata, *mlispdata, *palette;
 
+    if (img == NULL || !imf_valid_dims(img->w, img->h))
+      return FALSE;
     if (img->pixelsize != 1)
       return FALSE;
 
@@ -1979,41 +2198,28 @@ color_matches_mono(Image *img)
     /* Now compare the contents. */
     rowbytes = computed_rowbytes(img->w, 1);
     numbytes =  img->h * rowbytes;
-    cj = mj = 0;
+    clispdata = img->colrdata;
+    mlispdata = img->monodata;
+    use_clisp = (clispdata != lispnil);
+    use_mlisp = (mlispdata != lispnil);
     for (i = 0; i < numbytes; ++i) {
 	/* Extract one byte of the color image. */
-	if (clispdata != lispnil) {
-	    if (cdatastr == NULL || cdatastr[cj] == '\0') {
-		if (!stringp(car(clispdata)))
-		  break;
-		cdatastr = c_string(car(clispdata));
-		cj = 0;
-		clispdata = cdr(clispdata);
-	    }
-	    if (cdatastr[cj] == '/')
-	      ++cj;
-	    cbyte = hextoi(cdatastr[cj]) * 16 + hextoi(cdatastr[cj+1]);
-	    cj += 2;
+	if (use_clisp) {
+	    cbyte = next_bitmap_byte(&cdatastr, &cj, &clispdata, &cstatus);
+	    if (cstatus <= 0)
+	      return FALSE;
 	} else if (img->rawcolrdata != NULL) {
-	    cbyte = (img->rawcolrdata)[i];
+	    cbyte = (unsigned char) img->rawcolrdata[i];
 	} else {
 	    return FALSE;
 	}
 	/* Extract one byte of the mono image. */
-	if (mlispdata != lispnil) {
-	    if (mdatastr == NULL || mdatastr[mj] == '\0') {
-		if (!stringp(car(mlispdata)))
-		  break;
-		mdatastr = c_string(car(mlispdata));
-		mj = 0;
-		mlispdata = cdr(mlispdata);
-	    }
-	    if (mdatastr[mj] == '/')
-	      ++mj;
-	    mbyte = hextoi(mdatastr[mj]) * 16 + hextoi(mdatastr[mj+1]);
-	    mj += 2;
+	if (use_mlisp) {
+	    mbyte = next_bitmap_byte(&mdatastr, &mj, &mlispdata, &mstatus);
+	    if (mstatus <= 0)
+	      return FALSE;
 	} else if (img->rawmonodata != NULL) {
-	    mbyte = (img->rawmonodata)[i];
+	    mbyte = (unsigned char) img->rawmonodata[i];
 	} else {
 	    return FALSE;
 	}
@@ -2033,8 +2239,16 @@ write_pixmap(FILE *fp, int w, int h, int actualw, int actualh,
     int dolisp, i, j = 0, rowbytes, numbytes, byte;
     const char *datastr = NULL;
 
-    actualw = (actualw != 0 ? actualw : w);
-    actualh = (actualh != 0 ? actualh : h);
+    if (!imf_valid_dims(w, h))
+      return;
+    if (actualw <= 0 || actualw > w)
+      actualw = w;
+    if (actualh <= 0 || actualh > h)
+      actualh = h;
+    if (!imf_valid_pixelsize(pixelsize))
+      pixelsize = 1;
+    if (orig_pixelsize && !imf_valid_pixelsize(orig_pixelsize))
+      orig_pixelsize = 0;
     dolisp = (lispdata != lispnil);
     /* If the pixel size was mangled (Windows) we need to use the original pixel size. */
     rowbytes = computed_rowbytes(actualw, (orig_pixelsize ? orig_pixelsize : pixelsize));
@@ -2049,24 +2263,21 @@ write_pixmap(FILE *fp, int w, int h, int actualw, int actualh,
       write_palette_contents(fp, palette, rawpalette, numcolors);
     fprintf(fp, "\n   \"");
     for (i = 0; i < numbytes; ++i) {
+	int status = 1;
 	if (i > 0 && i % 32 == 0)
 	  fprintf(fp, "\"\n   \"");
 	if (i > 0 && i % 32 != 0 && i % rowbytes == 0)
 	  fprintf(fp, "/");
 	if (dolisp) {
-	    if (datastr == NULL || datastr[j] == '\0') {
-		if (!stringp(car(lispdata)))
-		  break;
-		datastr = c_string(car(lispdata));
-		j = 0;
-		lispdata = cdr(lispdata);
-	    }
-	    if (datastr[j] == '/')
-	      ++j;
-	    byte = hextoi(datastr[j]) * 16 + hextoi(datastr[j+1]);
-	    j += 2;
+	    if (lispdata == lispnil)
+	      break;
+	    byte = next_bitmap_byte(&datastr, &j, &lispdata, &status);
+	    if (status <= 0)
+	      break;
 	} else {
-	    byte = rawdata[i];
+	    if (rawdata == NULL)
+	      break;
+	    byte = (unsigned char) rawdata[i];
 	}
 	fprintf(fp, "%02x", (unsigned char) byte);
     }
@@ -2080,6 +2291,8 @@ write_bitmap(FILE *fp, const char *subtyp, int w, int h, Obj *lispdata,
     int dolisp, i, j = 0, rowbytes, numbytes, byte;
     const char *datastr = NULL;
 
+    if (!imf_valid_dims(w, h))
+      return;
     /* Lisp data overrides raw byte data. */	
     dolisp = (lispdata != lispnil);	
     rowbytes = computed_rowbytes(w, 1);
@@ -2089,25 +2302,21 @@ write_bitmap(FILE *fp, const char *subtyp, int w, int h, Obj *lispdata,
       fprintf(fp, "\n  ");
     fprintf(fp, " \"");
     for (i = 0; i < numbytes; ++i) {
+	int status = 1;
 	if (i > 0 && i % 32 == 0)
 	  fprintf(fp, "\"\n   \"");
 	if (i > 0 && i % 32 != 0 && i % rowbytes == 0)
 	  fprintf(fp, "/");
 	if (dolisp) {
-	    if (datastr == NULL || datastr[j] == '\0') {
-		if (!stringp(car(lispdata)))
-		  break;
-		datastr = c_string(car(lispdata));
-		j = 0;
-		lispdata = cdr(lispdata);
-	    }
-	    /* Ignore any slashes, they're for human readability. */
-	    if (datastr[j] == '/')
-	      ++j;
-	    byte = hextoi(datastr[j]) * 16 + hextoi(datastr[j+1]);
-	    j += 2;
+	    if (lispdata == lispnil)
+	      break;
+	    byte = next_bitmap_byte(&datastr, &j, &lispdata, &status);
+	    if (status <= 0)
+	      break;
 	} else {
-	    byte = rawdata[i];
+	    if (rawdata == NULL)
+	      break;
+	    byte = (unsigned char) rawdata[i];
 	}
 	fprintf(fp, "%02x", (unsigned char) byte);
     }
@@ -2200,9 +2409,21 @@ parse_lisp_palette_entry(Obj *palentry, int *col, int *red, int *grn, int *blu)
     Obj *colorcomp;
     const char *colorname;
 
+    if (col != NULL)
+      *col = 0;
+    if (red != NULL)
+      *red = 0;
+    if (grn != NULL)
+      *grn = 0;
+    if (blu != NULL)
+      *blu = 0;
+    if (col == NULL || red == NULL || grn == NULL || blu == NULL)
+      return;
+    if (palentry == lispnil)
+      return;
     *col = c_number(car(palentry));
     colorcomp = cdr(palentry);
-    if (colorcomp == lispnil)
+    if (colorcomp == lispnil || !consp(colorcomp))
         return;
     if (symbolp(car(colorcomp)) || stringp(car(colorcomp))) {
 	colorname = c_string(car(colorcomp));
@@ -2224,8 +2445,11 @@ parse_lisp_palette_entry(Obj *palentry, int *col, int *red, int *grn, int *blu)
 	}
     } else if (numberp(car(colorcomp))) {
 	*red = c_number(car(colorcomp));
-	*grn = c_number(cadr(colorcomp));
-	*blu = c_number(caddr(colorcomp));
+	*grn = (consp(cdr(colorcomp)) && numberp(cadr(colorcomp)))
+	  ? c_number(cadr(colorcomp)) : 0;
+	*blu = (consp(cdr(colorcomp)) && consp(cddr(colorcomp))
+		&& numberp(caddr(colorcomp)))
+	  ? c_number(caddr(colorcomp)) : 0;
 	/* Assume small values are 8-bit rather than 16-bit colors.
 	   (Works because as 16-bit colors, they would all be nearly
 	   identical shades of black.) */
@@ -2235,6 +2459,9 @@ parse_lisp_palette_entry(Obj *palentry, int *col, int *red, int *grn, int *blu)
 	  *grn *= 256;
 	if (*blu < 256)
 	  *blu *= 256;
+	if (*red < 0) *red = 0; else if (*red > 65535) *red = 65535;
+	if (*grn < 0) *grn = 0; else if (*grn > 65535) *grn = 65535;
+	if (*blu < 0) *blu = 0; else if (*blu > 65535) *blu = 65535;
     } else {
 	init_warning("palette color info is not a name or set of numbers, ignoring");
     }
@@ -2246,12 +2473,17 @@ FileImage *get_file_image(const char *fname)
 {
     FileImage *fimg, *newfimg;
 
+    if (fname == NULL || !xconq_valid_filename(fname)) {
+	init_warning("Invalid image file name \"%s\"",
+		     fname ? fname : "(null)");
+	return NULL;
+    }
     for (fimg = file_images; fimg != NULL; fimg = fimg->next) {
 	if (strcmp(fimg->name, fname) == 0)
 	  return fimg;
     }
     newfimg = (FileImage *) xmalloc(sizeof(FileImage));
-    newfimg->name = fname;
+    newfimg->name = copy_string(fname);
     newfimg->next = file_images;
     file_images = newfimg;
     return newfimg;
@@ -2266,51 +2498,88 @@ make_image_from_file_image(ImageFamily *imf, Image *img, Image *subimg,
 {
     int hch, pad = 2, stdlayout = FALSE;
     int xoffset, yoffset, xoff, yoff;
+    long long xo, yo;
     Obj *posdata;
     FileImage *fimg;
+    const char *fname;
 
-    if (img->filedata != lispnil) {
-	if (img->file_image == NULL) {
-	    img->file_image = get_file_image(c_string(car(img->filedata)));
+    if (imf == NULL || img == NULL || subimg == NULL
+	|| !imf_valid_dims(img->w, img->h))
+      return;
+    if (img->filedata == lispnil || !consp(img->filedata)) {
+	init_warning("missing file image data for image family \"%s\"",
+		     imf->name);
+	return;
+    }
+    if (img->file_image == NULL) {
+	Obj *fn = car(img->filedata);
+	if (!stringp(fn) && !symbolp(fn)) {
+	    init_warning("invalid image file name in \"%s\"", imf->name);
+	    return;
 	}
+	fname = c_string(fn);
+	img->file_image = get_file_image(fname);
     }
     fimg = img->file_image;
+    if (fimg == NULL)
+      return;
     load_file_image(fimg);
-    if (!fimg->loaded) {
+    if (!fimg->loaded || fimg->data == NULL
+	|| fimg->width < 1 || fimg->height < 1
+	|| fimg->data_size < (int) fimg->width * (int) fimg->height
+	|| fimg->numcolors < 1 || fimg->numcolors > MAX_IMF_PALETTE
+	|| fimg->palette == NULL) {
 	init_warning("Could not load file \"%s\" for image family \"%s\", ignoring",
-		     fimg->name, imf->name);
+		     fimg->name ? fimg->name : "???", imf->name);
 	return;
     }
     xoffset = yoffset = 0;
     stdlayout = FALSE;
     posdata = cdr(img->filedata);
-    if (posdata != lispnil) {
+    if (posdata != lispnil && consp(posdata)) {
 	if (match_keyword(car(posdata), K_STD)) {
 	    stdlayout = TRUE;
 	    posdata = cdr(posdata);
 	}
-	xoffset = c_number(car(posdata));
-	yoffset = c_number(cadr(posdata));
-	if (stdlayout) {
-	    xoffset = (xoffset * (img->w + 2)) + 2;
-	    yoffset = (yoffset * (img->h + 2)) + 2;
+	if (posdata != lispnil && consp(posdata)
+	    && numberp(car(posdata)) && consp(cdr(posdata))
+	    && numberp(cadr(posdata))) {
+	    xo = c_number(car(posdata));
+	    yo = c_number(cadr(posdata));
+	} else {
+	    init_warning("invalid file image position in \"%s\"", imf->name);
+	    return;
 	}
+	if (stdlayout) {
+	    xo = (xo * (img->w + 2)) + 2;
+	    yo = (yo * (img->h + 2)) + 2;
+	}
+	if (xo < INT_MIN || xo > INT_MAX || yo < INT_MIN || yo > INT_MAX)
+	  return;
+	xoffset = (int) xo;
+	yoffset = (int) yo;
     }
     /* All subimages share color data. */
-    if (subimg == img ||
-	(img->subimages != NULL && subimg == img->subimages[0])) {
+    if (subimg == img
+	|| (img->subimages != NULL && img->subimages[0] == subimg)) {
 	subimg->pixelsize = 8;
 	/* Copy the palette over verbatim from the file image. */
 	subimg->numcolors = fimg->numcolors;
 	subimg->rawpalette =
 	  (int *) xmalloc(257 /*subimg->numcolors*/ * 4 * sizeof(int));
 	memcpy(subimg->rawpalette, fimg->palette,
-	       subimg->numcolors * 4 * sizeof(int));
+	       fimg->numcolors * 4 * sizeof(int));
     } else {
+	Image *sub0;
+	if (img->subimages == NULL || img->subimages[0] == NULL) {
+	    init_warning("missing first subimage in \"%s\"", imf->name);
+	    return;
+	}
 	/* Inherit color data from the first subimage. */
-	subimg->pixelsize = img->subimages[0]->pixelsize;
-	subimg->numcolors = img->subimages[0]->numcolors;
-	subimg->rawpalette = img->subimages[0]->rawpalette;
+	sub0 = img->subimages[0];
+	subimg->pixelsize = sub0->pixelsize;
+	subimg->numcolors = sub0->numcolors;
+	subimg->rawpalette = sub0->rawpalette;
     }
     if (img->isborder) {
 	hch = calculate_hch(img->h);
@@ -2328,10 +2597,10 @@ make_image_from_file_image(ImageFamily *imf, Image *img, Image *subimg,
     } else if (img->numsubimages > 0) {
 	/* Figure where the next subimage is at. */
         if (img->hexgridx > 0 && img->hexgridy > 0) {
-	    xoff = xoffset + (subi%img->hexgridx) * img->w;
-	    if ((subi/img->hexgridx)%2 != 0)
-	        xoff += (img->w/2);
-	    yoff = yoffset + (subi/img->hexgridx) * ((img->h*3)/4 + 1);
+	    xoff = xoffset + (subi % img->hexgridx) * img->w;
+	    if ((subi / img->hexgridx) % 2 != 0)
+	        xoff += (img->w / 2);
+	    yoff = yoffset + (subi / img->hexgridx) * ((img->h * 3) / 4 + 1);
 	} else if (img->subx != 0 || img->suby != 0) {
 	    xoff = xoffset + subi * img->subx;
 	    yoff = yoffset + subi * img->suby;
@@ -2362,21 +2631,42 @@ void
 copy_from_file_image(Image *img, FileImage *fimg, int xoffset, int yoffset,
 		     int actualw, int actualh)
 {
-    char pix;
-    int i, j, k, ii, val, kk, kkb;
+    int i, j, ii, val, kk, kkb;
+    int rowbytes;
+    unsigned char pix;
+    long long sx, sy, sk;
 
+    if (img == NULL || fimg == NULL || !imf_valid_dims(img->w, img->h)
+	|| fimg->width < 1 || fimg->height < 1 || fimg->data == NULL
+	|| fimg->data_size < (int) fimg->width * (int) fimg->height
+	|| fimg->numcolors < 1 || fimg->numcolors > MAX_IMF_PALETTE)
+      return;
+    if (fimg->numtransparent > 0
+	&& (fimg->transparent == NULL || fimg->numtransparent > 12))
+      return;
+    rowbytes = computed_rowbytes(img->w, 1);
     /* Make space for the color data (assuming 1 byte/pixel). */
     img->rawcolrdata = (char *) xmalloc(img->w * img->h);
     if (fimg->numtransparent > 0)
-      img->rawmaskdata =
-	(char *) xmalloc(img->h * computed_rowbytes(img->w, 1));
+      img->rawmaskdata = (char *) xmalloc(img->h * rowbytes);
     /* Scan through all the pixels of the subimage we're building. */
     for (i = 0; i < img->h; ++i) {
 	for (j = 0; j < img->w; ++j) {
-	    k = (yoffset + i) * fimg->width + xoffset + j;
-	    pix = fimg->data[k];
+	    sx = (long long) xoffset + j;
+	    sy = (long long) yoffset + i;
+	    if (sx < 0 || sy < 0 || sx >= fimg->width || sy >= fimg->height) {
+		pix = 0;
+	    } else {
+		sk = sy * fimg->width + sx;
+		if (sk < 0 || sk >= fimg->data_size)
+		  pix = 0;
+		else
+		  pix = (unsigned char) fimg->data[sk];
+	    }
+	    if (pix >= fimg->numcolors)
+	      pix = 0;
 	    kk = i * img->w + j;
-	    img->rawcolrdata[kk] = pix;
+	    img->rawcolrdata[kk] = (char) pix;
 	    if ((actualw > 0 && j >= actualw)
 		|| (actualh > 0 && i >= actualh))
 	      img->rawcolrdata[kk] = img->rawcolrdata[0];
@@ -2385,13 +2675,14 @@ copy_from_file_image(Image *img, FileImage *fimg, int xoffset, int yoffset,
 	    if (fimg->numtransparent > 0) {
 		val = 1;
 		for (ii = 0; ii < fimg->numtransparent; ++ii) {
-		    if (pix == fimg->transparent[ii]) {
+		    if ((unsigned char) pix
+			== (unsigned char) fimg->transparent[ii]) {
 			val = 0;
 			break;
 		    }
 		}
 		if (val) {
-		    kkb = i * computed_rowbytes(img->w, 1) + j / 8;
+		    kkb = i * rowbytes + j / 8;
 		    img->rawmaskdata[kkb] |= 1 << (7 - j % 8);
 		    if ((actualw > 0 && j >= actualw)
 			|| (actualh > 0 && i >= actualh))
@@ -2409,7 +2700,7 @@ load_file_image(FileImage *fimg)
 {
     int rslt;
 
-    if (fimg->loaded)
+    if (fimg == NULL || fimg->loaded)
       return;
     /* Only doing GIFs right now. */
     rslt = get_gif(fimg);
@@ -2428,6 +2719,8 @@ get_generic_images(const char *name)
     ImageFamily *imf;
     LibraryPath *path;
 
+    if (empty_string(name))
+      return NULL;
     imf = get_imf(name);
     if (imf == NULL)
       return NULL;
@@ -2456,10 +2749,14 @@ get_generic_images(const char *name)
 	if (imf == NULL)
 	  return NULL;
 	if (imf->location != NULL) {
+	    char fullnamebuf[PATH_SIZE];
 	    /* Load data filling in the family. */
 	    for_all_library_paths(path) {
-		make_pathname(path->path, imf->location->name, "", spbuf);
-		if (load_imf_file(spbuf, NULL)) {
+		if (!xconq_make_pathname(path->path, imf->location->name,
+					 "", fullnamebuf,
+					 sizeof(fullnamebuf)))
+		  continue;
+		if (load_imf_file(fullnamebuf, NULL)) {
 			imf->location->loaded = TRUE;
 			break;
 		}

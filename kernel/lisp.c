@@ -32,6 +32,7 @@ static void strmungetc(int ch, Strm *strm);
 static void sprintf_context(char *buf, int n, int *start, int *end,
 			    Strm *strm);
 static Obj *read_form_aux(Strm *strm);
+static Obj *read_form_aux_inner(Strm *strm);
 static Obj *read_list(Strm *strm);
 static int read_delimited_text(Strm *strm, const char *delim, int spacedelimits,
 			       int eofdelimits);
@@ -72,8 +73,12 @@ int commentdepth = 0;
 int actually_read_lisp = TRUE;
 
 #define BIGBUF 1000
+#define MAX_READ_DEPTH 512
+#define MAX_COMMENT_DEPTH 4096
 
+static int read_depth = 0;
 static char *lispstrbuf = NULL;
+static size_t escapedthingbuf_size = 0;
 
 static int *startlineno;
 static int *endlineno;
@@ -147,6 +152,7 @@ init_lisp(void)
     numsymbols = 0;
     init_predefined_symbols();
     escapedthingbuf = (char *)xmalloc(BUFSIZE);
+    escapedthingbuf_size = BUFSIZE;
 }
 
 /* Ultra-simple "streams" that can be stdio FILEs or strings. */
@@ -157,10 +163,10 @@ strmgetc(Strm *strm)
     int ch;
 
     if (strm->type == stringstrm) {
-	if (*(strm->ptr.sp) == '\0')
+	if (strm->ptr.sp == NULL || *(strm->ptr.sp) == '\0')
 	  ch = EOF;
 	else
-	  ch = *((strm->ptr.sp)++);
+	  ch = (unsigned char) *((strm->ptr.sp)++);
     } else {
 	ch = getc(strm->ptr.fp);
 #ifdef MAC
@@ -180,10 +186,17 @@ strmgetc(Strm *strm)
 static void
 strmungetc(int ch, Strm *strm)
 {
+    if (ch == EOF || strm == NULL)
+      return;
     if (strm->type == stringstrm) {
+	if (strm->ptr.sp == NULL || strm->numread <= 0)
+	  return;
 	--strm->ptr.sp;
     } else {
-	ungetc(ch, strm->ptr.fp);
+	if (strm->ptr.fp == NULL || strm->numread <= 0)
+	  return;
+	if (ungetc(ch, strm->ptr.fp) == EOF)
+	  return;
     }
     --(strm->numread);
 }
@@ -204,6 +217,8 @@ read_form(FILE *fp, int *p1, int *p2)
     tmpstrm.type = filestrm;
     tmpstrm.ptr.fp = fp;
     tmpstrm.numread = 0;
+    memset(tmpstrm.lastread, 0, sizeof(tmpstrm.lastread));
+    read_depth = 0;
     rslt = read_form_aux(&tmpstrm);
     if (rslt == lispclosingparen) {
 	if (linenobuf == NULL)
@@ -227,6 +242,8 @@ read_form_from_string(const char *str, int *p1, int *p2, const char **endstr)
     tmpstrm.type = stringstrm;
     tmpstrm.ptr.sp = str;
     tmpstrm.numread = 0;
+    memset(tmpstrm.lastread, 0, sizeof(tmpstrm.lastread));
+    read_depth = 0;
     rslt = read_form_aux(&tmpstrm);
     if (rslt == lispclosingparen) {
 	if (linenobuf == NULL)
@@ -242,48 +259,97 @@ read_form_from_string(const char *str, int *p1, int *p2, const char **endstr)
 }
 
 static void
+append_bounded(char *buf, size_t n, size_t *used, const char *str)
+{
+    size_t len;
+
+    if (buf == NULL || n == 0 || used == NULL || *used >= n - 1)
+      return;
+    len = strlen(str);
+    if (len > n - 1 - *used)
+      len = n - 1 - *used;
+    memcpy(buf + *used, str, len);
+    *used += len;
+    buf[*used] = '\0';
+}
+
+static void
 sprintf_context(char *buf, int n, int *start, int *end, Strm *strm)
 {
+    char tmp[64];
+    size_t used = 0;
     int printedlineno = FALSE;
 
-    strcpy(buf, "(");
+    if (buf == NULL || n <= 0)
+      return;
+    buf[0] = '\0';
+    append_bounded(buf, (size_t) n, &used, "(");
     if (start != NULL && end != NULL) {
 	if (*start == *end) {
-	    sprintf(buf + strlen(buf), "at line %d", *start);
+	    snprintf(tmp, sizeof(tmp), "at line %d", *start);
 	} else {
-	    sprintf(buf + strlen(buf), "lines %d to %d", *start, *end);
+	    snprintf(tmp, sizeof(tmp), "lines %d to %d", *start, *end);
 	}
+	append_bounded(buf, (size_t) n, &used, tmp);
 	printedlineno = TRUE;
     }
-    if (!empty_string(strm->lastread)) {
+    if (strm != NULL && !empty_string(strm->lastread)) {
+	size_t len;
 	if (printedlineno)
-	  strcat(buf, ", ");
-	strcat(buf, "context \"");
-	if (strm->numread > (CONTEXTSIZE - 1) && (strm->numread % (CONTEXTSIZE - 1)) > 0) {
-	    strncpy(buf + strlen(buf), strm->lastread + (strm->numread % (CONTEXTSIZE - 1)), n - strlen(buf) - 1);
+	  append_bounded(buf, (size_t) n, &used, ", ");
+	append_bounded(buf, (size_t) n, &used, "context \"");
+	len = strnlen(strm->lastread, sizeof(strm->lastread));
+	if (len > (size_t) n - 1 - used) {
+	    size_t avail = (size_t) n - 1 - used;
+	    memcpy(buf + used, strm->lastread, avail);
+	    used += avail;
+	    buf[used] = '\0';
+	} else {
+	    append_bounded(buf, (size_t) n, &used, strm->lastread);
 	}
-	strncpy(buf + strlen(buf), strm->lastread, n - strlen(buf) - 1);
-	buf[n - 1] = '\0';
-	strcat(buf, "\"");
+	append_bounded(buf, (size_t) n, &used, "\"");
     }
-    strcat(buf, ")");
+    append_bounded(buf, (size_t) n, &used, ")");
+}
+
+/* The main body of the the Lisp reader, works from a stream and returns
+   an object.  This wrapper bounds recursion depth so that maliciously
+   nested input cannot exhaust the stack. */
+
+static Obj *
+read_form_aux(Strm *strm)
+{
+    Obj *rslt;
+
+    if (read_depth >= MAX_READ_DEPTH) {
+	init_warning("Lisp form nested too deeply, stopping");
+	return lispeof;
+    }
+    ++read_depth;
+    rslt = read_form_aux_inner(strm);
+    --read_depth;
+    return rslt;
 }
 
 /* The main body of the the Lisp reader, works from a stream and returns
    an object. */
 
 static Obj *
-read_form_aux(Strm *strm)
+read_form_aux_inner(Strm *strm)
 {
-    int minus, factor, commentclosed, ch, ch2, ch3, ch4, num;
-    int numdice, dice, indice, badnumdice = FALSE, minus2 = FALSE;
+    int minus, factor, commentclosed, ch, ch2, ch3, ch4;
+    long long num, numdice, dice;
+    int indice, badnumdice = FALSE, minus2 = FALSE;
 
     while ((ch = strmgetc(strm)) != EOF) {
 	/* Recognize nested comments specially. */
 	if (ch == '#') {
 	    if ((ch2 = strmgetc(strm)) == '|') {
 		commentclosed = FALSE;
-		++commentdepth;
+		if (commentdepth < MAX_COMMENT_DEPTH)
+		  ++commentdepth;
+		else if (commentdepth < 0x7fffffff)
+		  ++commentdepth;
 		while ((ch3 = strmgetc(strm)) != EOF) {
 		    if (ch3 == '|') {
 			/* try to recognize # */
@@ -319,7 +385,7 @@ read_form_aux(Strm *strm)
 	    }
 	}
 	/* Regular lexical recognition. */
-	if (isspace(ch)) {
+	if (isspace((unsigned char) ch)) {
 	    /* Nothing to do here except count lines. */
 	    if (ch == '\n') {
 		if (endlineno != NULL)
@@ -356,19 +422,20 @@ read_form_aux(Strm *strm)
 	      return lispnil;
 	    return cons(intern_symbol("quote"),
 			cons(read_form_aux(strm), lispnil));
-	} else if (isdigit(ch) || ch == '-' || ch == '+' || ch == '.') {
+	} else if (isdigit((unsigned char) ch) || ch == '-' || ch == '+' || ch == '.') {
 	    numdice = dice = 0;
 	    indice = FALSE;
 	    minus = (ch == '-');
 	    factor = (ch == '.' ? 100 : 1);
 	    num = 0;
-	    if (isdigit(ch))
+	    if (isdigit((unsigned char) ch))
 	      num = ch - '0';
 	    // Handle '+' and '-' operators.
 	    if (('-' == ch) || ('+' == ch)) {
 		ch2 = strmgetc(strm);
-		if (isspace(ch2) || (ch2 == ')')) {
-		    strmungetc(ch2, strm);
+		if (ch2 == EOF || isspace((unsigned char) ch2) || (ch2 == ')')) {
+		    if (ch2 != EOF)
+		      strmungetc(ch2, strm);
 		    if ('-' == ch)
 		      return intern_symbol("-");
 		    else
@@ -378,9 +445,11 @@ read_form_aux(Strm *strm)
 	    }
 	    // Build the numeric representation.
 	    while ((ch = strmgetc(strm)) != EOF) {
-	    	if (isdigit(ch)) {
-	    	    /* should ignore decimal digits past second one */
-		    num = num * 10 + ch - '0';
+	    	if (isdigit((unsigned char) ch)) {
+		    if (num < 1000000000LL)
+		      num = num * 10 + (ch - '0');
+		    else
+		      num = 1000000000LL;
 		    if (factor > 1)
 		      factor /= 10;
 		} else if (ch == 'd') {
@@ -414,39 +483,51 @@ read_form_aux(Strm *strm)
 	      num = 0 - num;
 	    // Construct dice representation, if necessary.
 	    if (numdice > 0) {
+		int nd, dc;
 		// Warn about out-of-bounds values.
 		if (badnumdice && minus)
 		    init_warning(
-"Negative number of dice not allowed with positive offset in -%dd%d+%d",
+"Negative number of dice not allowed with positive offset in -%lldd%lld+%lld",
 				 numdice, dice, num);
 		if (!between(1, numdice, 8))
 		    init_warning(
-"Number of dice in %dd%d+%d is %d, not between 1 and 8",
+"Number of dice in %lldd%lld+%lld is %lld, not between 1 and 8",
 			         numdice, dice, num, numdice);
 		if (!between(2, dice, 17))
 		    init_warning(
-"Dice size in %dd%d+%d is %d, not between 2 and 17",
+"Dice size in %lldd%lld+%lld is %lld, not between 2 and 17",
 			         numdice, dice, num, dice);
 		if ((minus || !minus2) && !between(0, num, 127))
 		    init_warning(
-"Dice addon in %dd%d%c%d is %d, not between 0 and 127",
-			         numdice, dice, num, (minus2 ? '-' : '+'), num);
+"Dice addon in %lldd%lld%c%lld is %lld, not between 0 and 127",
+			         numdice, dice, (minus2 ? '-' : '+'), num, num);
 		if ((!minus && minus2) && !between(1, num, 128))
 		    init_warning(
-"Dice addon in %dd%d-%d is -%d, not between -1 and -128",
+"Dice addon in %lldd%lld-%lld is -%lld, not between -1 and -128",
 				 numdice, dice, num, num);
 		if (!minus && minus2)
 		    num = num - 1;
+		nd = (int) (numdice < 1 ? 1 : (numdice > 8 ? 8 : numdice));
+		dc = (int) (dice < 2 ? 2 : (dice > 17 ? 17 : dice));
+		if (num < 0)
+		  num = 0;
+		if (num > 127)
+		  num = 127;
 		num = 
 		    (short)(
 			((minus | minus2) << 15) 
 			| (((minus | minus2) ? 0 : 1) << 14) 
-			| ((numdice - 1) << 11) | ((dice - 2) << 7) 
-			| (num & 0x7f));
+			| ((nd - 1) << 11) | ((dc - 2) << 7) 
+			| ((int) num & 0x7f));
 	    }
 	    // "Integerize" decimal spec, if neccesary.
 	    else {
-	    	num = factor * num;
+	    	long long val = (long long) factor * num;
+	    	if (val > 2147483647LL)
+	    	  val = 2147483647LL;
+	    	if (val < -2147483648LL)
+	    	  val = -2147483648LL;
+	    	num = val;
 	    }
 	    if (!actually_read_lisp)
 	      return lispnil;
@@ -527,25 +608,35 @@ read_delimited_text(Strm *strm, const char *delim, int spacedelimits,
     int ch, octch, j = 0, warned = FALSE;
 
     if (lispstrbuf == NULL)
-      lispstrbuf = (char *) xmalloc(BIGBUF);
+      lispstrbuf = (char *) xmalloc(BIGBUF + 1);
     while ((ch = strmgetc(strm)) != EOF
-	   && (!spacedelimits || !isspace(ch))
+	   && (!spacedelimits || !isspace((unsigned char) ch))
 	   && !strchr(delim, ch)) {
 	/* Handle escape char by replacing with next char,
 	   or maybe interpret an octal sequence. */
 	if (ch == '\\') {
-	    ch = strmgetc(strm);
-	    /* Octal chars introduced by a leading zero. */
-	    if (ch == '0') {
-		octch = 0;
-		/* Soak up numeric digits (don't complain about 8 or 9,
-		   sloppy but traditional). */
-		while ((ch = strmgetc(strm)) != EOF && isdigit(ch)) {
-		    octch = 8 * octch + ch - '0';
+	    int esc = strmgetc(strm);
+	    if (esc == EOF) {
+		ch = '\\';
+	    } else {
+		ch = esc;
+		/* Octal chars introduced by a leading zero. */
+		if (ch == '0') {
+		    octch = 0;
+		    /* Soak up numeric digits (don't complain about 8 or 9,
+		       sloppy but traditional). */
+		    while ((ch = strmgetc(strm)) != EOF
+			   && isdigit((unsigned char) ch)) {
+			if (octch <= 255)
+			  octch = 8 * octch + ch - '0';
+			if (octch > 255)
+			  octch = 255;
+		    }
+		    /* The non-digit char is actually next one in the string. */
+		    if (ch != EOF)
+		      strmungetc(ch, strm);
+		    ch = octch;
 		}
-		/* The non-digit char is actually next one in the string. */
-		strmungetc(ch, strm);
-		ch = octch;
 	    }
 	}
 	if (j >= BIGBUF) {
@@ -558,7 +649,7 @@ read_delimited_text(Strm *strm, const char *delim, int spacedelimits,
 		warned = TRUE;
 	    }
 	} else {
-	    lispstrbuf[j++] = ch;
+	    lispstrbuf[j++] = (char) ch;
 	}
     }
     lispstrbuf[j] = '\0';
@@ -1241,98 +1332,195 @@ fprint_list(FILE *fp, Obj *obj)
     fprintf(fp, ")");
 }
 
+static void
+sprint_append(char *buf, int maxlen, int *len, const char *str)
+{
+    int avail, n;
+
+    if (buf == NULL || maxlen <= 0 || len == NULL)
+      return;
+    if (*len >= maxlen - 1) {
+	buf[(maxlen > 0) ? maxlen - 1 : 0] = '\0';
+	return;
+    }
+    avail = maxlen - 1 - *len;
+    n = (int) strlen(str);
+    if (n > avail)
+      n = avail;
+    if (n > 0) {
+	memcpy(buf + *len, str, (size_t) n);
+	*len += n;
+    }
+    buf[*len] = '\0';
+}
+
+static void sprintlisp_internal(char *buf, int maxlen, int *len, Obj *obj);
+
+static void
+sprint_list_internal(char *buf, int maxlen, int *len, Obj *obj)
+{
+    Obj *tmp;
+
+    for (tmp = obj; tmp != lispnil; tmp = cdr(tmp)) {
+	if ((maxlen - *len) < 10) {
+	    sprint_append(buf, maxlen, len, " ... ");
+	    break;
+	}
+	sprint_append(buf, maxlen, len, " ");
+	sprintlisp_internal(buf, maxlen, len, car(tmp));
+    }
+    sprint_append(buf, maxlen, len, ")");
+}
+
+static void
+sprintlisp_internal(char *buf, int maxlen, int *len, Obj *obj)
+{
+    char tmpbuf[64];
+
+    if (obj == NULL)
+      obj = lispnil;
+    switch (obj->type) {
+      case NIL:
+	sprint_append(buf, maxlen, len, "nil");
+	break;
+      case NUMBER:
+	snprintf(tmpbuf, sizeof(tmpbuf), "%d", obj->v.num);
+	sprint_append(buf, maxlen, len, tmpbuf);
+	break;
+      case STRING:
+	if (maxlen - *len < (int) strlen(obj->v.str) + 2) {
+	    sprint_append(buf, maxlen, len, " ... ");
+	    return;
+	}
+	sprint_append(buf, maxlen, len, "\"");
+	sprint_append(buf, maxlen, len, obj->v.str);
+	sprint_append(buf, maxlen, len, "\"");
+	break;
+      case SYMBOL:
+	if (maxlen - *len < (int) strlen(c_string(obj))) {
+	    sprint_append(buf, maxlen, len, " ... ");
+	    return;
+	}
+	sprint_append(buf, maxlen, len, c_string(obj));
+	break;
+      case CONS:
+	sprint_append(buf, maxlen, len, "(");
+	sprintlisp_internal(buf, maxlen, len, car(obj));
+	sprint_list_internal(buf, maxlen, len, cdr(obj));
+	break;
+      case UTYPE:
+	snprintf(tmpbuf, sizeof(tmpbuf), "u#%d", obj->v.num);
+	sprint_append(buf, maxlen, len, tmpbuf);
+	break;
+      case MTYPE:
+	snprintf(tmpbuf, sizeof(tmpbuf), "m#%d", obj->v.num);
+	sprint_append(buf, maxlen, len, tmpbuf);
+	break;
+      case TTYPE:
+	snprintf(tmpbuf, sizeof(tmpbuf), "t#%d", obj->v.num);
+	sprint_append(buf, maxlen, len, tmpbuf);
+	break;
+      case ATYPE:
+	snprintf(tmpbuf, sizeof(tmpbuf), "a#%d", obj->v.num);
+	sprint_append(buf, maxlen, len, tmpbuf);
+	break;
+      case POINTER:
+	sprintlisp_internal(buf, maxlen, len, obj->v.ptr.sym);
+	snprintf(tmpbuf, sizeof(tmpbuf), " #|0x%lx|#", (long) obj->v.ptr.data);
+	sprint_append(buf, maxlen, len, tmpbuf);
+	break;
+      default:
+      case_panic("lisp type", obj->type);
+	break;
+    }
+}
+
 void
 sprintlisp(char *buf, Obj *obj, int maxlen)
 {
+    int len = 0;
+
+    if (buf == NULL || maxlen <= 0)
+      return;
+    buf[0] = '\0';
     if (maxlen < 10) {
-	strcpy(buf, " ... ");
+	sprint_append(buf, maxlen, &len, " ... ");
 	return;
     }
-    switch (obj->type) {
-      case NIL:
-	strcpy(buf, "nil");
-	break;
-      case NUMBER:
-	sprintf(buf, "%d", obj->v.num);
-	break;
-      case STRING:
-	if (maxlen < (strlen(obj->v.str) + 2)) {
-	    strcpy(buf, " ... ");
-	    return;
-	}
-	/* (should print escape chars if needed) */
-	sprintf(buf, "\"%s\"", obj->v.str);
-	break;
-      case SYMBOL:
-	if (maxlen < strlen(c_string(obj))) {
-	    strcpy(buf, " ... ");
-	    return;
-	}
-	/* (should print escape chars if needed) */
-	sprintf(buf, "%s", c_string(obj));
-	break;
-      case CONS:
-	strcpy(buf, "(");
-	sprintlisp(buf + 1, car(obj), maxlen - 1);
-	/* No dotted pairs allowed in our version of Lisp. */
-	sprint_list(buf+strlen(buf), cdr(obj), maxlen - strlen(buf));
-	break;
-      case UTYPE:
-	sprintf(buf, "u#%d", obj->v.num);
-	break;
-      case MTYPE:
-	sprintf(buf, "m#%d", obj->v.num);
-	break;
-      case TTYPE:
-	sprintf(buf, "t#%d", obj->v.num);
-	break;
-      case ATYPE:
-	sprintf(buf, "a#%d", obj->v.num);
-	break;
-      case POINTER:
-	sprintlisp(buf, obj->v.ptr.sym, maxlen);
-	sprintf(buf+strlen(buf), " #|0x%lx|#", (long) obj->v.ptr.data);
-	break;
-      default:
-	case_panic("lisp type", obj->type);
-	break;
-    }
+    sprintlisp_internal(buf, maxlen, &len, obj);
 }
 
 void
 sprint_list(char *buf, Obj *obj, int maxlen)
 {
-    Obj *tmp;
+    int len = 0;
 
+    if (buf == NULL || maxlen <= 0)
+      return;
     buf[0] = '\0';
-    for (tmp = obj; tmp != lispnil; tmp = cdr(tmp)) {
-	if ((maxlen - strlen(buf)) < 10) {
-	    strcpy(buf, " ... ");
-	    break;
-	}
-	strcat(buf, " ");
-	sprintlisp(buf+strlen(buf), car(tmp), maxlen - strlen(buf));
-    }	
-    strcat(buf, ")");
+    sprint_list_internal(buf, maxlen, &len, obj);
 }
 
 /* These two routines make sure that any symbols and strings can
    be read in again. */
 
+static int
+ensure_escapedthingbuf(size_t need)
+{
+    size_t newsize;
+
+    if (need <= escapedthingbuf_size && escapedthingbuf != NULL)
+      return TRUE;
+    newsize = (escapedthingbuf_size > 0 ? escapedthingbuf_size : BUFSIZE);
+    while (newsize < need) {
+	if (newsize > ((size_t) -1) / 2)
+	  return FALSE;
+	newsize *= 2;
+    }
+    if (escapedthingbuf == NULL) {
+	escapedthingbuf = (char *) xmalloc((int) newsize);
+    } else {
+	char *newbuf = (char *) realloc(escapedthingbuf, newsize);
+	if (newbuf == NULL)
+	  return FALSE;
+	escapedthingbuf = newbuf;
+    }
+    escapedthingbuf_size = newsize;
+    return TRUE;
+}
+
 const char *
 escaped_symbol(const char *str)
 {
-    const char *tmp = str;
+    const char *tmp;
+    size_t len, need;
 
-    if (str[0] == '|' && str[strlen(str)-1] == '|')
+    if (str == NULL)
+      str = "";
+    if (str[0] == '|' && strlen(str) > 1 && str[strlen(str) - 1] == '|')
       return str;
-    if (isdigit(str[0])) {
-	sprintf(escapedthingbuf, "|%s|", str);
+    if (str[0] == '\0')
+      return str;
+    tmp = str;
+    if (isdigit((unsigned char) str[0])) {
+	len = strlen(str);
+	if (len > ((size_t) -1) - 3)
+	  return str;
+	need = len + 3;
+	if (!ensure_escapedthingbuf(need))
+	  return str;
+	snprintf(escapedthingbuf, need, "|%s|", str);
 	return escapedthingbuf;
     }
     while (*tmp != '\0') {
-	if (((char *) strchr(" ()#\";|", *tmp)) != NULL) {
-	    sprintf(escapedthingbuf, "|%s|", str);
+	if (strchr(" ()#\";|", *tmp) != NULL) {
+	    len = strlen(str);
+	    if (len > ((size_t) -1) - 3)
+	      return str;
+	    need = len + 3;
+	    if (!ensure_escapedthingbuf(need))
+	      return str;
+	    snprintf(escapedthingbuf, need, "|%s|", str);
 	    return escapedthingbuf;
 	}
 	++tmp;
@@ -1346,19 +1534,37 @@ escaped_symbol(const char *str)
 char *
 escaped_string(const char *str)
 {
-    const char *tmp = str;
-    char *rslt = escapedthingbuf;
+    const char *tmp;
+    char *rslt;
+    size_t need = 3, len;
 
-    *rslt++ = '"';
-    if (str != NULL) {
-	while (*tmp != 0) {
-	    if ((*tmp == '"') || (*tmp == '\\'))
-	      *rslt++ = '\\';
-	    *rslt++ = *tmp++;
+    if (str == NULL)
+      str = "";
+    for (tmp = str; *tmp != '\0'; ++tmp) {
+	if (*tmp == '"' || *tmp == '\\') {
+	    if (need > ((size_t) -1) - 2)
+	      return "";
+	    need += 2;
+	} else {
+	    if (need == ((size_t) -1))
+	      return "";
+	    need += 1;
 	}
+    }
+    if (!ensure_escapedthingbuf(need))
+      return "";
+    rslt = escapedthingbuf;
+    *rslt++ = '"';
+    tmp = str;
+    while (*tmp != 0) {
+	if ((*tmp == '"') || (*tmp == '\\'))
+	  *rslt++ = '\\';
+	*rslt++ = *tmp++;
     }
     *rslt++ = '"';
     *rslt = '\0';
+    len = (size_t)(rslt - escapedthingbuf);
+    (void) len;
     return escapedthingbuf;
 }
 
@@ -1377,9 +1583,20 @@ safe_escaped_string(const char *str, int len)
     const char *tmp = str;
     char *rsltbase = NULL;
     char *rslt = NULL;
-    int amt = len*2 + 3;
+    int amt;
+    if (len < 0) {
+	if (str != NULL)
+	  len = (int) strlen(str);
+	else
+	  len = 0;
+    }
+    if (len > (int) (((size_t) -1 - 3) / 2)) {
+	run_error("String too long to escape!!");
+	exit(1);
+    }
+    amt = len*2 + 3;
 
-    rsltbase = (char *)malloc(amt);
+    rsltbase = (char *)malloc((size_t) amt);
     if (NULL == rsltbase){
         Dprintf("Unable to allocate %d bytes.\n", amt);
         run_error("Memory exhausted!!");

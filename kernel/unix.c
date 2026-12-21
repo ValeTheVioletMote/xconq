@@ -98,8 +98,12 @@ default_library_pathname(void)
 	"../share/xconq/lib", "xconq/lib", "../../xconq/lib", NULL
     };
 
-    name = (char *)xmalloc(strlen(XCONQDATA) + 1 + strlen(XCONQLIB) + 1);
-    make_pathname(XCONQDATA, XCONQLIB, NULL, name);
+    {
+	size_t namesz = strlen(XCONQDATA) + strlen(XCONQLIB) + 3;
+	name = (char *)xmalloc(namesz);
+	if (!xconq_make_pathname(XCONQDATA, XCONQLIB, NULL, name, namesz))
+	  name[0] = '\0';
+    }
     if (is_directory(name))
       found = TRUE;
     else
@@ -139,10 +143,12 @@ default_images_pathname(char *libpath)
 
     if (libpath == NULL)
       libpath = default_library_pathname();
-    name = (char *)xmalloc(strlen(libpath) + 4 + strlen(XCONQIMAGES) + 1);
-    strcpy(name, libpath);
-    strcat(name, "/../");
-    strcat(name, XCONQIMAGES);
+    {
+	size_t namesz = strlen(libpath) + strlen(XCONQIMAGES) + 6;
+	name = (char *)xmalloc(namesz);
+	if (snprintf(name, namesz, "%s/../%s", libpath, XCONQIMAGES) >= (int) namesz)
+	  name[0] = '\0';
+    }
     if (is_directory(name))
       found = TRUE;
     else
@@ -168,7 +174,11 @@ char *
 news_filename(void)
 {
     /* (should search in library list) */
-    make_pathname(xconq_libs->path, NEWSFILE, "", spbuf);
+    if (xconq_libs != NULL) {
+	xconq_make_pathname(xconq_libs->path, NEWSFILE, "", spbuf, BUFSIZE);
+    } else {
+	snprintf(spbuf, BUFSIZE, "%s", NEWSFILE);
+    }
     return spbuf;
 }
 
@@ -179,6 +189,7 @@ save_game(const char *fname)
     
     fullname = game_filename(NULL, fname);
     write_entire_game_state(fullname);
+    free((void *) fullname);
 }
 
 static char *homedir;
@@ -194,17 +205,15 @@ game_homedir(void)
     if ((str = getenv("XCONQHOME")) != NULL) {
 	homedir = copy_string(str);
     } else if ((str = getenv("HOME")) != NULL) {
-	homedir = (char *)xmalloc(strlen(str) + 20);
-	strcpy(homedir, str);
-	strcat(homedir, "/.xconq");
+	homedir = (char *)xmalloc(strlen(str) + strlen("/.xconq") + 1);
+	snprintf(homedir, strlen(str) + strlen("/.xconq") + 1,
+		 "%s/.xconq", str);
     } else if ((pwd = getpwuid(getuid())) != NULL) {
-	homedir = (char *)xmalloc(strlen(pwd->pw_dir) + 20);
-	strcpy(homedir, pwd->pw_dir);
-	strcat(homedir, "/.xconq");
+	homedir = (char *)xmalloc(strlen(pwd->pw_dir) + strlen("/.xconq") + 1);
+	snprintf(homedir, strlen(pwd->pw_dir) + strlen("/.xconq") + 1,
+		 "%s/.xconq", pwd->pw_dir);
     } else {
-	homedir = (char *)xmalloc(strlen(".") + 20);
-	strcpy(homedir, ".");
-	// homedir = ".";
+	homedir = copy_string(".");
     }
     /* Try to ensure that the directory exists. */
     if (access(homedir, F_OK) != 0) {
@@ -222,11 +231,14 @@ game_filename(const char *namevar, const char* defaultname)
     if (namevar && (str = getenv(namevar)) != NULL && *str) {
 	return copy_string(str);
     }
+    if (defaultname == NULL)
+      defaultname = "";
     home = game_homedir();
-    str = (char *)xmalloc(strlen(home) + 1 + strlen(defaultname) + 1);
-    strcpy(str, home);
-    strcat(str, "/");
-    strcat(str, defaultname);
+    {
+	size_t sz = strlen(home) + 1 + strlen(defaultname) + 1;
+	str = (char *)xmalloc(sz);
+	snprintf(str, sz, "%s/%s", home, defaultname);
+    }
     return str;
 }
 
@@ -243,17 +255,21 @@ open_file(const char *filename, const char *mode)
 FILE *
 open_library_file(const char *filename)
 {
-    char fullnamebuf[BUFSIZE];
+    char fullnamebuf[PATH_SIZE];
     LibraryPath *p;
     FILE *fp = NULL;
 
+    if (empty_string(filename))
+      return NULL;
     fp = open_file(filename, "r");
     if (fp != NULL) {
 	return fp;
     }
     for_all_library_paths(p) {
 	/* Generate library pathname. */
-	make_pathname(p->path, filename, NULL, fullnamebuf);
+	if (!xconq_make_pathname(p->path, filename, NULL,
+				  fullnamebuf, sizeof(fullnamebuf)))
+	  continue;
 	fp = open_file(fullnamebuf, "r");
 	if (fp != NULL) {
 	    return fp;
@@ -266,8 +282,17 @@ FILE *
 open_scorefile_for_reading(const char *name)
 {
     FILE *fp;
+    char *path;
 
-    fp = open_file(score_file_pathname(name), "r");
+    if (!xconq_valid_filename(name)) {
+	run_warning("Invalid scorefile name \"%s\", ignoring",
+		    (name ? name : "(null)"));
+	return NULL;
+    }
+    path = score_file_pathname(name);
+    if (path == NULL)
+      return NULL;
+    fp = open_file(path, "r");
     return fp;
 }
 
@@ -275,14 +300,23 @@ FILE *
 open_scorefile_for_writing(const char *name)
 {
     FILE *fp;
+    char *path;
 
+    if (!xconq_valid_filename(name)) {
+	run_warning("Invalid scorefile name \"%s\", ignoring",
+		    (name ? name : "(null)"));
+	return NULL;
+    }
+    path = score_file_pathname(name);
+    if (path == NULL)
+      return NULL;
     /* The scorefile is only writable by the owner of the Xconq
        executable, but we normally run as the user, so switch over
        before writing. */
     if (setuid(games_uid) != 0) {
 	perror("setuid");
     }
-    fp = open_file(score_file_pathname(name), "a");
+    fp = open_file(path, "a");
     return fp;
 }
 
@@ -303,6 +337,7 @@ static char *
 score_file_pathname(const char *name)
 {
     static char *scorenamebuf;
+    static char *scorepathbuf;
     char *scorepath = NULL, *gamehomepath = NULL, *dirpathbuf = NULL;
     int i = 0;
     int found = FALSE, da_scorepath = FALSE;
@@ -316,17 +351,14 @@ score_file_pathname(const char *name)
 	"../Xconq/scores", ".", NULL
     };
 
-    /* (Note that this wires in the name on the first call, so cannot
-       be called with different names.  We could make this smarter, but
-       no point to it right now.) */
-    if (scorenamebuf == NULL) {
+    if (scorepathbuf == NULL) {
 	/* See if the environment provides a scores directory. */
 	scorepath = getenv("XCONQ_SCORES");
 	/* If the environment does not provide a scores directory, then 
 	   try using the compiled in one. */
 	if (empty_string(scorepath)) {
-	  scorepath = copy_string(XCONQSCORES);
-	  da_scorepath = TRUE;
+	  scorepath = XCONQSCORES;
+	  da_scorepath = FALSE;
 	}
 	if (is_directory(scorepath))
 	  found = TRUE;
@@ -335,48 +367,75 @@ score_file_pathname(const char *name)
 	/* Absolute paths. */
 	for (i = 0; abspaths[i] && !found; ++i) {
 	    if (is_directory(abspaths[i])) {
-	        scorepath = copy_string(abspaths[i]);
-		da_scorepath = TRUE;
+	        scorepath = (char *) abspaths[i];
 		found = TRUE;
 	    }
 	}
 	/* Paths relative to the game home dir. */
 	gamehomepath = game_homedir();
 	for (i = 0; ghrelpaths[i] && !found; ++i) {
-	    dirpathbuf = (char *)xmalloc(strlen(gamehomepath) + 1 + 
-					 strlen(ghrelpaths[i]) + 10);
-	    make_pathname(gamehomepath, ghrelpaths[i], NULL, dirpathbuf);
-	    if (is_directory(dirpathbuf)) {
-		scorepath = copy_string(dirpathbuf);
+	    size_t sz = strlen(gamehomepath) + 1 + strlen(ghrelpaths[i]) + 2;
+	    dirpathbuf = (char *)xmalloc(sz);
+	    if (xconq_make_pathname(gamehomepath, ghrelpaths[i], NULL,
+				    dirpathbuf, sz)
+		&& is_directory(dirpathbuf)) {
+		scorepath = dirpathbuf;
 		da_scorepath = TRUE;
 		found = TRUE;
+		break;
 	    }
 	    free(dirpathbuf);
+	    dirpathbuf = NULL;
 	}
 	/* If we can find nowhere suitable, then try to create a new 
 	   scores directory. If that fails, then just give the caller 
 	   something, and return. */
 	if (!found) {
-	    dirpathbuf = (char *)xmalloc(strlen(gamehomepath) + 1 + 16);
-	    make_pathname(gamehomepath, "scores", NULL, dirpathbuf);
-	    if (!is_directory(dirpathbuf) && (ENOENT == errno)) {
-		if (access(homedir, X_OK|W_OK))
+	    size_t sz = strlen(gamehomepath) + 1 + strlen("scores") + 2;
+	    dirpathbuf = (char *)xmalloc(sz);
+	    if (xconq_make_pathname(gamehomepath, "scores", NULL,
+				    dirpathbuf, sz)
+		&& !is_directory(dirpathbuf)) {
+		if (access(gamehomepath, X_OK|W_OK) == 0)
 		  mkdir(dirpathbuf, 0755);
-		scorepath = copy_string(dirpathbuf);
+		scorepath = dirpathbuf;
 		da_scorepath = TRUE;
+	    } else {
+	        scorepath = (char *) "scores";
+		da_scorepath = FALSE;
 	    }
-	    else {
-	        scorepath = copy_string("scores");
-		da_scorepath = TRUE;
-	    }
-	    free(dirpathbuf);
 	}
-	/* Make the full path. */
-	scorenamebuf = (char *)xmalloc(strlen(scorepath) + 1 + strlen(name) + 
-				       10);
-	make_pathname(scorepath, name, NULL, scorenamebuf);
-	if (da_scorepath)
-	  free(scorepath);
+	scorepathbuf = copy_string(scorepath);
+	if (da_scorepath && dirpathbuf != NULL)
+	  free(dirpathbuf);
+    }
+    /* Rebuild the full path if it is absent or the requested name changed. */
+    if (scorenamebuf == NULL || name == NULL) {
+	size_t sz = strlen(scorepathbuf) + 1 + strlen(name ? name : "") + 2;
+	char *newbuf = (char *)xmalloc(sz);
+	if (!xconq_make_pathname(scorepathbuf, name ? name : "", NULL,
+				 newbuf, sz)) {
+	    free(newbuf);
+	    return NULL;
+	}
+	free(scorenamebuf);
+	scorenamebuf = newbuf;
+    } else {
+	/* The cache is sufficient only if the cached path has the same
+	   basename; recompute whenever a different name is requested. */
+	const char *cachedbase = strrchr(scorenamebuf, '/');
+	cachedbase = (cachedbase ? cachedbase + 1 : scorenamebuf);
+	if (strcmp(cachedbase, name) != 0) {
+	    size_t sz = strlen(scorepathbuf) + 1 + strlen(name) + 2;
+	    char *newbuf = (char *)xmalloc(sz);
+	    if (!xconq_make_pathname(scorepathbuf, name, NULL,
+				     newbuf, sz)) {
+		free(newbuf);
+		return NULL;
+	    }
+	    free(scorenamebuf);
+	    scorenamebuf = newbuf;
+	}
     }
     return scorenamebuf;
 }
@@ -390,38 +449,8 @@ score_file_pathname(const char *name)
 void
 make_pathname(const char *path, const char *name, const char *extn, char *pathbuf)
 {
-    int pathbuf_size = 1;
-    strcpy(pathbuf, "");
-    if (!empty_string(path)) {
-	pathbuf_size += strlen(path) + 1;
-	if (pathbuf_size > BUFSIZE) {
-	    pathbuf[0] = '\0';
-	    return;
-	}
-	strcat(pathbuf, path);
-	strcat(pathbuf, "/");
-    }
-    pathbuf_size += strlen(name);
-    if (pathbuf_size > BUFSIZE) {
-	pathbuf[0] = '\0';
-	return;
-    }
-    strcat(pathbuf, name);
-    /* Don't add a second identical extension, but do add if extension
-       is different (in case we want "foo.12" -> "foo.12.g" for instance) */
-    if (strrchr(name, '.')
-	&& extn
-	&& strcmp((char *) strrchr(name, '.') + 1, extn) == 0)
-      return;
-    if (!empty_string(extn)) {
-	pathbuf_size += strlen(extn) + 1;
-	if (pathbuf_size > BUFSIZE) {
-	    pathbuf[0] = '\0';
-	    return;
-	}
-	strcat(pathbuf, ".");
-	strcat(pathbuf, extn);
-    }
+    if (!xconq_make_pathname(path, name, extn, pathbuf, BUFSIZE))
+      pathbuf[0] = '\0';
 }
 
 /* Remove a given file. */

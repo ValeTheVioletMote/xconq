@@ -13,6 +13,8 @@ any later version.  See the file COPYING.  */
 #include "kernel.h"
 #include "imf.h"
 
+#include <limits.h>
+
 extern int actually_read_lisp;
 
 extern int nextsideid;
@@ -534,8 +536,14 @@ include_module(Obj *form, Module *module)
     SYNTAX(mname, (symbolp(mname) || stringp(mname)),
 	   "included module name not a string or symbol");
     name = c_string(mname);
+    if (!xconq_valid_filename(name)) {
+	read_warning("Invalid included module name `%s', ignoring", name);
+	return;
+    }
     Dprintf("Including \"%s\" ...\n", name);
     submodule = add_game_module(name, module);
+    if (submodule == NULL)
+      return;
     load_game_module(submodule, FALSE);
     if (submodule->loaded) {
     	do_module_variants(submodule, cddr(form));
@@ -766,8 +774,11 @@ interp_game_module(Obj *form, Module *module)
 	name = c_string(car(props));
 	props = cdr(props);
     }
-    if (name != NULL) {
-	if (empty_string(module->name)) {
+    if (name != NULL && !empty_string(name)) {
+	if (!xconq_valid_filename(name)) {
+	    read_warning("Invalid module name `%s', ignoring declared name",
+			 name);
+	} else if (empty_string(module->name)) {
 	    module->name = name;
 	} else {
 	    if (strcmp(name, module->name) != 0) {
@@ -780,8 +791,7 @@ interp_game_module(Obj *form, Module *module)
     for (; props != lispnil; props = cdr(props)) {
 	bdg = car(props);
 	PARSE_PROPERTY(bdg, propname, propval);
-	if (stringp(propval))
-	  strval = c_string(propval);
+	strval = stringp(propval) ? c_string(propval) : NULL;
 	switch (keyword_code(propname)) {
 	  case K_TITLE:
 	    module->title = strval;
@@ -793,16 +803,29 @@ interp_game_module(Obj *form, Module *module)
 	    module->picturename = strval;
 	    break;
 	  case K_BASE_MODULE:
-	    module->basemodulename = strval;
+	    if (strval != NULL && !xconq_valid_filename(strval)) {
+		read_warning("Invalid base module name `%s', ignoring", strval);
+	    } else {
+		module->basemodulename = strval;
+	    }
 	    break;
 	  case K_DEFAULT_BASE_MODULE:
-	    module->defaultbasemodulename = strval;
+	    if (strval != NULL && !xconq_valid_filename(strval)) {
+		read_warning("Invalid default base module name `%s', ignoring",
+			     strval);
+	    } else {
+		module->defaultbasemodulename = strval;
+	    }
 	    break;
 	  case K_BASE_GAME:
 	    module->basegame = strval;
 	    break;
 	  case K_FILENAME:
-	    module->filename = strval;
+	    if (strval != NULL && !xconq_valid_relpath(strval)) {
+		read_warning("Invalid module filename `%s', ignoring", strval);
+	    } else {
+		module->filename = strval;
+	    }
 	    break;
 	  case K_INSTRUCTIONS:
 	    /* The instructions are a list of strings. */
@@ -2200,41 +2223,42 @@ fill_in_side(Side *side, Obj *props, int userdata)
 	if (symbolp(propval))
 	  propval = eval(propval);
 	numval = eval_number(propval, &isnumber);
+	strval = NULL;
 	if (stringp(propval))
 	  strval = c_string(propval);
 	rest = cdr(bdg);
 	checkuniq = NULL;
 	switch (keyword_code(propname)) {
 	  case K_NAME:
-	    side->name = strval;
+	    xconq_set_owned_string(&side->name, strval);
 	    checkuniq = "name";
 	    break;
 	  case K_LONG_NAME:
-	    side->longname = strval;
+	    xconq_set_owned_string(&side->longname, strval);
 	    checkuniq = "long name";
 	    break;
 	  case K_SHORT_NAME:
-	    side->shortname = strval;
+	    xconq_set_owned_string(&side->shortname, strval);
 	    checkuniq = "short name";
 	    break;
 	  case K_NOUN:
-	    side->noun = strval;
+	    xconq_set_owned_string(&side->noun, strval);
 	    checkuniq = "noun";
 	    break;
 	  case K_PLURAL_NOUN:
-	    side->pluralnoun = strval;
+	    xconq_set_owned_string(&side->pluralnoun, strval);
 	    checkuniq = "plural noun";
 	    break;
 	  case K_ADJECTIVE:
-	    side->adjective = strval;
+	    xconq_set_owned_string(&side->adjective, strval);
 	    checkuniq = "adjective";
 	    break;
 	  case K_COLOR:
-	    side->colorscheme = strval;
+	    xconq_set_owned_string(&side->colorscheme, strval);
 	    checkuniq = "color";
 	    break;
 	  case K_EMBLEM_NAME:
-	    side->emblemname = strval;
+	    xconq_set_owned_string(&side->emblemname, strval);
 	    checkuniq = "emblem";
 	    break;
 	  case K_UNIT_NAMERS:
@@ -2259,7 +2283,7 @@ fill_in_side(Side *side, Obj *props, int userdata)
 	    break;
 	  case K_CLASS:
 	    CHECK_PERMISSION;
-	    side->sideclass = strval;
+	    xconq_set_owned_string(&side->sideclass, strval);
 	    break;
 	  case K_SELF_UNIT:
 	    CHECK_PERMISSION;
@@ -2534,7 +2558,7 @@ fill_in_side(Side *side, Obj *props, int userdata)
     /* Calculate the plural form of the noun for units if it was not
        explicitly defined. */
     if (side->noun != NULL && side->pluralnoun == NULL) {
-	side->pluralnoun = copy_string(plural_form(side->noun));
+	xconq_set_owned_string(&side->pluralnoun, plural_form(side->noun));
     }
 }
 
@@ -2569,7 +2593,7 @@ interp_unit_views(Side *side, Obj *vlist)
 	    props = cdr(props);
 	}
 	if (symbolp(car(props))) {
-             uview->name = c_string(car(props));
+             xconq_set_owned_string(&uview->name, c_string(car(props)));
          	    props = cdr(props);
          }
 	if (numberp(car(props))) {
@@ -2597,7 +2621,7 @@ interp_unit_views(Side *side, Obj *vlist)
 	    props = cdr(props);
 	}
 	if (symbolp(car(props))) {
-            uview->image_name = c_string(car(props));
+            xconq_set_owned_string(&uview->image_name, c_string(car(props)));
 	    props = cdr(props);
          }
 	add_unit_view_raw(side, uview, uview->x, uview->y);
@@ -3095,26 +3119,27 @@ fill_in_player(Player *player, Obj *props)
     for (; props != lispnil; props = cdr(props)) {
 	bdg = car(props);
 	PARSE_PROPERTY(bdg, propname, propval);
+	strval = NULL;
 	if (stringp(propval))
 	  strval = c_string(propval);
 	switch (keyword_code(propname)) {
 	  case K_NAME:
-	    player->name = strval;
+	    xconq_set_owned_string(&player->name, strval);
 	    break;
 	  case K_CONFIG_NAME:
-	    player->configname = strval;
+	    xconq_set_owned_string(&player->configname, strval);
 	    break;
 	  case K_DISPLAY_NAME:
-	    player->displayname = strval;
+	    xconq_set_owned_string(&player->displayname, strval);
 	    break;
 	  case K_AI_TYPE_NAME:
-	    player->aitypename = strval;
+	    xconq_set_owned_string(&player->aitypename, strval);
 	    break;
 	  case K_INITIAL_ADVANTAGE:
 	    player->advantage = c_number(propval);
 	    break;
 	  case K_PASSWORD:
-	    player->password = strval;
+	    xconq_set_owned_string(&player->password, strval);
 	    break;
 	  default:
 	    unknown_property("player", player_desig(player), propname);
@@ -3550,7 +3575,7 @@ interp_unit(Obj *form)
 	variablelength = FALSE;
 	switch (keyword_code(propname)) {
 	  case K_N:
-	    unit->name = c_string(val);
+	    xconq_set_owned_string(&unit->name, c_string(val));
 	    break;
 	  case K_IMAGE_NAME:
 	    unit->image_name = c_string(val);
@@ -3818,37 +3843,111 @@ find_unit_spec_by_number(int num)
     return lispnil;
 }
 
+static int
+read_short_arg(Obj *form, const char *what, short *out)
+{
+    int n;
+
+    if (!numberp(form)) {
+	syntax_error(form, what);
+	return FALSE;
+    }
+    n = c_number(form);
+    if (n < SHRT_MIN || n > SHRT_MAX) {
+	read_warning("%s value %d out of range", what, n);
+	return FALSE;
+    }
+    *out = (short) n;
+    return TRUE;
+}
+
+static int
+valid_action_arg(char t, int arg)
+{
+    switch (t) {
+      case 'n':
+      case 'z':
+      case 'x':
+      case 'y':
+	return TRUE;
+      case 'm':
+	return (arg == NONMTYPE || is_material_type(arg));
+      case 'u':
+	return is_unit_type(arg);
+      case 't':
+	return is_terrain_type(arg);
+      case 'd':
+	return between(0, arg, NUMDIRS - 1);
+      case 'U':
+      case 'S':
+	return TRUE;
+      default:
+	return FALSE;
+    }
+}
+
 static void
 interp_action(Action *action, Obj *form)
 {
-    int atype, i, numargs;
+    int atype, i, numargs, arg;
     const char *argtypes;
-    Obj *actiontypesym, *arg;
+    Obj *actiontypesym;
+    Action tmp;
 
+    if (action == NULL || !consp(form))
+      return;
     actiontypesym = car(form);
     form = cdr(form);
-    atype = lookup_action_type(c_string(actiontypesym));
-    if (atype < 0) {
-	/* (should complain about this?) */
+    if (!symbolp(actiontypesym)) {
+	syntax_error(actiontypesym, "action type must be a symbol");
 	return;
     }
-    action->type = (ActionType)atype;
+    atype = lookup_action_type(c_string(actiontypesym));
+    if (atype < 0 || atype >= NUMACTIONTYPES) {
+	read_warning("Action type `%s' not recognized",
+		     c_string(actiontypesym));
+	return;
+    }
     argtypes = actiondefns[atype].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
     numargs = strlen(argtypes);
+    if (numargs > MAXACTIONARGS) {
+	read_warning("Too many args for action `%s'",
+		     actiondefns[atype].name);
+	return;
+    }
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.type = (ActionType) atype;
     for (i = 0; i < numargs; ++i) {
 	if (form == lispnil)
 	  break;
-	arg = car(form);
-	SYNTAX(arg, numberp(arg), "action arg must be a number");
-	action->args[i] = c_number(arg);
+	if (!numberp(car(form))) {
+	    syntax_error(car(form), "action arg must be a number");
+	    return;
+	}
+	arg = c_number(car(form));
+	if (!valid_action_arg(argtypes[i], arg)) {
+	    read_warning("Invalid arg %d for action `%s'", arg,
+			 actiondefns[atype].name);
+	    return;
+	}
+	tmp.args[i] = arg;
 	form = cdr(form);
     }
     if (form != lispnil) {
-	/* (should allow non-ids also) */
-	action->actee = c_number(car(form));
+	if (!numberp(car(form))) {
+	    syntax_error(car(form), "action actee must be a number");
+	    return;
+	}
+	tmp.actee = c_number(car(form));
 	form = cdr(form);
     }
-    /* (should complain about any leftovers) */
+    if (form != lispnil)
+      read_warning("Excess args for action `%s'",
+		   actiondefns[atype].name);
+    tmp.next = action->next;
+    *action = tmp;
 }
 
 /* Fill in a unit's plan. */
@@ -3863,6 +3962,8 @@ interp_unit_plan(Unit *unit, Obj *props)
     Plan *plan;
     Task *task, *task1;
 
+    if (unit == NULL || props == lispnil)
+      return;
     if (unit->plan == NULL) {
 	/* Create the plan explicitly, even if unit type doesn't allow it
 	   (type might be changed later in the reading process). */
@@ -3876,11 +3977,21 @@ interp_unit_plan(Unit *unit, Obj *props)
 	plan->supply_alarm = TRUE;
 	/* Attach to unit. */
 	unit->plan = plan;
+    } else {
+	plan = unit->plan;
     }
     plantypesym = car(props);
     SYNTAX(props, symbolp(plantypesym), "plan type must be a symbol");
-    plan->type = (PlanType)lookup_plan_type(c_string(plantypesym));
+    numval = lookup_plan_type(c_string(plantypesym));
+    if (numval < 0 || numval >= NUMPLANTYPES) {
+	read_warning("Plan type `%s' not recognized",
+		     c_string(plantypesym));
+	numval = PLAN_NONE;
+    }
+    plan->type = (PlanType) numval;
     props = cdr(props);
+    if (props == lispnil)
+      return;
     val = car(props);
     if (numberp(val)) {
 	plan->creation_turn = c_number(val);
@@ -3923,10 +4034,12 @@ interp_unit_plan(Unit *unit, Obj *props)
 	    break;
 	  case K_GOAL:
 	    goal = interp_goal(cdr(bdg));
+	    free(plan->maingoal);
 	    plan->maingoal = goal;
 	    break;
 	  case K_FORMATION:
 	    goal = interp_goal(cdr(bdg));
+	    free(plan->formation);
 	    plan->formation = goal;
 	    /* Object patching will fill in plan's funit slot later. */
 	    break;
@@ -3954,82 +4067,287 @@ interp_unit_plan(Unit *unit, Obj *props)
 static Task *
 interp_task(Obj *form)
 {
-    int tasktype, numargs, i;
+    int tasktype, numargs, i, arg;
     const char *tasktypename, *argtypes;
     Obj *tasktypesym;
     Task *task;
 
+    if (!consp(form))
+      return NULL;
     tasktypesym = car(form);
-    SYNTAX_RETURN(form, symbolp(tasktypesym), "task type must be a symbol",
-		  NULL);
+    if (!symbolp(tasktypesym)) {
+	syntax_error(tasktypesym, "task type must be a symbol");
+	return NULL;
+    }
     tasktypename = c_string(tasktypesym);
     tasktype = lookup_task_type(tasktypename);
-    if (tasktype < 0) {
+    if (tasktype < 0 || tasktype >= NUMTASKTYPES) {
 	read_warning("Task type `%s' not recognized", tasktypename);
 	return NULL;
     }
-    task = create_task((TaskType)tasktype);
     form = cdr(form);
     if (numberp(car(form))) {
-	task->execnum = c_number(car(form));
+	task = create_task((TaskType)tasktype);
+	if (task == NULL)
+	  return NULL;
+	arg = c_number(car(form));
+	if (arg < SHRT_MIN || arg > SHRT_MAX) {
+	    read_warning("task execnum out of range");
+	    free_task(task);
+	    return NULL;
+	}
+	task->execnum = (short) arg;
 	form = cdr(form);
+    } else {
+	task = create_task((TaskType)tasktype);
+	if (task == NULL)
+	  return NULL;
     }
     if (numberp(car(form))) {
-	task->retrynum = c_number(car(form));
+	arg = c_number(car(form));
+	if (arg < SHRT_MIN || arg > SHRT_MAX) {
+	    read_warning("task retrynum out of range");
+	    free_task(task);
+	    return NULL;
+	}
+	task->retrynum = (short) arg;
 	form = cdr(form);
     }
     argtypes = taskdefns[tasktype].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
     numargs = strlen(argtypes);
+    if (numargs > MAXTASKARGS) {
+	read_warning("Too many args for task `%s'",
+		     taskdefns[tasktype].name);
+	free_task(task);
+	return NULL;
+    }
     for (i = 0; i < numargs; ++i) {
 	if (form == lispnil)
 	  break;
-	SYNTAX_RETURN(form, numberp(car(form)), "task arg must be a number", NULL);
-	task->args[i] = c_number(car(form));
+	if (!numberp(car(form))) {
+	    syntax_error(car(form), "task arg must be a number");
+	    free_task(task);
+	    return NULL;
+	}
+	arg = c_number(car(form));
+	switch (argtypes[i]) {
+	  case 'u':
+	    if (!is_unit_type(arg)) {
+		read_warning("Invalid unit type %d in task `%s'", arg,
+			     taskdefns[tasktype].name);
+		free_task(task);
+		return NULL;
+	    }
+	    break;
+	  case 'm':
+	    if (arg != NONMTYPE && !is_material_type(arg)) {
+		read_warning("Invalid material type %d in task `%s'", arg,
+			     taskdefns[tasktype].name);
+		free_task(task);
+		return NULL;
+	    }
+	    break;
+	  case 'd':
+	    if (!between(0, arg, NUMDIRS - 1)) {
+		read_warning("Invalid direction %d in task `%s'", arg,
+			     taskdefns[tasktype].name);
+		free_task(task);
+		return NULL;
+	    }
+	    break;
+	  case 'x':
+	  case 'y':
+	  case 'z':
+	    if (arg < SHRT_MIN || arg > SHRT_MAX) {
+		read_warning("Coordinate %d out of range in task `%s'", arg,
+			     taskdefns[tasktype].name);
+		free_task(task);
+		return NULL;
+	    }
+	    break;
+	  case 'c':
+	    if (!between(0, arg, 4)) {
+		read_warning("Invalid choice %d in task `%s'", arg,
+			     taskdefns[tasktype].name);
+		free_task(task);
+		return NULL;
+	    }
+	    break;
+	  case 'n':
+	  case 'U':
+	    break;
+	  default:
+	    read_warning("Unknown task arg type `%c'", argtypes[i]);
+	    free_task(task);
+	    return NULL;
+	}
+	task->args[i] = arg;
 	form = cdr(form);
     }
-    /* Warn about unused data, but not a serious problem. */
-    if (form != lispnil)
-      read_warning("Excess args for task %s", task_desig(task));
+    if (form != lispnil) {
+	read_warning("Excess args for task %s", task_desig(task));
+	free_task(task);
+	return NULL;
+    }
     return task;
 }
 
 static Goal *
 interp_goal(Obj *form)
 {
-    int goaltype, tf, numargs, i;
+    int goaltype, tf, numargs, i, arg;
     const char *argtypes;
     Obj *goaltypesym;
     Goal *goal;
     Side *side;
+    short args[MAXGOALARGS];
 
-    SYNTAX_RETURN(form, numberp(car(form)), "goal side must be a number", NULL);
+    if (!consp(form))
+      return NULL;
+    if (!numberp(car(form))) {
+	syntax_error(car(form), "goal side must be a number");
+	return NULL;
+    }
     side = side_n(c_number(car(form)));
+    if (side == NULL) {
+	read_warning("Goal side %d not recognized", c_number(car(form)));
+	return NULL;
+    }
     form = cdr(form);
-    SYNTAX_RETURN(form, numberp(car(form)), "goal tf must be a number", NULL);
+    if (!numberp(car(form))) {
+	syntax_error(car(form), "goal tf must be a number");
+	return NULL;
+    }
     tf = c_number(car(form));
+    if (tf < SHRT_MIN || tf > SHRT_MAX) {
+	read_warning("Goal tf out of range");
+	return NULL;
+    }
     form = cdr(form);
     goaltypesym = car(form);
-    SYNTAX_RETURN(form, symbolp(goaltypesym), "goal type must be a symbol", NULL);
+    if (!symbolp(goaltypesym)) {
+	syntax_error(goaltypesym, "goal type must be a symbol");
+	return NULL;
+    }
     goaltype = lookup_goal_type(c_string(goaltypesym));
-    goal = create_goal((GoalType)goaltype, side, tf);
-    form = cdr(form);
+    if (goaltype < 0 || goaltype >= g_t_dummy) {
+	read_warning("Goal type `%s' not recognized",
+		     c_string(goaltypesym));
+	return NULL;
+    }
     argtypes = goaldefns[goaltype].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
     numargs = strlen(argtypes);
+    if (numargs > MAXGOALARGS) {
+	read_warning("Too many args for goal `%s'",
+		     goaldefns[goaltype].name);
+	return NULL;
+    }
+    memset(args, 0, sizeof(args));
+    form = cdr(form);
     for (i = 0; i < numargs; ++i) {
 	if (form == lispnil)
 	  break;
-	if (argtypes[i] == 'U'
-	    && (stringp(car(form)))) {
+	if (argtypes[i] == 'U' && stringp(car(form))) {
 	    /* (should find unit by name) */
+	    args[i] = 0;
 	} else {
-	    SYNTAX_RETURN(form, numberp(car(form)), "goal arg must be a number", NULL);
+	    if (!numberp(car(form))) {
+		syntax_error(car(form), "goal arg must be a number");
+		return NULL;
+	    }
+	    arg = c_number(car(form));
+	    if (arg < SHRT_MIN || arg > SHRT_MAX) {
+		read_warning("Goal arg %d out of range", arg);
+		return NULL;
+	    }
+	    args[i] = (short) arg;
 	}
-	goal->args[i] = c_number(car(form));
 	form = cdr(form);
     }
-    /* Warn about unused data, but not a serious problem. */
-    if (form != lispnil)
-      read_warning("Excess args for goal %s", goal_desig(goal));
+    /* Validate individual goal arguments that have semantic constraints. */
+    for (i = 0; i < numargs; ++i) {
+	switch (argtypes[i]) {
+	  case 'x':
+	  case 'y':
+	  case 'w':
+	  case 'h':
+	  case 'r':
+	  case 'f':
+	    break;
+	  case 'u':
+	  case 'S':
+	  case 'U':
+	  case 'm':
+	  case 'd':
+	  case 'n':
+	    break;
+	  default:
+	    read_warning("Unknown goal arg type `%c'", argtypes[i]);
+	    return NULL;
+	}
+    }
+    if (goaltype == GOAL_VICINITY_KNOWN || goaltype == GOAL_VICINITY_HELD) {
+	if (numargs > 2 && args[2] < 0) {
+	    read_warning("Negative goal width in `%s'",
+			 goaldefns[goaltype].name);
+	    return NULL;
+	}
+    } else if (goaltype == GOAL_POSITIONS_KNOWN) {
+	if (numargs > 0 && side_n(args[0]) == NULL) {
+	    read_warning("Invalid side %d in goal `%s'", (int) args[0],
+			 goaldefns[goaltype].name);
+	    return NULL;
+	}
+    } else if (goaltype == GOAL_COLONIZE) {
+	if (numargs > 0 && !is_unit_type(args[0])) {
+	    read_warning("Invalid unit type %d in goal `%s'", (int) args[0],
+			 goaldefns[goaltype].name);
+	    return NULL;
+	}
+    } else if (goaltype == GOAL_HAS_UNIT_TYPE
+	       || goaltype == GOAL_HAS_UNIT_TYPE_NEAR) {
+	if (numargs > 0 && !is_unit_type(args[0])) {
+	    read_warning("Invalid unit type %d in goal `%s'", (int) args[0],
+			 goaldefns[goaltype].name);
+	    return NULL;
+	}
+	if (numargs > 1 && args[1] < 0) {
+	    read_warning("Negative count in goal `%s'",
+			 goaldefns[goaltype].name);
+	    return NULL;
+	}
+	if (goaltype == GOAL_HAS_UNIT_TYPE_NEAR && numargs > 4
+	    && args[4] < 0) {
+	    read_warning("Negative radius in goal `%s'",
+			 goaldefns[goaltype].name);
+	    return NULL;
+	}
+    } else if (goaltype == GOAL_HAS_MATERIAL_TYPE) {
+	if (numargs > 0 && !is_material_type(args[0])) {
+	    read_warning("Invalid material type %d in goal `%s'",
+			 (int) args[0], goaldefns[goaltype].name);
+	    return NULL;
+	}
+	if (numargs > 1 && args[1] < 0) {
+	    read_warning("Negative count in goal `%s'",
+			 goaldefns[goaltype].name);
+	    return NULL;
+	}
+    }
+    goal = create_goal((GoalType)goaltype, side, tf);
+    if (goal == NULL)
+      return NULL;
+    for (i = 0; i < numargs; ++i)
+      goal->args[i] = args[i];
+    if (form != lispnil) {
+	read_warning("Excess args for goal %s", goal_desig(goal));
+	free(goal);
+	return NULL;
+    }
     return goal;
 }
 
@@ -4160,7 +4478,7 @@ interp_past_unit(Obj *form)
 	    pastunit->z = c_number(propval);
 	    break;
 	  case K_N:
-	    pastunit->name = c_string(propval);
+	    xconq_set_owned_string(&pastunit->name, c_string(propval));
 	    break;
 	  case K_NB:
 	    pastunit->number = c_number(propval);
@@ -4290,7 +4608,7 @@ lookup_goal_type(const char *name)
     for (i = 0; goaldefns[i].name != NULL; ++i)
       if (strcmp(name, goaldefns[i].name) == 0)
 	return i; /* should get real enum? */
-    return GOAL_NO;
+    return -1;
 }
 
 static int

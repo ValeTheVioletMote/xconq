@@ -7,7 +7,9 @@
 #include "kernel.h"
 #include "imf.h"
 #include "ui.h"
+#include "kpublic.h"
 #include <stdlib.h>
+#include <stdio.h>
 
 extern int do_toolup_action(Unit *unit, Unit *unit2, int u3);
 extern int do_enter_action(Unit *unit, Unit *unit2, Unit *newtransport);
@@ -81,6 +83,9 @@ test_tooling(void)
     /* Set up. */
     Unit *fighter = create_unit (FIGHTER, FALSE);
     Unit *town = create_unit (TOWN, FALSE);
+    /* do_toolup_action requires active (in-play) units. */
+    fighter->x = fighter->y = 2;
+    town->x = town->y = 2;
     init_unit_tooling(town);
     town->tooling[FIGHTER] = 3;
     assert_true ("init bomber", town->tooling[BOMBER] == 0);
@@ -591,6 +596,251 @@ test_read_form(void)
     return;
 }
 
+
+static void
+test_security_hardening(void)
+{
+    Side *side0;
+    Unit *probe, *leader;
+    Action act;
+    char pkt[300];
+    char *longpath;
+    FILE *fp;
+    FileImage fimg;
+    long saved_rand;
+    int saved_rid = my_rid;
+    int saved_warnings = warnings_suppressed;
+    extern long randstate;
+
+    warnings_suppressed = TRUE;
+    /* Path validation. */
+    assert_true("filename rejects slash", !xconq_valid_filename("a/b"));
+    assert_true("filename rejects dotdot", !xconq_valid_filename(".."));
+    assert_true("filename rejects colon", !xconq_valid_filename("a:b"));
+    assert_true("filename rejects control", !xconq_valid_filename("a\nb"));
+    assert_true("relpath accepts simple name", xconq_valid_relpath("save.xcq"));
+    assert_true("relpath accepts subdir", xconq_valid_relpath("sub/save.xcq"));
+    assert_true("relpath rejects traversal", !xconq_valid_relpath("../save.xcq"));
+    assert_true("relpath rejects embedded dotdot", !xconq_valid_relpath("a/../save.xcq"));
+    assert_true("relpath rejects absolute", !xconq_valid_relpath("/tmp/save.xcq"));
+    assert_true("relpath rejects control", !xconq_valid_relpath("a\x01b"));
+    assert_true("path accepts absolute dotdot", xconq_valid_path("/tmp/../save.xcq"));
+    assert_true("path accepts relative dotdot", xconq_valid_path("../save.xcq"));
+    assert_true("path rejects control", !xconq_valid_path("a\x01b"));
+    longpath = (char *) xmalloc(PATH_SIZE + 2);
+    memset(longpath, 'a', PATH_SIZE + 1);
+    longpath[PATH_SIZE + 1] = '\0';
+    assert_true("overlong path rejected", !xconq_valid_path(longpath));
+    free(longpath);
+
+    /* Malformed Lisp input should be handled without runaway reads. */
+    {
+	Obj *o = read_form_from_string("((((((((", NULL, NULL, NULL);
+	assert_true("malformed lisp parens handled", o != NULL);
+	o = read_form_from_string("(\"unterminated", NULL, NULL, NULL);
+	assert_true("malformed lisp string handled", o != NULL);
+	o = read_form_from_string("(1234567890123456789012345678901234567890", NULL, NULL, NULL);
+	assert_true("malformed lisp atom handled", o != NULL);
+    }
+
+    /* Malformed image files. */
+    assert_true("invalid imf path rejected",
+		!load_imf_file((char *) "bad\x01name.imf", NULL));
+    fp = fopen("/tmp/xconq-autotest-bad.imf", "w");
+    if (fp != NULL) {
+	fputs("(imf \"broken\"\n", fp);
+	fclose(fp);
+	(void) load_imf_file((char *) "/tmp/xconq-autotest-bad.imf", NULL);
+	remove("/tmp/xconq-autotest-bad.imf");
+    }
+    fp = fopen("autotest-bad.gif", "wb");
+    if (fp != NULL) {
+	static const unsigned char badgif[] = {
+	    'G', 'I', 'F', '8', '9', 'a',
+	    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x3b
+	};
+	fwrite(badgif, 1, sizeof(badgif), fp);
+	fclose(fp);
+	add_library_path((char *) ".");
+	memset(&fimg, 0, sizeof(fimg));
+	fimg.name = (char *) "autotest-bad.gif";
+	assert_true("malformed gif rejected", !get_gif(&fimg));
+	remove("autotest-bad.gif");
+    }
+
+    /* Malformed network packets should all be rejected safely. */
+    saved_rand = randstate;
+    snprintf(pkt, sizeof(pkt), "R%ld", saved_rand);
+    receive_packet(1, pkt);
+    assert_long_equals("valid randstate packet accepted",
+		       saved_rand, randstate);
+    receive_packet(1, (char *) "R-1");
+    receive_packet(1, (char *) "R12x");
+    receive_packet(1, (char *) "R1 2");
+    receive_packet(1, (char *) "r");
+    receive_packet(1, (char *) "r0");
+    receive_packet(1, (char *) "r1x");
+    receive_packet(1, (char *) "Bx");
+    receive_packet(1, (char *) "sx");
+    receive_packet(1, (char *) "Q0");
+    receive_packet(1, (char *) "Q999");
+    receive_packet(1, (char *) "Q1 extra");
+    receive_packet(1, (char *) "Z");
+    receive_packet(1, (char *) "Z0 0");
+    receive_packet(1, (char *) "Z1 1 2");
+    receive_packet(1, (char *) "X-1 0 0");
+    receive_packet(1, (char *) "X1 1 0 extra");
+    receive_packet(1, (char *) "X1 1 999999999999999999999");
+    receive_packet(1, (char *) "M");
+    receive_packet(1, (char *) "M0 0 ");
+    receive_packet(1, (char *) "M0 0 bad\x01text");
+    receive_packet(1, (char *) "M0 999999999 sidemask");
+    receive_packet(1, (char *) "M0 -2 sidemask");
+    receive_packet(1, (char *) "M999 0 text");
+    receive_packet(1, (char *) "Padd ");
+    receive_packet(1, (char *) "Passign 0 0 extra");
+    receive_packet(1, (char *) "Punknown");
+    receive_packet(1, (char *) "p1");
+    receive_packet(1, (char *) "p1 ");
+    receive_packet(1, (char *) "p1 bad\x01spec");
+    receive_packet(1, (char *) "c1 ");
+    receive_packet(1, (char *) "c1 bad\x01chat");
+    receive_packet(1, (char *) "c999 text");
+    receive_packet(1, (char *) "vx");
+    receive_packet(1, (char *) "v 0 1 2");
+    receive_packet(1, (char *) "v 0 1 2 3 4");
+    receive_packet(1, (char *) "a0 advantage nope");
+    receive_packet(1, (char *) "a0 ai bad\x01type");
+    receive_packet(1, (char *) "a0 exchange 999");
+    receive_packet(1, (char *) "a0 rename 999");
+    receive_packet(1, (char *) "a0 update ");
+    receive_packet(1, (char *) "a0 update bad\x01spec");
+    receive_packet(1, (char *) "a0 bogus");
+    receive_packet(1, (char *) "a remove 999");
+    receive_packet(1, (char *) "a remove");
+    receive_packet(1, (char *) "A1 999");
+    receive_packet(1, (char *) "A1 12 -1");
+    receive_packet(1, (char *) "A1 1 2 3 4 5");
+    receive_packet(1, (char *) "A999999999999999999999 1");
+    receive_packet(1, (char *) "T1 0 0 0 0");
+    receive_packet(1, (char *) "T1 3 0 0 0");
+    receive_packet(1, (char *) "T1 0 0 999999 0");
+    receive_packet(1, (char *) "T1 0 0 0 0 5");
+    receive_packet(1, (char *) "T999999999999999999999 0 0 0 0");
+    receive_packet(1, (char *) "S0 af 2");
+    receive_packet(1, (char *) "S0 fin 1");
+    receive_packet(1, (char *) "S0 fin 0 extra");
+    receive_packet(1, (char *) "S0 controlledby 999 1");
+    receive_packet(1, (char *) "S0 startx 999999");
+    receive_packet(1, (char *) "S0 research_topic 999999");
+    receive_packet(1, (char *) "S0 name bad\x01name");
+    receive_packet(1, (char *) "S0 doctrine bogus 200%");
+    receive_packet(1, (char *) "S999 af 1");
+    receive_packet(1, (char *) "W");
+    receive_packet(1, (char *) "Wcell 0 2 2 -1 0 0 0");
+    receive_packet(1, (char *) "Wcell 0 2 2 0 999 0 0");
+    receive_packet(1, (char *) "Wcell 0 2 2 0 0 1 0");
+    receive_packet(1, (char *) "Wpeop 0 2 2 0 99 0 0");
+    receive_packet(1, (char *) "Wfeat 0 2 2 0 9999 0 0");
+    receive_packet(1, (char *) "Wwind 0 2 2 0 6 1 0");
+    receive_packet(1, (char *) "Wuser 0 2 2 -1 0 0 0");
+    receive_packet(1, (char *) "Wclouds 0 2 2 0 9 0 0");
+    receive_packet(1, (char *) "D0 view 0 2 2 -1 0 0");
+    receive_packet(1, (char *) "D0 view 0 2 2 0 99999 0");
+    receive_packet(1, (char *) "D0 view 0 2 2 0 0 2");
+    receive_packet(1, (char *) "D0 view 0 2 2 0 0");
+    receive_packet(1, (char *) "D999 view 999 2 2 0 0 0");
+
+    /* World layers and cloud layer preservation. */
+    receive_packet(1, (char *) "Wclouds 0 2 2 0 1 0 0");
+    receive_packet(1, (char *) "Wcloud-bottoms 0 2 2 0 2 0 0");
+    receive_packet(1, (char *) "Wcloud-heights 0 2 2 0 3 0 0");
+    receive_packet(1, (char *) "Wclouds 0 2 2 0 1 0 0");
+    assert_true("cloud layers preserved",
+		raw_cloud_at(2, 2) == 1
+		&& raw_cloud_bottom_at(2, 2) == 2
+		&& raw_cloud_height_at(2, 2) == 3);
+
+    /* Unit properties, goals, formations and action validation. */
+    probe = create_unit(TOWN, TRUE);
+    leader = create_unit(TOWN, TRUE);
+    if (probe != NULL && leader != NULL) {
+	probe->x = probe->y = 2;
+	leader->x = leader->y = 2;
+	receive_packet(1, (char *) "U-1 999999 plan 1");
+	receive_packet(1, (char *) "U-1 999999 maingoal 7 0 1 0 0 0");
+	snprintf(pkt, sizeof(pkt), "U-1 %d sleep 2 0", probe->id);
+	receive_packet(1, pkt);
+	snprintf(pkt, sizeof(pkt), "U-1 %d ai 0 2", probe->id);
+	receive_packet(1, pkt);
+	snprintf(pkt, sizeof(pkt), "U-1 %d resv 2 0", probe->id);
+	receive_packet(1, pkt);
+	snprintf(pkt, sizeof(pkt), "U-1 %d waittrans 3", probe->id);
+	receive_packet(1, pkt);
+	snprintf(pkt, sizeof(pkt), "U-1 %d researchdone 2", probe->id);
+	receive_packet(1, pkt);
+	snprintf(pkt, sizeof(pkt), "U-1 %d plan 999", probe->id);
+	probe->plan->type = PLAN_PASSIVE;
+	receive_packet(1, pkt);
+	assert_long_equals("invalid plan ignored",
+			   PLAN_PASSIVE, probe->plan->type);
+	snprintf(pkt, sizeof(pkt), "U-1 %d name bad\x01name", probe->id);
+	receive_packet(1, pkt);
+	snprintf(pkt, sizeof(pkt), "U-1 %d maingoal 7 0 1 0 0 0", probe->id);
+	receive_packet(1, pkt);
+	assert_true("malformed new goal accepted",
+		    probe->plan->maingoal != NULL
+		    && probe->plan->maingoal->type == GOAL_HAS_UNIT_TYPE
+		    && probe->plan->maingoal->args[1] == 1);
+	/* Legacy four-argument goal packet. */
+	snprintf(pkt, sizeof(pkt), "U-1 %d maingoal 2 0 0 0 0", probe->id);
+	receive_packet(1, pkt);
+	assert_true("legacy four-arg goal accepted",
+		    probe->plan->maingoal != NULL
+		    && probe->plan->maingoal->type == GOAL_POSITIONS_KNOWN
+		    && probe->plan->maingoal->args[4] == 0);
+	/* Invalid goal must be rejected and preserve the previous goal. */
+	snprintf(pkt, sizeof(pkt), "U-1 %d maingoal 7 999999 1 0 0 0",
+		 probe->id);
+	receive_packet(1, pkt);
+	assert_true("invalid goal preserved previous goal",
+		    probe->plan->maingoal != NULL
+		    && probe->plan->maingoal->type == GOAL_POSITIONS_KNOWN);
+	snprintf(pkt, sizeof(pkt), "U-1 %d maingoal 0 0 0 0 0 0 0",
+		 probe->id);
+	receive_packet(1, pkt);
+	assert_true("goal clear rejected due extra arg",
+		    probe->plan->maingoal != NULL);
+	snprintf(pkt, sizeof(pkt), "U-1 %d maingoal 0 0 0 0 0 0",
+		 probe->id);
+	receive_packet(1, pkt);
+	assert_true("goal cleared", probe->plan->maingoal == NULL);
+	/* Formation set and clear. */
+	snprintf(pkt, sizeof(pkt), "U-1 %d formation %d 1 1 2 1",
+		 probe->id, leader->id);
+	receive_packet(1, pkt);
+	assert_true("formation set", probe->plan->formation != NULL);
+	snprintf(pkt, sizeof(pkt), "U-1 %d formation 999999 1 1 2 1",
+		 probe->id);
+	receive_packet(1, pkt);
+	assert_true("bad formation ignored", probe->plan->formation != NULL);
+	snprintf(pkt, sizeof(pkt), "U-1 %d formation 0 0 0 0 0", probe->id);
+	receive_packet(1, pkt);
+	assert_true("formation cleared", probe->plan->formation == NULL);
+	memset(&act, 0, sizeof(act));
+	act.type = (ActionType) 999;
+	assert_long_equals("bad action type rejected",
+			   A_ANY_ERROR, execute_action(probe, &act));
+    }
+
+    /* Restore globals touched by packet tests. */
+    my_rid = saved_rid;
+    randstate = saved_rand;
+    warnings_suppressed = saved_warnings;
+    side0 = side_n(0);
+    assert_true("indepside available", side0 != NULL);
+}
+
 int
 autotest(void)
 {
@@ -606,6 +856,7 @@ autotest(void)
     test_save_module_name();
     test_side_setup();
     test_victim_here();
+    test_security_hardening();
 
     printf ("\nAuto tests completed with %u failures and %u passes\n",
 	    errs, passes);

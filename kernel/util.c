@@ -490,6 +490,156 @@ xmalloc(int amt)
     return value;
 }
 
+/* Validate a single path component supplied by untrusted input (GDL,
+   image metadata, score names, or network packets).  Reject empty names,
+   control characters, overlong names, path separators, drive prefixes,
+   and the special "." and ".." components. */
+
+int
+xconq_valid_filename(const char *name)
+{
+    const char *p;
+    size_t len = 0;
+
+    if (name == NULL || name[0] == '\0')
+      return FALSE;
+    for (p = name; *p != '\0'; ++p) {
+        unsigned char c = (unsigned char) *p;
+        if (c < 0x20 || c == 0x7f)
+          return FALSE;
+        if (++len > XCONQ_MAX_FILENAME_LEN)
+          return FALSE;
+    }
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+      return FALSE;
+    if (strchr(name, '/') != NULL || strchr(name, '\\') != NULL
+        || strchr(name, ':') != NULL)
+      return FALSE;
+    return TRUE;
+}
+
+/* Validate a path that may come from the user or a command-line argument.
+   Absolute paths and ".." are permitted, but control characters and
+   overlong paths are rejected. */
+
+int
+xconq_valid_path(const char *path)
+{
+    const char *p;
+    size_t len = 0;
+
+    if (path == NULL || path[0] == '\0')
+      return FALSE;
+    for (p = path; *p != '\0'; ++p) {
+        unsigned char c = (unsigned char) *p;
+        if (c < 0x20 || c == 0x7f)
+          return FALSE;
+        if (++len >= PATH_SIZE)
+          return FALSE;
+    }
+    return TRUE;
+}
+
+/* Validate a relative path supplied by untrusted input.  Each component
+   must be a nonempty filename, and no "." or ".." traversal components,
+   absolute prefixes, backslashes, drive colons, control characters, or
+   overlong names are accepted. */
+
+int
+xconq_valid_relpath(const char *path)
+{
+    const char *p, *compstart;
+    size_t len = 0, complen;
+
+    if (path == NULL || path[0] == '\0')
+      return FALSE;
+    compstart = path;
+    for (p = path; ; ++p) {
+        unsigned char c = (unsigned char) *p;
+        if (c == '\0' || c == '/') {
+            complen = (size_t) (p - compstart);
+            if (complen == 0 || complen > XCONQ_MAX_FILENAME_LEN)
+              return FALSE;
+            if ((complen == 1 && compstart[0] == '.')
+                || (complen == 2 && compstart[0] == '.'
+                    && compstart[1] == '.'))
+              return FALSE;
+            if (c == '\0')
+              break;
+            compstart = p + 1;
+            continue;
+        }
+        if (c < 0x20 || c == 0x7f || c == '\\' || c == ':')
+          return FALSE;
+        if (++len > XCONQ_MAX_RELPATH_LEN)
+          return FALSE;
+    }
+    return len > 0;
+}
+
+/* Bounded pathname construction.  Returns false and leaves pathbuf
+   empty if the result would not fit.  Unlike the historical fixed-buffer
+   implementation, this performs all length arithmetic with overflow
+   checks and never writes beyond pathbuf_size. */
+
+int
+xconq_make_pathname(const char *path, const char *name, const char *extn,
+                    char *pathbuf, size_t pathbuf_size)
+{
+    size_t pathlen, namelen, extlen = 0, needed, pos = 0;
+    const char *dot;
+    int add_ext = FALSE;
+
+    if (pathbuf == NULL || pathbuf_size == 0)
+      return FALSE;
+    pathbuf[0] = '\0';
+    if (path == NULL)
+      path = "";
+    if (name == NULL)
+      name = "";
+    if (extn == NULL)
+      extn = "";
+    pathlen = strlen(path);
+    namelen = strlen(name);
+    extlen = strlen(extn);
+    dot = strrchr(name, '.');
+    if (dot != NULL && extlen > 0 && strcmp(dot + 1, extn) != 0)
+      add_ext = TRUE;
+    else if (dot == NULL && extlen > 0)
+      add_ext = TRUE;
+    /* Calculate the total size including the final NUL. */
+    needed = 1;
+    if (pathlen > 0) {
+        if (pathlen > ((size_t) -1) - needed - 1)
+          return FALSE;
+        needed += pathlen + 1; /* path and slash, plus final NUL */
+    }
+    if (namelen > ((size_t) -1) - needed)
+      return FALSE;
+    needed += namelen;
+    if (add_ext) {
+        if (extlen > ((size_t) -1) - needed - 1)
+          return FALSE;
+        needed += extlen + 1;
+    }
+    if (needed > pathbuf_size)
+      return FALSE;
+    if (pathlen > 0) {
+        memcpy(pathbuf + pos, path, pathlen);
+        pos += pathlen;
+        pathbuf[pos++] = '/';
+    }
+    memcpy(pathbuf + pos, name, namelen);
+    pos += namelen;
+    if (add_ext) {
+        pathbuf[pos++] = '.';
+        memcpy(pathbuf + pos, extn, extlen);
+        pos += extlen;
+    }
+    pathbuf[pos] = '\0';
+    return TRUE;
+}
+
 /* Like sprintf, but appends. */
 
 void
@@ -571,6 +721,131 @@ copy_string(const char *str)
     copymalloc += len + 1;
 #endif
     return rslt;
+}
+
+/* Registry of strings that Xconq itself owns.  Side and player fields can
+   hold literals, Lisp object data, or heap copies, so only pointers that
+   were installed by xconq_set_owned_string() may be freed. */
+
+typedef struct xconq_owned_string {
+    const char **dst;
+    char *value;
+    struct xconq_owned_string *next;
+} XconqOwnedString;
+
+static XconqOwnedString *xconq_owned_strings;
+
+void
+xconq_set_owned_string(const char **dst, const char *value)
+{
+    XconqOwnedString *entry, **link;
+    char *copy = NULL;
+
+    if (dst == NULL)
+      return;
+    if (value == *dst)
+      return;
+    /* Make the copy before releasing the old value, since value may point
+       into the old string. */
+    if (value != NULL)
+      copy = copy_string(value);
+    link = &xconq_owned_strings;
+    while (*link != NULL) {
+	if ((*link)->dst == dst)
+	  break;
+	link = &(*link)->next;
+    }
+    entry = *link;
+    if (entry != NULL) {
+	char *old = entry->value;
+
+	if (copy != NULL) {
+	    entry->value = copy;
+	} else {
+	    *link = entry->next;
+	    free(entry);
+	}
+	*dst = copy;
+	free(old);
+    } else {
+	if (copy != NULL) {
+	    entry = (XconqOwnedString *) xmalloc(sizeof(XconqOwnedString));
+	    entry->dst = dst;
+	    entry->value = copy;
+	    entry->next = xconq_owned_strings;
+	    xconq_owned_strings = entry;
+	}
+	*dst = copy;
+    }
+}
+
+/* Install a heap string that the caller is transferring ownership of,
+   without making another copy.  The string must be compatible with free(). */
+
+void
+xconq_adopt_owned_string(const char **dst, char *value)
+{
+    XconqOwnedString *entry, **link;
+
+    if (dst == NULL) {
+	free(value);
+	return;
+    }
+    if (value != NULL && *dst == value)
+      return;
+    link = &xconq_owned_strings;
+    while (*link != NULL) {
+	if ((*link)->dst == dst)
+	  break;
+	link = &(*link)->next;
+    }
+    entry = *link;
+    if (entry != NULL) {
+	char *old = entry->value;
+
+	if (value != NULL) {
+	    entry->value = value;
+	} else {
+	    *link = entry->next;
+	    free(entry);
+	}
+	*dst = value;
+	free(old);
+    } else if (value != NULL) {
+	entry = (XconqOwnedString *) xmalloc(sizeof(XconqOwnedString));
+	entry->dst = dst;
+	entry->value = value;
+	entry->next = xconq_owned_strings;
+	xconq_owned_strings = entry;
+	*dst = value;
+    } else {
+	*dst = NULL;
+    }
+}
+
+void
+xconq_release_owned_string(const char **dst)
+{
+    XconqOwnedString *entry, **link;
+
+    if (dst == NULL)
+      return;
+    link = &xconq_owned_strings;
+    while (*link != NULL) {
+	if ((*link)->dst == dst) {
+	    char *old;
+
+	    entry = *link;
+	    *link = entry->next;
+	    old = entry->value;
+	    free(entry);
+	    if (*dst == old)
+	      *dst = NULL;
+	    free(old);
+	    return;
+	}
+	link = &(*link)->next;
+    }
 }
 
 /* Insert the given number of blanks between each char of the string. */

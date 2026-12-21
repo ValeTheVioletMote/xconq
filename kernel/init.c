@@ -927,6 +927,7 @@ patch_object_references(void)
 			init_warning(
 "%s missing leader #%d, cancelling formation",
 				     unit_desig(unit), id);
+			free(unit->plan->formation);
 			unit->plan->formation = NULL;
 		    }
 		}
@@ -1059,26 +1060,27 @@ make_trial_assignments(void)
 	    player = add_player();
 	    /* Default players are always AIs (at least for now). */
 	    if (!initially_no_ai)
-	      player->aitypename = "mplayer";
+	      xconq_set_owned_string(&player->aitypename, "mplayer");
 	    trial_assign_player(i, player);
 	}
     }
     /* Finally set the indepside AI type correctly. */
-    if (indepside->ingame) {
+    if (indepside->ingame && indepside->player != NULL) {
     	if (indepside->player->aitypename) {
 	/* If a player already was assigned, do nothing. */
 	} else if (g_indepside_has_ai()) {
 	/* Use mplayer by default if indepside should have an AI. */
-	    indepside->player->aitypename = "mplayer";
+	    xconq_set_owned_string(&indepside->player->aitypename, "mplayer");
     	} else {
     	/* Else set the AI to NULL. */
-	    indepside->player->aitypename = NULL;
+	    xconq_set_owned_string(&indepside->player->aitypename, NULL);
     	}
 	/* Hoist the Jolly Roger if indepside has an AI and does
 	not already have a flag that was read from the module. */
 	if (indepside->player->aitypename
+	    && indepside->emblemname != NULL
 	    && strcmp("none", indepside->emblemname) == 0) {
-	        indepside->emblemname = "flag-pirate";
+	        xconq_set_owned_string(&indepside->emblemname, "flag-pirate");
     	}
     }
     /* This warning can happen if there are more players than active
@@ -1225,9 +1227,13 @@ add_side_and_player(void)
     if (side == NULL)
       return -1;
     n = numtotsides - 1;
+    if (n < 0 || n > MAXSIDES) {
+	init_warning("too many sides");
+	return -1;
+    }
     assignments[n].side = side;
     player = add_player();
-    player->aitypename = next_ai_type_name(NULL);
+    xconq_set_owned_string(&player->aitypename, next_ai_type_name(NULL));
     assignments[n].player = player;
     player->side = assignments[n].side;
     (assignments[n].side)->player = player;
@@ -1255,20 +1261,28 @@ set_player_advantage(int n, int newadv)
 void
 rename_side_for_player(int n, int which)
 {
-    Obj *entry;
+    Obj *entry = lispnil;
     Side *side;
 
-    /* Don't rename indepside. */
-    if (n == 0)
-	return;
+    if (assignments == NULL || n <= 0 || n > MAXSIDES)
+      return;
     side = assignments[n].side;
-    side->name = side->noun = side->pluralnoun = side->adjective = NULL;
+    if (side == NULL)
+      return;
+    xconq_set_owned_string(&side->name, NULL);
+    xconq_set_owned_string(&side->noun, NULL);
+    xconq_set_owned_string(&side->pluralnoun, NULL);
+    xconq_set_owned_string(&side->adjective, NULL);
     if (which >= 0) {
-	entry = elt(g_side_lib(), which);
+	if (which < length(g_side_lib()))
+	  entry = elt(g_side_lib(), which);
 	/* Take away the optional weighting number. */
-	if (numberp(car(entry)))
+	if (entry != lispnil && numberp(car(entry)))
 	  entry = cdr(entry);
-	fill_in_side(side, entry, FALSE);
+	if (entry != lispnil)
+	  fill_in_side(side, entry, FALSE);
+	else
+	  make_up_side_name(side);
     } else {
 	make_up_side_name(side);
     }
@@ -1282,11 +1296,13 @@ set_ai_for_player(int n, const char *aitype)
 {
     Player *player;
 
+    if (assignments == NULL || n < 0 || n > MAXSIDES)
+      return;
     player = assignments[n].player;
     if (player == NULL)
         return;
     if (empty_string(aitype) || find_ai_type(aitype) > 0) {
-	player->aitypename = aitype;
+	xconq_set_owned_string(&player->aitypename, aitype);
 	if (player->side == indepside) {
 		// Toggle the Jolly Roger on or off,
 		//   if the indepside gains or loses control by a human
@@ -1294,17 +1310,21 @@ set_ai_for_player(int n, const char *aitype)
 		//   assigned by the game module. 
 		if (empty_string(aitype) 
 		    && empty_string(player->displayname)
+		    && indepside->emblemname != NULL
 		    && strcmp("flag-pirate", indepside->emblemname) == 0) {
-		    indepside->emblemname = "none";
+		    xconq_set_owned_string(&indepside->emblemname, "none");
 		    set_g_indepside_has_ai(FALSE);
 		// Otherwise, we fly the Jolly Roger.
-		} else if (strcmp("none", indepside->emblemname) == 0) {
-		    indepside->emblemname = "flag-pirate";
+		} else if (indepside->emblemname != NULL
+			   && strcmp("none", indepside->emblemname) == 0) {
+		    xconq_set_owned_string(&indepside->emblemname,
+					   "flag-pirate");
 		    set_g_indepside_has_ai(TRUE);
 	    	}
 	}
 	/* Needed to flush out any existing AIs in saved games. */
-	set_side_ai(player->side, aitype);
+	if (player->side != NULL)
+	  set_side_ai(player->side, aitype);
     } else {
 	init_warning("\"%s\" is not a known AI type name", aitype);
     }
@@ -1317,19 +1337,36 @@ int
 exchange_players(int n, int n2)
 {
     int i;
-    Player *tmpplayer = assignments[n].player;
+    Player *tmpplayer;
 
-    if (n < 0)
-      n = 0;
+    if (assignments == NULL || n < 0 || n > MAXSIDES
+	|| n2 > MAXSIDES)
+      return -1;
+    tmpplayer = assignments[n].player;
+    if (tmpplayer == NULL || assignments[n].side == NULL
+	|| assignments[n].side->player == NULL)
+      return -1;
     if (n2 < 0) {
+	if (numtotsides <= 0)
+	  return -1;
 	for (i = n + 1; i <= numtotsides + n; ++i) {
 	    n2 = i % numtotsides;
-	    if (assignments[n2].side && (assignments[n2].side)->ingame)
+	    if (n2 < 0 || n2 > MAXSIDES)
+	      continue;
+	    if (assignments[n2].side && (assignments[n2].side)->ingame
+		&& assignments[n2].player != NULL
+		&& assignments[n2].side->player != NULL)
 	      break;
 	}
 	/* No sides to exchange with, return. */
     	if (i == numtotsides + n)
 	  return -1;
+    }
+    if (n2 < 0 || n2 > MAXSIDES
+	|| assignments[n2].side == NULL
+	|| assignments[n2].player == NULL
+	|| assignments[n2].side->player == NULL) {
+	return -1;
     }
 
 #if 0
@@ -1351,13 +1388,15 @@ exchange_players(int n, int n2)
     if (indepside->player) {
 	    if (empty_string(indepside->player->aitypename)
 	        && empty_string(indepside->player->displayname)
+	        && indepside->emblemname != NULL
 	        && strcmp("flag-pirate", indepside->emblemname) == 0) {
-	    	indepside->emblemname = "none";
+	    	xconq_set_owned_string(&indepside->emblemname, "none");
 	    }
 	    if ((!empty_string(indepside->player->aitypename)
 	    	|| !empty_string(indepside->player->displayname))
+	    	&& indepside->emblemname != NULL
 	    	&& strcmp("none", indepside->emblemname) == 0) {
-	    	indepside->emblemname = "flag-pirate";
+	    	xconq_set_owned_string(&indepside->emblemname, "flag-pirate");
 	    }
     }
     return n2;
@@ -1380,6 +1419,8 @@ remove_side_and_player(int s)
 	Dprintf("Trying to remove non-existing side %d.\n", s); 
 	return FALSE;
     }
+    if (side->player == NULL)
+      return FALSE;
     /* We cannot remove a side that is assigned to a human player. */ 
     if (side->player->displayname)
         return FALSE;
@@ -1510,6 +1551,22 @@ remove_side_and_player(int s)
     free(side->windviewdate);
     free(side->curactor);
     free(side->ai);
+
+    xconq_release_owned_string(&side->name);
+    xconq_release_owned_string(&side->longname);
+    xconq_release_owned_string(&side->shortname);
+    xconq_release_owned_string(&side->noun);
+    xconq_release_owned_string(&side->pluralnoun);
+    xconq_release_owned_string(&side->adjective);
+    xconq_release_owned_string(&side->colorscheme);
+    xconq_release_owned_string(&side->emblemname);
+    xconq_release_owned_string(&side->sideclass);
+    xconq_release_owned_string(&player->name);
+    xconq_release_owned_string(&player->configname);
+    xconq_release_owned_string(&player->displayname);
+    xconq_release_owned_string(&player->aitypename);
+    xconq_release_owned_string(&player->password);
+    xconq_release_owned_string(&player->remotewanted);
 
     free(player);
     free(side);

@@ -218,11 +218,14 @@ init_ai(Side *side)
     int (*test)(void);
     void (*fn)(Side *side);
 
+    if (side == NULL || side->player == NULL)
+      return;
     if (side_wants_ai(side)) {
 	/* (should merge with same bit in set_side_ai) */
-	if (strcmp(side->player->aitypename, "ai") == 0) {
+	if (side->player->aitypename != NULL
+	    && strcmp(side->player->aitypename, "ai") == 0) {
 	    /* (should use the "best" default for this game and side) */
-	    side->player->aitypename = "mplayer";
+	    xconq_set_owned_string(&side->player->aitypename, "mplayer");
 	}
 	/* If remote, do nothing beyond recording the name of the AI. */
 	if (numremotes > 0 && side->player->rid != my_rid) {
@@ -233,6 +236,7 @@ init_ai(Side *side)
 	for (i = 1; i <= numaitypes; ++i) {
 	    aitype = all_ai_ops[i].name;
 	    if (aitype != NULL
+		&& side->player->aitypename != NULL
 		&& strcmp(aitype, side->player->aitypename) == 0) {
 		test = all_ai_ops[i].to_test_compat;
 		if (test == NULL || (*test)()) {
@@ -261,15 +265,17 @@ set_side_ai(Side *side, const char *aitype)
     Unit *unit;
     Side *side2;
 
+    if (side == NULL || side->player == NULL)
+      return;
     /* Pick the mplayer if we just asked for an ai without name. */
     if (!empty_string(aitype) && strcmp(aitype, "ai") == 0) {
 	aitype = "mplayer";
     }
     /* Set the desired ai by name. */
     if (empty_string(aitype)) {
-	side->player->aitypename = NULL;
+	xconq_set_owned_string(&side->player->aitypename, NULL);
     } else {
-	side->player->aitypename = copy_string(aitype);
+	xconq_set_owned_string(&side->player->aitypename, aitype);
     }
     /* This is a remote ai. */
     if (numremotes > 0 && side->player->rid != my_rid) {
@@ -797,10 +803,13 @@ Goal *
 create_goal(GoalType type, Side *side, int tf)
 {
     Goal *goal = (Goal *) xmalloc(sizeof(Goal));
+    int i;
 
     goal->type = type;
+    goal->tf = (short) tf;
     goal->side = side;
-    goal->tf = tf;
+    for (i = 0; i < MAXGOALARGS; ++i)
+      goal->args[i] = 0;
     return goal;
 }
 
@@ -829,13 +838,18 @@ goal_truth(Side *side, Goal *goal)
 {
     int x, y, m, n;
 
-    if (goal == NULL) return 0;
+    if (side == NULL || goal == NULL)
+      return 0;
+    if ((int) goal->type < 0 || (int) goal->type >= (int) g_t_dummy)
+      return 0;
     switch (goal->type) {
       case GOAL_POSITIONS_KNOWN:
 	/* what if no enemies present? then this is undefined? */
 	/* should goals have preconditions or prerequisites? */
 	return 0;
       case GOAL_VICINITY_KNOWN:
+	if (goal->args[2] < 0)
+	  return 0;
 	tmpside = side;
 	if (search_around(goal->args[0], goal->args[1], goal->args[2],
 			  cell_unknown, &x, &y, 1)) {
@@ -844,6 +858,8 @@ goal_truth(Side *side, Goal *goal)
 	    return 100;
 	}
       case GOAL_VICINITY_HELD:
+	if (goal->args[2] < 0)
+	  return 0;
       	tmpside = side;
 	if (search_around(goal->args[0], goal->args[1], goal->args[2],
 			  enemies_present, &x, &y, 1)) {
@@ -864,12 +880,14 @@ goal_truth(Side *side, Goal *goal)
       case GOAL_HAS_MATERIAL_TYPE:
 	m = goal->args[0];
 	n = goal->args[1];
+	if (!is_material_type(m) || side->treasury == NULL || n < 0)
+	  return 0;
 	if (side->treasury[m] >= n)
 	  return 100;
 	else
 	  return -100;
       default:
-	case_panic("goal type", goal->type);
+	/* Some valid goal types are only evaluated by specific planners. */
 	return 0;
     }
 }
@@ -884,55 +902,70 @@ goal_desig(Goal *goal)
 {
     int numargs, i, arg;
     const char *argtypes;
+    Side *side;
 
     if (goal == NULL)
       return "<null goal>";
     if (goalbuf == NULL)
       goalbuf = (char *)xmalloc(BUFSIZE);
-    sprintf(goalbuf, "<goal s%d %s%s",
-	    side_number(goal->side), (goal->tf ? "" : "not "),
-	    goaldefns[goal->type].name);
+    if ((int) goal->type < 0 || (int) goal->type >= (int) g_t_dummy) {
+	snprintf(goalbuf, BUFSIZE, "<goal s%d invalid type %d>",
+		 goal->side ? side_number(goal->side) : -1,
+		 (int) goal->type);
+	return goalbuf;
+    }
+    snprintf(goalbuf, BUFSIZE, "<goal s%d %s%s",
+	     goal->side ? side_number(goal->side) : -1,
+	     (goal->tf ? "" : "not "),
+	     goaldefns[goal->type].name ? goaldefns[goal->type].name : "?");
     argtypes = goaldefns[goal->type].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
     numargs = strlen(argtypes);
+    if (numargs > MAXGOALARGS)
+      numargs = MAXGOALARGS;
     for (i = 0; i < numargs; ++i) {
 	arg = goal->args[i];
 	switch (argtypes[i]) {
 	  case 'h':
-	    tprintf(goalbuf, "%d", arg);
+	    tnprintf(goalbuf, BUFSIZE, "%d", arg);
 	    break;
 	  case 'm':
 	    if (is_material_type(arg))
-	      tprintf(goalbuf, " %s", m_type_name(arg));
+	      tnprintf(goalbuf, BUFSIZE, " %s", m_type_name(arg));
 	    else
-	      tprintf(goalbuf, " m%d?", arg);
+	      tnprintf(goalbuf, BUFSIZE, " m%d?", arg);
 	    break;
 	  case 'S':
-	    tprintf(goalbuf, " `%s'", side_desig(side_n(arg)));
+	    side = side_n(arg);
+	    tnprintf(goalbuf, BUFSIZE, " `%s'",
+		     side ? side_desig(side) : "<null side>");
 	    break;
 	  case 'u':
 	    if (is_unit_type(arg))
-	      tprintf(goalbuf, " %s", u_type_name(arg));
+	      tnprintf(goalbuf, BUFSIZE, " %s", u_type_name(arg));
 	    else
-	      tprintf(goalbuf, " m%d?", arg);
+	      tnprintf(goalbuf, BUFSIZE, " u%d?", arg);
 	    break;
 	  case 'U':
-	    tprintf(goalbuf, " `%s'", unit_desig(find_unit(arg)));
+	    tnprintf(goalbuf, BUFSIZE, " `%s'",
+		     unit_desig(find_unit(arg)));
 	    break;
 	  case 'w':
-	    tprintf(goalbuf, " %dx", arg);
+	    tnprintf(goalbuf, BUFSIZE, " %dx", arg);
 	    break;
 	  case 'x':
-	    tprintf(goalbuf, " %d,", arg);
+	    tnprintf(goalbuf, BUFSIZE, " %d,", arg);
 	    break;
 	  case 'y':
-	    tprintf(goalbuf, "%d", arg);
+	    tnprintf(goalbuf, BUFSIZE, "%d", arg);
 	    break;
 	  default:
-	    tprintf(goalbuf, " %d", arg);
+	    tnprintf(goalbuf, BUFSIZE, " %d", arg);
 	    break;
 	}
     }
-    strcat(goalbuf, ">");
+    tnprintf(goalbuf, BUFSIZE, ">");
     return goalbuf;
 }
 

@@ -136,7 +136,7 @@ make_up_side_name(Side *side)
 		/* Note that this also rejects colors that are used
 		   as the names of sides, but that's OK. */
 		if (!name_in_use(side, colstr)) {
-		    side->colorscheme = colstr;
+		    xconq_set_owned_string(&side->colorscheme, colstr);
 		    break;
 		}
 	    }
@@ -242,7 +242,9 @@ propose_unit_name(Unit *unit)
     if (empty_string(method)) {
 	/* Nothing to work with. */
     } else if (boundp(intern_symbol(method))) {
-	return run_namer(symbol_value(intern_symbol(method)));
+	const char *rslt = run_namer(symbol_value(intern_symbol(method)));
+
+	return (rslt != NULL ? copy_string(rslt) : NULL);
     } else {
 	/* Do builtin naming methods. */
 	switch (keyword_code(method)) {
@@ -272,10 +274,15 @@ propose_unit_name(Unit *unit)
 void
 make_up_unit_name(Unit *unit)
 {
+    char *proposed;
+
     if (unit == NULL || unit->name != NULL)
       return;
     /* (should check that proposed name is not in use by matching side and type?) */
-    unit->name = propose_unit_name(unit);
+    proposed = (char *) propose_unit_name(unit);
+    if (proposed != NULL) {
+	xconq_adopt_owned_string(&unit->name, proposed);
+    }
 }
 
 /* Unit numbering only happens to designated types that are on a side. */

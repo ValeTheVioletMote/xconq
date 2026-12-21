@@ -133,18 +133,24 @@ int
 open_remote_connection(char *methodname, int willhost)
 {
     int port, i, tmp_fd, tmp;
-    char *port_str, hostname[100];
+    char *port_str, *endp;
+    long portlong;
+    char hostname[100];
     struct hostent *hostent;
     struct sockaddr_in sockaddr;
     struct protoent *protoent;
 
+    if (methodname == NULL || methodname[0] == '\0' || !xconq_valid_path(methodname)) {
+	init_warning("Invalid remote connection specification");
+	return 0;
+    }
     if (!strchr(methodname, ':')) {
 	/* Try opening a serial port. */
 #if 0
 	struct sgttyb sg;
 #endif
 	remote_fd[2] = open(methodname, O_RDWR);
-	fd_valid[2] = TRUE;
+	fd_valid[2] = (remote_fd[2] >= 0);
 	if (remote_fd[2] < 0) {
 		init_warning("Could not open remote device");
 		return 0;
@@ -154,6 +160,7 @@ open_remote_connection(char *methodname, int willhost)
 	sg.sg_flags = RAW;
 	ioctl(remote_fd[2], TIOCSETP, &sg);
 #endif
+	return 1;
     } else {
 #if (defined (WIN32) && !defined (__CYGWIN32__))
       /* Initialize winsock if neccessary. Testing is superfluous since this
@@ -172,7 +179,18 @@ open_remote_connection(char *methodname, int willhost)
 #endif
 	/* Using TCP; extract the port number. */
 	port_str = strchr(methodname, ':');
-	port = atoi(port_str + 1);
+	if (port_str == NULL || port_str[1] == '\0') {
+	    init_warning("Missing port number");
+	    return 0;
+	}
+	errno = 0;
+	portlong = strtol(port_str + 1, &endp, 10);
+	if (errno != 0 || endp == port_str + 1
+	    || portlong < 1 || portlong > 65535 || *endp != '\0') {
+	    init_warning("Invalid port number");
+	    return 0;
+	}
+	port = (int) portlong;
 
 	tmp_fd = socket(PF_INET, SOCK_STREAM, 0);
 	if (tmp_fd < 0) {
@@ -185,6 +203,7 @@ open_remote_connection(char *methodname, int willhost)
 		    sizeof(tmp));
 
 	if (willhost) {
+	    memset(&sockaddr, 0, sizeof(sockaddr));
 	    sockaddr.sin_family = PF_INET;
 	    sockaddr.sin_port = htons(port);
 	    sockaddr.sin_addr.s_addr = INADDR_ANY;
@@ -195,10 +214,16 @@ open_remote_connection(char *methodname, int willhost)
 	    if (bind(public_fd, (struct sockaddr *) &sockaddr,
 		     sizeof(sockaddr))) {
 		init_warning("Can't bind address");
+		close(public_fd);
+		public_fd = -1;
+		public_fd_valid = FALSE;
 		return 0;
 	    }
 	    if (listen (public_fd, 1)) {
 		init_warning("Can't listen");
+		close(public_fd);
+		public_fd = -1;
+		public_fd_valid = FALSE;
 		return 0;
 	    }
 	    /* Our public socket is now available to receive
@@ -210,71 +235,96 @@ open_remote_connection(char *methodname, int willhost)
 	} else {
 	    /* We're trying to join an existing game. */
 	    tmp = min (port_str - methodname, (int) sizeof hostname - 1);
+	    if (tmp <= 0)
+	      tmp = 0;
 	    strncpy (hostname, methodname, tmp);
 	    hostname[tmp] = '\0';
+	    if (hostname[0] == '\0') {
+		init_warning("Missing host name");
+		close(tmp_fd);
+		return 0;
+	    }
 	    if (!strncmp(hostname, "localhost", 9))
 	      Xconq::host_is_localhost = TRUE;
 	    hostent = gethostbyname (hostname);
-	    if (!hostent) {
+	    if (!hostent || hostent->h_addr_list == NULL
+		|| hostent->h_addr_list[0] == NULL || hostent->h_length < 4) {
 		init_warning("%s: unknown host", hostname);
+		close(tmp_fd);
 		return 0;
 	    }
+	    memset(&sockaddr, 0, sizeof(sockaddr));
+	    memcpy(&sockaddr.sin_addr.s_addr, hostent->h_addr,
+		   sizeof (struct in_addr));
+	    tmp_fd = -1;
 	    /* Try making the connection several times. */
 	    for (i = 1; i <= 5; i++) {
-		tmp_fd = socket(PF_INET, SOCK_STREAM, 0);
-		if (tmp_fd < 0) {
+		int fd = socket(PF_INET, SOCK_STREAM, 0);
+		if (fd < 0) {
 		    init_warning("can't create a socket");
+		    if (tmp_fd >= 0)
+		      close(tmp_fd);
 		    return 0;
 		}
 
 		/* Allow rapid reuse of this port. */
 		tmp = 1;
-		setsockopt(tmp_fd, SOL_SOCKET, SO_REUSEADDR, (char *) &tmp,
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char *) &tmp,
 			   sizeof(tmp));
 
 		/* Enable TCP keep alive process. */
 		tmp = 1;
-		setsockopt(tmp_fd, SOL_SOCKET, SO_KEEPALIVE, (char *) &tmp,
+		setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, (char *) &tmp,
 			   sizeof(tmp));
 
 		sockaddr.sin_family = PF_INET;
 		sockaddr.sin_port = htons(port);
-		memcpy(&sockaddr.sin_addr.s_addr, hostent->h_addr,
-		       sizeof (struct in_addr));
 
-		if (connect(tmp_fd, (struct sockaddr *) &sockaddr,
-			    sizeof(sockaddr)) == 0)
-		  /* Success! Break out of the retry loop. */
-		  break;
+		if (connect(fd, (struct sockaddr *) &sockaddr,
+			    sizeof(sockaddr)) == 0) {
+		    /* Success! Break out of the retry loop. */
+		    tmp_fd = fd;
+		    break;
+		}
 
-		close(tmp_fd);
-		tmp_fd = -1;
+		close(fd);
 
 		/* We retry for ECONNREFUSED because that is often a
 		   temporary condition, which happens when the server
 		   is being restarted.  */
-		if (errno != ECONNREFUSED)
-		  return 0;
+		if (errno != ECONNREFUSED) {
+		    if (tmp_fd >= 0)
+		      close(tmp_fd);
+		    return 0;
+		}
 		/* Wait a moment before trying again. */
 		/* (should mention to the user) */
 		sleep(1);
 	    }
-
-	    /* We know the host will be rid 1. */
-	    remote_fd[1] = tmp_fd;
-	    fd_valid[1] = TRUE;
+	    if (tmp_fd < 0) {
+		init_warning("Could not connect to host");
+		return 0;
+	    }
 
 	    protoent = getprotobyname ("tcp");
-	    if (!protoent)
-	      return 0;
+	    if (!protoent) {
+		init_warning("getprotobyname");
+		close(tmp_fd);
+		return 0;
+	    }
 
 	    tmp = 1;
-	    if (setsockopt(remote_fd[1], protoent->p_proto, TCP_NODELAY,
-			   (char *) &tmp, sizeof(tmp)))
-	      return 0;
+	    if (setsockopt(tmp_fd, protoent->p_proto, TCP_NODELAY,
+			   (char *) &tmp, sizeof(tmp))) {
+		close(tmp_fd);
+		return 0;
+	    }
 #ifdef SIGPIPE
 	    signal(SIGPIPE, SIG_IGN);
 #endif
+	    /* We know the host will be rid 1. */
+	    remote_fd[1] = tmp_fd;
+	    fd_valid[1] = TRUE;
 	}
 	return 1;
     }
@@ -303,14 +353,35 @@ accept_remote_connection(void)
     int new_fd;
     int rid;
 
+    if (!public_fd_valid || public_fd < 0)
+      return 0;
+    memset(&sockaddr, 0, sizeof(sockaddr));
     tmp = sizeof (sockaddr);
     new_fd = accept(public_fd, (struct sockaddr *) &sockaddr, &tmp);
     if (new_fd == -1) {
 	init_warning("Accept failed");
 	return 0;
     }
+    /* Find an unused remote id in the 2..99 range. */
+    for (rid = nextrid; rid < 100; ++rid) {
+	if (!fd_valid[rid])
+	  break;
+    }
+    if (rid >= 100) {
+	for (rid = 2; rid < 100; ++rid) {
+	    if (!fd_valid[rid])
+	      break;
+	}
+    }
+    if (rid >= 100) {
+	init_warning("Too many remote connections");
+	close(new_fd);
+	return 0;
+    }
+    nextrid = rid + 1;
+    if (nextrid >= 100)
+      nextrid = 2;
     /* Record the new file descriptor as a valid remote program. */
-    rid = nextrid++;
     remote_fd[rid] = new_fd;
     fd_valid[rid] = TRUE;
 
@@ -319,13 +390,12 @@ accept_remote_connection(void)
 
 #ifndef MAC
     hostent = gethostbyaddr((char*)&sockaddr.sin_addr,
-			    sizeof(sizeof(sockaddr.sin_addr)), 
+			    sizeof(sockaddr.sin_addr),
 			    AF_INET);
 #endif
 
-    if (hostent) {
-	memcpy(hostname, hostent->h_name, hostent->h_length);
-	hostname[hostent->h_length] = '\0';
+    if (hostent && hostent->h_name != NULL) {
+	snprintf(hostname, sizeof(hostname), "%s", hostent->h_name);
     } else {
 	strcpy(hostname, "unknown");
     }
@@ -341,9 +411,11 @@ accept_remote_connection(void)
 
     /* Tell TCP not to delay small packets.  This greatly speeds up
        interactive response. */
-    tmp = 1;
-    setsockopt(remote_fd[rid], protoent->p_proto, TCP_NODELAY,
-	       (char *) &tmp, sizeof(tmp));
+    if (protoent != NULL) {
+	tmp = 1;
+	setsockopt(remote_fd[rid], protoent->p_proto, TCP_NODELAY,
+		   (char *) &tmp, sizeof(tmp));
+    }
 
     /* If we don't do this, then program simply exits when the remote
        side dies.  */
@@ -366,7 +438,15 @@ low_send(int rid, const char *buf)
 {
     int fd, len, cc;
 
-    fd = (rid > 0 ? remote_fd[rid] : remote_fd[1]);
+    if (buf == NULL)
+      return;
+    if (rid <= 0)
+      rid = 1;
+    if (rid >= 100 || !fd_valid[rid])
+      return;
+    fd = remote_fd[rid];
+    if (fd < 0)
+      return;
     Dprintf("low_send %d (fd %d) \"%s\"\n", rid, fd, buf);
     len = strlen(buf);
     while (len > 0) {
@@ -376,7 +456,14 @@ low_send(int rid, const char *buf)
 	cc = write(fd, buf, len);
 #endif /* WIN32 */
 
-	if (cc < 0)
+	if (cc < 0) {
+#if !(defined (WIN32) && !defined (__CYGWIN32__))
+	    if (errno == EINTR)
+	      continue;
+#endif
+	    return;
+	}
+	if (cc == 0)
 	  return;
 	len -= cc;
 	buf += cc;
@@ -393,27 +480,28 @@ wait_for(int timeout)
     struct timeval tv;
     fd_set readfds, exceptfds;
 
-    FD_ZERO (&readfds);
-    FD_ZERO (&exceptfds);
-
-    tv.tv_sec = timeout;
-    tv.tv_usec = 0;
-
-    maxfd = -2;
-    if (public_fd_valid) {
-	FD_SET(public_fd, &readfds);
-	maxfd = max(public_fd, maxfd);
-    }
-    for (rid = 1; rid < nextrid; ++rid) {
-	if (fd_valid[rid]) {
-	    FD_SET(remote_fd[rid], &readfds);
-	    FD_SET(remote_fd[rid], &exceptfds);
-	    maxfd = max(remote_fd[rid], maxfd);
-	}
-    }
-    /* (should test if maxfd < 0 still) */
-
     while (1) {
+	FD_ZERO (&readfds);
+	FD_ZERO (&exceptfds);
+	tv.tv_sec = timeout;
+	tv.tv_usec = 0;
+
+	maxfd = -1;
+	if (public_fd_valid && public_fd >= 0 && public_fd < FD_SETSIZE) {
+	    FD_SET(public_fd, &readfds);
+	    maxfd = max(public_fd, maxfd);
+	}
+	for (rid = 1; rid < 100; ++rid) {
+	    if (fd_valid[rid] && remote_fd[rid] >= 0
+		&& remote_fd[rid] < FD_SETSIZE) {
+		FD_SET(remote_fd[rid], &readfds);
+		FD_SET(remote_fd[rid], &exceptfds);
+		maxfd = max(remote_fd[rid], maxfd);
+	    }
+	}
+	if (maxfd < 0)
+	  return -1;
+
 	numfds = select(maxfd+1, &readfds, 0, &exceptfds,
 			(timeout >= 0 ? &tv : 0));
 
@@ -425,13 +513,14 @@ wait_for(int timeout)
 	    else
 	      return -2;	/* Got an error from select or poll */
 	}
-	if (public_fd_valid) {
+	if (public_fd_valid && public_fd >= 0 && public_fd < FD_SETSIZE) {
 	    if (FD_ISSET(public_fd, &readfds)) {
 		return 0;
 	    }
 	}
-	for (rid = 1; rid < nextrid; ++rid) {
-	    if (fd_valid[rid]) {
+	for (rid = 1; rid < 100; ++rid) {
+	    if (fd_valid[rid] && remote_fd[rid] >= 0
+		&& remote_fd[rid] < FD_SETSIZE) {
 		if (FD_ISSET(remote_fd[rid], &readfds)) {
 		    return rid;
 		}
@@ -451,6 +540,8 @@ low_receive(int *ridp, char *buf, int maxchars, int timeout)
     int status, rid, fd, n;
     time_t start_time, now;
 
+    if (ridp == NULL || buf == NULL || maxchars < 1)
+      return FALSE;
     time(&start_time);
 
     while (1) {
@@ -463,11 +554,13 @@ low_receive(int *ridp, char *buf, int maxchars, int timeout)
 	}
 	/* We have data from one of the other programs. */
 	rid = status;
-	fd = remote_fd[rid] ;
+	if (rid < 1 || rid >= 100 || !fd_valid[rid])
+	  continue;
+	fd = remote_fd[rid];
 #if (defined (WIN32) && !defined (__CYGWIN32__))
-	n = recv(fd, buf, maxchars, 0);
+	n = recv(fd, buf, maxchars - 1, 0);
 #else
-	n = read(fd, buf, maxchars);
+	n = read(fd, buf, maxchars - 1);
 #endif /* WIN32 */
 
 	if (n > 0) {
@@ -475,12 +568,20 @@ low_receive(int *ridp, char *buf, int maxchars, int timeout)
 	    buf[n] = '\0';
 	    *ridp = rid;
 	    return TRUE;
+	} else if (n == 0) {
+	    close_remote_connection(rid);
+	    if (timeout == 0)
+	      return FALSE;
 	} else if (timeout == 0) {
 	    /* We were just sniffing for anything laying around, and
 	       there wasn't anything, so return emptyhanded. */
 	    return FALSE;
 	} else if (timeout == -1) {
 	    /* Go around again. */
+#if !(defined (WIN32) && !defined (__CYGWIN32__))
+	    if (errno != EINTR)
+	      return FALSE;
+#endif
 	} else {
 	    time(&now);
 	    if (now > start_time + timeout) {
@@ -498,10 +599,13 @@ close_remote_connection(int rid)
        means we were trying to join and failed. */
     if (rid == 0)
       rid = 1;
+    if (rid < 0 || rid >= 100)
+      return;
 
     if (!fd_valid[rid])
       return;
 
     close(remote_fd[rid]);
+    remote_fd[rid] = -1;
     fd_valid[rid] = FALSE;
 }

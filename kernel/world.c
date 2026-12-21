@@ -2138,6 +2138,9 @@ static void paint_elevation_1(int x, int y);
 static void paint_temperature_1(int x, int y);
 static void paint_material_1(int x, int y);
 static void paint_clouds_1(int x, int y);
+static void paint_cloud_layer_1(int x, int y);
+static void paint_cloud_bottom_1(int x, int y);
+static void paint_cloud_height_1(int x, int y);
 static void paint_winds_1(int x, int y);
 
 extern void fix_elevations(void);
@@ -2418,6 +2421,57 @@ paint_clouds(Side *side, int x, int y, int r, int cloudtype, int bot, int hgt)
 }
 
 static void
+paint_cloud_layer_1(int x, int y)
+{
+    if (raw_cloud_at(x, y) != tmpint) {
+	set_raw_cloud_at(x, y, tmpint);
+	update_cell_display(tmpside, x, y, UPDATE_ALWAYS | UPDATE_ADJ);
+    }
+}
+
+static void
+paint_cloud_bottom_1(int x, int y)
+{
+    if (raw_cloud_bottom_at(x, y) != tmpint) {
+	set_raw_cloud_bottom_at(x, y, tmpint);
+	update_cell_display(tmpside, x, y, UPDATE_ALWAYS | UPDATE_ADJ);
+    }
+}
+
+static void
+paint_cloud_height_1(int x, int y)
+{
+    if (raw_cloud_height_at(x, y) != tmpint) {
+	set_raw_cloud_height_at(x, y, tmpint);
+	update_cell_display(tmpside, x, y, UPDATE_ALWAYS | UPDATE_ADJ);
+    }
+}
+
+/* Paint one cloud layer while preserving the other two layers. */
+
+void
+paint_cloud_layer(Side *side, int x, int y, int r, int layer, int value)
+{
+    allocate_area_clouds();
+    allocate_area_cloud_altitudes();
+    tmpside = side;
+    tmpint = value;
+    switch (layer) {
+      case 0:
+	apply_to_area_plus_edge(x, y, r, paint_cloud_layer_1);
+	break;
+      case 1:
+	apply_to_area_plus_edge(x, y, r, paint_cloud_bottom_1);
+	break;
+      case 2:
+	apply_to_area_plus_edge(x, y, r, paint_cloud_height_1);
+	break;
+      default:
+	break;
+    }
+}
+
+static void
 paint_clouds_1(int x, int y)
 {
     int oldcl = raw_cloud_at(x, y);
@@ -2511,6 +2565,8 @@ toggle_user_at(Unit *unit, int x, int y)
     Unit *unit2;
     Side *side2;
 
+    if (unit == NULL || !in_play(unit) || !in_area(x, y))
+      return;
     /* Return if landuse is undefined. */
     if (!user_defined())
       return;

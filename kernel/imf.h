@@ -96,6 +96,7 @@ typedef struct a_file_image {
     short type;
     short loaded;
     short width, height;
+    int data_size;
     char *data;
     short numcolors;
     int *palette;
@@ -136,7 +137,7 @@ extern ImageFamily *get_imf(const char *name);
 extern ImageFamily *find_imf(const char *name);
 extern Image *find_img(ImageFamily *imf, int w, int h);
 extern Image *get_img(ImageFamily *imf, int w, int h);
-extern int valid_imf_name(char *name);
+extern int valid_imf_name(const char *name);
 
 extern ImageFile *get_image_file(char *name);
 extern void load_image_families(FILE *fp, int loadnow, readimf_hook callback);
@@ -188,6 +189,6 @@ extern void copy_from_file_image(Image *img, FileImage *fimg,
 				 int actualw, int actualh);
 extern int get_gif(FileImage *fimg);
 extern void make_raw_mono_data(Image *img, int force);
-extern FileImage *get_file_image(char *fname);
+extern FileImage *get_file_image(const char *fname);
 
 extern ImageFamily *get_generic_images(const char *name);

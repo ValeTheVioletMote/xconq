@@ -165,8 +165,10 @@ find_name(const char *fname)
     char *token;
 
     /* First remove any Unix, Mac or Windows pathnames. */
-    strncpy(spare_file_name, fname, PATH_SIZE);
-    spare_file_name[PATH_SIZE] = '\0';
+    if (fname == NULL)
+      fname = "";
+    strncpy(spare_file_name, fname, PATH_SIZE - 1);
+    spare_file_name[PATH_SIZE - 1] = '\0';
 
     name = spare_file_name;
     delims = "/:\\";

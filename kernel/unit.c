@@ -230,7 +230,7 @@ create_unit(int type, int makebrains)
        highly unlikely that a single game would ever create 2 billion
        units. */
     newunit->id = nextid++;
-    newunit->name = NULL;
+    xconq_set_owned_string(&newunit->name, NULL);
     /* Number == 0 means unit is unnumbered. */
     newunit->number = 0;
     /* If during launch, images may not be loaded yet. */
@@ -2371,6 +2371,8 @@ set_unit_origside(Unit *unit, Side *side)
 void
 set_unit_name(Side *side, Unit *unit, char *newname)
 {
+    if (unit == NULL)
+      return;
     /* Always turn 0-length names into NULL. */
     if (newname != NULL && strlen(newname) == 0)
       newname = NULL;
@@ -2382,7 +2384,7 @@ set_unit_name(Side *side, Unit *unit, char *newname)
       return;
     /* Record this in the history. */
     record_unit_name_change(unit, newname);
-    unit->name = newname;
+    xconq_set_owned_string(&unit->name, newname);
     update_unit_display(side, unit, TRUE);
     update_unit_display(unit->side, unit, TRUE);
     /* (should also send to any other side directly viewing this unit!) */
@@ -2717,6 +2719,7 @@ static void
 flush_one_unit(Unit *unit)
 {
     unit->id = -1;
+    xconq_set_owned_string(&unit->name, NULL);
     unit->imf = NULL;
     unit->image_name = NULL;
     unit->occupant = NULL;

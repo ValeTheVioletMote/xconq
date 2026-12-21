@@ -10,6 +10,9 @@ any later version.  See the file COPYING.  */
 #include "conq.h"
 #include "kernel.h"
 
+#include <errno.h>
+#include <limits.h>
+
 /* (The following inclusion is only temporary if we end up proceeding
     with the extraction of all AI code from this file.) */
 #include "aiutil.h"
@@ -108,6 +111,8 @@ allocate_task_block(void)
     int i;
 
     freetasks = (Task *) xmalloc(INITMAXTASKS * sizeof(Task));
+    if (freetasks == NULL)
+      return;
     /* Chain the tasks together. */
     for (i = 0; i < INITMAXTASKS; ++i) {
 	freetasks[i].next = &freetasks[i+1];
@@ -126,6 +131,8 @@ create_task(TaskType type)
     /* Scarf up some more memory if we need it. */
     if (freetasks == NULL) {
 	allocate_task_block();
+	if (freetasks == NULL)
+	  return NULL;
     }
     /* Peel off a task from the free list. */
     task = freetasks;
@@ -148,7 +155,11 @@ clone_task(Task *oldtask)
     int i;
     Task *newtask;
 
+    if (oldtask == NULL)
+      return NULL;
     newtask = create_task(oldtask->type);
+    if (newtask == NULL)
+      return NULL;
     /* Probably not a good idea to copy exec/retry counts, skip them. */
     for (i = 0; i < MAXTASKARGS; ++i)
       newtask->args[i] = oldtask->args[i];
@@ -192,15 +203,17 @@ do_build_task(Unit *builder, Task *task)
     Unit *buildee = NULL;
     Side *side = NULL;
 
-    assert_error(is_active(builder),
-		 "AI: Attempted to build with an inactive unit");
-    assert_warning_return(task, "AI: Attempted to run invalid construct task",
-                          TASK_IS_COMPLETE);
+    if (builder == NULL || task == NULL)
+      return TASK_FAILED;
+    if (!is_active(builder))
+      return TASK_FAILED;
     side = builder->side;
+    if (side == NULL)
+      return TASK_FAILED;
     // Attempt to retrieve buildee unit from ID.
     idc = task->args[0];
     buildee = find_unit(idc);
-    if (!in_play(buildee))
+    if (buildee == NULL || !in_play(buildee))
 	return TASK_FAILED;
     if (completed(buildee))
 	return TASK_IS_COMPLETE;
@@ -252,14 +265,20 @@ Unit *
 find_unit_to_complete(Unit *unit, Task *task)
 {
     Unit *occ;
-    int u = unit->type, nx, ny, range;
-    int u2 = task->args[0];
-    int x = unit->x, y = unit->y;
+    int u, nx, ny, range;
+    int u2, x, y;
 
+    if (unit == NULL || task == NULL)
+      return NULL;
+    u = unit->type;
+    x = unit->x;
+    y = unit->y;
+    u2 = task->args[0];
     /* Check out the unit supposedly in progress. */
     if (task->args[1] != 0) {
 	occ = find_unit(task->args[1]);
-	if (in_play(occ) && occ->type == u2 && !completed(occ)) 
+	if (occ != NULL && in_play(occ) && occ->type == u2
+	    && !completed(occ))
 	  return occ;
     }
     /* Maybe search for any appropriate incomplete occupants. */
@@ -300,15 +319,20 @@ find_unit_to_complete(Unit *unit, Task *task)
 static TaskOutcome
 do_develop_task(Unit *unit, Task *task)
 {
-    int u = unit->type;
-    int u2 = task->args[0], lev = task->args[1];
-    Side *us = unit->side;
+    int u, u2, lev;
+    Side *us;
 
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
+    u = unit->type;
+    u2 = task->args[0];
+    lev = task->args[1];
+    us = unit->side;
     /* Independents can never ever do development. */
-    if (us == NULL)
+    if (us == NULL || us->tech == NULL || !is_unit_type(u2))
       return TASK_FAILED;
     if (us->tech[u2] > u_tech_max(u2))
-      run_error("s%d tech for u%d is %d", side_number(us), u2, us->tech[u2]);
+      return TASK_FAILED;
     if (us->tech[u2] >= lev)
       return TASK_IS_COMPLETE;
     if (uu_acp_to_develop(u, u2) <= 0)
@@ -336,7 +360,11 @@ do_capture_task(Unit *unit, Task *task)
     int tx = -1, ty = -1, dist = -1;
     int cancapture = FALSE, canattack = FALSE, canfire = FALSE;
 
+    if (unit == NULL || task == NULL || unit->side == NULL)
+      return TASK_FAILED;
     n = task->args[2];
+    if (n < 0)
+      return TASK_FAILED;
     // Get out, if we have exceeded number of capture attempts.
     if (task->execnum > n)
 	return TASK_IS_COMPLETE;
@@ -345,7 +373,7 @@ do_capture_task(Unit *unit, Task *task)
     // NOTE: Looking up the actual unit is cheating.
     //  We need the uview by ID, not the unit.
     target = find_unit(task->args[0]);
-    if (!in_play(target))
+    if (target == NULL || !in_play(target))
         return TASK_FAILED;
     uvtarget = find_unit_view(side, target);
     if (!uvtarget)
@@ -432,6 +460,8 @@ do_capture_task(Unit *unit, Task *task)
 static TaskOutcome
 do_disband_task(Unit *unit, Task *task)
 {
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
     if (valid(check_disband_action(unit, unit))) {
 	prep_disband_action(unit, unit);
 	return TASK_PREPPED_ACTION;
@@ -444,9 +474,12 @@ do_disband_task(Unit *unit, Task *task)
 static TaskOutcome
 do_hit_position_task(Unit *unit, Task *task)
 {
-    int u = unit->type, tx, ty, dist;
+    int u, tx, ty, dist;
     UnitView *uview = NULL;
 
+    if (unit == NULL || task == NULL || unit->side == NULL)
+      return TASK_FAILED;
+    u = unit->type;
     /* (Temporary hack. Ask the planner to re-evaluate continuation of 
        this task. If it wants to, then it will issue a new one. If not, 
        then move on and do something more productive.) */
@@ -458,6 +491,8 @@ do_hit_position_task(Unit *unit, Task *task)
     /* This is to hit a given place. */
     /* (ask for a number of hits?) */
     tx = task->args[0];  ty = task->args[1];
+    if (!in_area(tx, ty) || task->args[2] < 0)
+      return TASK_FAILED;
     dist = distance(tx, ty, unit->x, unit->y);
     /* Make sure that we are not going to hit a friendly unit. */
     /* (What if we have unit with vision-range -1 in cell and they aren't 
@@ -490,7 +525,11 @@ do_hit_unit_task(Unit *unit, Task *task)
     int hitmethod = HIT_METHOD_NONE;
     int canattack = FALSE, canfire = FALSE, candet = FALSE;
 
+    if (unit == NULL || task == NULL || unit->side == NULL)
+      return TASK_FAILED;
     n = task->args[2];
+    if (n < 0)
+      return TASK_FAILED;
     // Get out, if we have exceeded number of hit attempts.
     if (task->execnum > n)
       return TASK_IS_COMPLETE;
@@ -499,7 +538,7 @@ do_hit_unit_task(Unit *unit, Task *task)
     // NOTE: Looking up the actual unit is cheating.
     //	We need the uview by ID, not the unit.
     target = find_unit(task->args[0]);
-    if (!in_play(target))
+    if (target == NULL || !in_play(target))
 	return TASK_FAILED;
     uvtarget = find_unit_view(side, target);
     if (!uvtarget)
@@ -641,9 +680,16 @@ do_move_dir_task(Unit *unit, Task *task)
     int rslt = A_ANY_CANNOT_DO;
     int curmp = 0, fullmp = 0;
 
+    if (unit == NULL || task == NULL || unit->side == NULL)
+      return TASK_FAILED;
     side = unit->side;
     u = unit->type;
-    if ((task->args[1])-- > 0) {
+    if (task->args[0] < 0 || task->args[0] >= NUMDIRS)
+      return TASK_FAILED;
+    if (task->args[1] <= 0)
+      return TASK_IS_COMPLETE;
+    --task->args[1];
+    {
 	dir = task->args[0];
 	/* Is the next cell even valid? */
 	if (!point_in_dir(unit->x, unit->y, dir, &tx, &ty)) {
@@ -702,10 +748,6 @@ do_move_dir_task(Unit *unit, Task *task)
 	else {
 	    return TASK_FAILED;
 	}
-    } /* if ((task->args[1])-- > 0) */
-    /* Specified number of moves has already been executed. */
-    else {
-	return TASK_IS_COMPLETE;
     }
 }
 
@@ -760,7 +802,13 @@ do_move_to_task(Unit *unit, Task *task)
     Task *tmptask = NULL;
 
     /* This task is to get to a designated location somehow. */
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
     tx = task->args[0];  ty = task->args[1];
+    if (task->args[4] < eitherway || task->args[4] > rightonly)
+      task->args[4] = eitherway;
+    if (!in_area(tx, ty) || task->args[3] < 0)
+      return TASK_FAILED;
     dist = distance(tx, ty, unit->x, unit->y);
     if (dist <= task->args[3]) {
 #if (0)
@@ -906,6 +954,11 @@ do_approach_subtask(Unit *unit, Task *task, int tx, int ty, int *statep)
 {
     int nx, ny, dirs[NUMDIRS], numdirs, i, numdirs2, check;
     Unit *unit2;
+
+    if (unit == NULL || task == NULL || statep == NULL)
+      return TASK_FAILED;
+    if (*statep < eitherway || *statep > rightonly)
+      *statep = eitherway;
 
 #if (0)
     /* If on mobile transport, let it handle things. */
@@ -1096,6 +1149,10 @@ do_occupy_task(Unit *unit, Task *task)
     int tx = -1;
     int ty = -1;
 
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
+    if (task->args[1] < eitherway || task->args[1] > rightonly)
+      task->args[1] = eitherway;
     transport = find_unit_dead_or_alive(task->args[0]);
     /* Transport may have left play in the interim between attempted task 
        executions.
@@ -1141,6 +1198,10 @@ do_pickup_task(Unit *unit, Task *task)
 {
     Unit *occupant = NULL;
 
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
+    if (task->args[1] < eitherway || task->args[1] > rightonly)
+      task->args[1] = eitherway;
     occupant = find_unit_dead_or_alive(task->args[0]);
     /* Potential occupant may have left play in the interim between 
        attempted task executions. */
@@ -1183,6 +1244,8 @@ do_produce_task(Unit *unit, Task *task)
 {
     int m, tot, sofar, amt;
 
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
     m = task->args[0];
     if (!is_material_type(m)) {
 	/* This may be an indication of code bogosity; warn? */
@@ -1190,9 +1253,15 @@ do_produce_task(Unit *unit, Task *task)
     }
     tot = task->args[1];
     sofar = task->args[2];
+    if (tot < 0 || sofar < 0 || sofar > tot)
+      return TASK_FAILED;
     if (sofar >= tot)
       return TASK_IS_COMPLETE;
     amt = um_material_per_production(unit->type, m);
+    if (amt < 0)
+      return TASK_FAILED;
+    if (amt > 0 && sofar > INT_MAX - amt)
+      amt = INT_MAX - sofar;
     if (valid(check_produce_action(unit, unit, m, amt))) {
 	task->args[2] += amt;
 	prep_produce_action(unit, unit, m, amt);
@@ -1215,15 +1284,17 @@ do_collect_task(Unit *unit, Task *task)
     int m, x, y, dir, x1, y1, x2, y2, range;
     Unit *collector, *unit3;
 
+    if (unit == NULL || task == NULL || unit->side == NULL)
+      return TASK_FAILED;
     m = task->args[0];
     x = task->args[1];  y = task->args[2];
-    /* Set up tmp globals early, all steps use these. */
-    tmpunit = unit;
-    tmpm = m;
-    if (!is_material_type(m)) {
+    if (!is_material_type(m) || unit->supply == NULL || !in_area(x, y)) {
 	/* This may be an indication of code bogosity; warn? */
 	return TASK_FAILED;
     }
+    /* Set up tmp globals early, all steps use these. */
+    tmpunit = unit;
+    tmpm = m;
     /* If the unit is full, then arrange to dump the supply somewhere. */
     if (unit->supply[m] == um_storage_x(unit->type, m)) {
 	for_all_directions(dir) {
@@ -1438,10 +1509,10 @@ do_toolup_subtask(Unit *constructor, int uc)
 {
     int rslt = A_ANY_OK;
 
-    assert_error(is_active(constructor), 
-		 "AI: Attempted to toolup an inactive unit");
-    assert_error(is_unit_type(uc),
-		 "AI: Encountered and invalid unit type to toolup for");
+    if (constructor == NULL || !is_active(constructor))
+      return TASK_FAILED;
+    if (!is_unit_type(uc))
+      return TASK_FAILED;
     // If by some strange coincidence we are inside this function, 
     //	and constructor already has enough tooling, 
     //	then get out.
@@ -1470,21 +1541,25 @@ do_construct_task(Unit *constructor, Task *task)
     Side *side = NULL;
     Task *tasks = NULL;
 
-    assert_error(is_active(constructor), 
-		 "AI: Attempted to construct with an inactive unit");
-    assert_warning_return(task, "AI: Attempted to run invalid construct task",
-			  TASK_IS_COMPLETE);
+    if (constructor == NULL || task == NULL)
+      return TASK_FAILED;
+    if (!is_active(constructor))
+      return TASK_FAILED;
     side = constructor->side;
+    if (side == NULL)
+      return TASK_FAILED;
     // Unpack task args.
     uc = task->args[0];
     run = task->args[1];
+    if (!is_unit_type(uc))
+	return TASK_FAILED;
     // If run length <= 0, then we're done.
     if (0 >= run)
 	return TASK_IS_COMPLETE;
     transid = task->args[2];
     // If no transport or out-of-play transport, then try getting coords.
     transport = find_unit(transid);
-    if (!in_play(transport)) {
+    if (transport == NULL || !in_play(transport)) {
 	x = task->args[3];  y = task->args[4];
 	// If coords are also invalid, then task fails.
 	if (!inside_area(x, y))
@@ -1495,7 +1570,7 @@ do_construct_task(Unit *constructor, Task *task)
     //  If so, then decrement the construction run length,
     //  clear the creation ID, and push a build task, if necessary.
     creation = find_unit(constructor->creation_id);
-    if (in_play(creation)) {
+    if (creation != NULL && in_play(creation)) {
 	constructor->creation_id = -1;
 	--task->args[1];
 	// Push or set build task, if creation is incomplete.
@@ -1555,13 +1630,15 @@ do_repair_self_subtask(Unit *repairee, Task *task)
     int u = NONUTYPE, u2 = NONUTYPE;
     int tx = -1, ty = -1, dist = -1;
     int score = -1, scorebest = -1;
-    
-    assert_error(is_active(repairee), 
-		 "AI: Attempted to repair with an inactive unit");
-    assert_warning_return(task, "AI: Attempted to run invalid repair task",
-			  TASK_IS_COMPLETE);
+
+    if (repairee == NULL || task == NULL)
+      return TASK_FAILED;
+    if (!is_active(repairee))
+      return TASK_FAILED;
     // Useful info.
     side = repairee->side;
+    if (side == NULL)
+      return TASK_FAILED;
     u = repairee->type;
     tx = repairee->x;  ty = repairee->y;
     // Try hp-recovery mechanism.
@@ -1587,15 +1664,15 @@ do_repair_self_subtask(Unit *repairee, Task *task)
 	    && (uu_auto_repair_range(u2, u)
 		>= distance(tasks2->args[0], tasks2->args[1], tx, ty)))
 	    tasks2 = tasks2->next;
-	if ((TASK_MOVE_TO == tasks2->type)
+	if (tasks2 && (TASK_MOVE_TO == tasks2->type)
 	    && (uu_repair_range(u2, u)
 		>= distance(tasks2->args[0], tasks2->args[1], tx, ty)))
 	    tasks2 = tasks2->next;
 	// If 'occupy' task, then inspect closer.
-	if (TASK_OCCUPY == tasks2->type)
+	if (tasks2 && (TASK_OCCUPY == tasks2->type))
 	    tasks2 = tasks2->next;
 	// If not 'repair' task, then skip.
-	if (TASK_REPAIR != tasks2->type)
+	if (tasks2 == NULL || TASK_REPAIR != tasks2->type)
 	    continue;
 	// Skip, if repairee is not the object of the repair.
 	if (repairee->id != tasks2->args[0])
@@ -1686,21 +1763,26 @@ do_repair_task(Unit *repairer, Task *task)
     int u = NONUTYPE, u2 = NONUTYPE;
     int hpgoal = -1;
 
-    assert_error(is_active(repairer), 
-		 "AI: Attempted to repair with an inactive unit");
-    assert_warning_return(task, "AI: Attempted to run invalid repair task",
-			  TASK_IS_COMPLETE);
+    if (repairer == NULL || task == NULL)
+      return TASK_FAILED;
+    if (!is_active(repairer))
+      return TASK_FAILED;
     // Get repairee.
     id = task->args[0];
     repairee = find_unit(id);
     // Is repairee in play?
-    if (!in_play(repairee))
+    if (repairee == NULL || !in_play(repairee))
 	return TASK_FAILED;
     // Useful info.
     u = repairer->type;
     u2 = repairee->type;
     side = repairer->side;
+    if (side == NULL)
+      return TASK_FAILED;
     hpgoal = task->args[1];
+    if (hpgoal <= 0)
+      return TASK_FAILED;
+    hpgoal = min(hpgoal, u_hp(u2));
     // If repair is finished, then indicate that the task is complete.
     if (repairee->hp >= hpgoal)
 	return TASK_IS_COMPLETE;
@@ -1837,8 +1919,8 @@ repair_here(int x, int y)
 static TaskOutcome
 do_resupply_task(Unit *unit, Task *task)
 {
-    int x, y, u = unit->type, m, range;
-    int ux = unit->x, uy = unit->y;
+    int x, y, u, m, range;
+    int ux, uy;
     Unit *unit2;
 #if (0)
     int amtavail = 0, amtwanted = 0;
@@ -1848,21 +1930,31 @@ do_resupply_task(Unit *unit, Task *task)
     /* A unit acting randomly might have gotten this task, even if the 
     game has no materials or the unit no supply. Pretend that it was OK 
     and get out of here. */
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
+    u = unit->type;
+    ux = unit->x;  uy = unit->y;
     if (nummtypes == 0 || unit->supply == NULL)
       return TASK_IS_COMPLETE;
     tmpside = unit->side;
     tmpunit = unit;
     if (lowm == NULL)
       lowm = (int *) xmalloc(nummtypes * sizeof(int));
+    if (lowm == NULL)
+      return TASK_FAILED;
     numlow = 0;
-    if (task->args[0] == NONMTYPE) {
+    m = task->args[0];
+    if (m == NONMTYPE) {
 	for_all_material_types(m) {
+	    if (numlow >= nummtypes)
+	      break;
 	    if (unit->supply[m] < um_storage_x(u, m)) {
 		lowm[numlow++] = m;
 	    }
 	}
     } else {
-	m = task->args[0];
+	if (!is_material_type(m))
+	  return TASK_FAILED;
 	if (unit->supply[m] < um_storage_x(u, m)) {
 	    lowm[numlow++] = m;
 	}
@@ -1873,8 +1965,8 @@ do_resupply_task(Unit *unit, Task *task)
     /* Set up an explicit extraction action if possible. We will still 
 	benefit from any auto-resupply that is available.*/
     } else if (valid(check_extract_action(unit, unit, 
-					  unit->x, unit->y, m, 1))) {
-	prep_extract_action(unit, unit, unit->x, unit->y, m, 1);
+					  unit->x, unit->y, lowm[0], 1))) {
+	prep_extract_action(unit, unit, unit->x, unit->y, lowm[0], 1);
 	return TASK_PREPPED_ACTION;
     /* Should not just sit around when there may be more expedient ways to 
 	get supplies that could let us get back into action the same turn. */
@@ -2035,20 +2127,24 @@ do_sentry_task(Unit *unit, Task *task)
     Task *nexttask = NULL;
     Unit *transport = NULL;
 
+    if (unit == NULL || task == NULL)
+      return TASK_FAILED;
     if (task->next)
       nexttask = task->next;
     /* If we were waiting for a transport, and are now in it, 
 	then don't wait. */
     if ((nexttask != NULL) && (nexttask->type == TASK_OCCUPY)) {
 	transport = find_unit_dead_or_alive(nexttask->args[0]);
-	if (in_play(transport) && (transport == unit->transport)) {
+	if (transport != NULL && in_play(transport)
+	    && (transport == unit->transport)) {
 	    task->next = nexttask->next;
 	    free_task(nexttask);
 	}
 	return TASK_IS_COMPLETE;
     }
     if (task->args[0] > 0) {
-	set_unit_reserve(unit->side, unit, TRUE, FALSE);
+	if (unit->side != NULL)
+	  set_unit_reserve(unit->side, unit, TRUE, FALSE);
 	--(task->args[0]);
 	return TASK_IS_INCOMPLETE;
     } else {
@@ -2072,14 +2168,19 @@ do_sentry_task(Unit *unit, Task *task)
 TaskOutcome
 execute_task(Unit *unit)
 {
-    Plan *plan = unit->plan;
+    Plan *plan;
     TaskOutcome rslt;
     Task *task;
     extern int taskexecs;
 
+    if (unit == NULL)
+      return TASK_UNKNOWN;
+    plan = unit->plan;
     /* This should never happen. */
-    if (unit->plan == NULL)
-      run_error("???");
+    if (plan == NULL) {
+	run_error("???");
+	return TASK_UNKNOWN;
+    }
     /* If the unit is AI-run, don't do more than one task execution with
        it during each run step. */
     if (ai_controlled(unit)
@@ -2131,7 +2232,9 @@ execute_task(Unit *unit)
 	break;
       case TASK_PREPPED_ACTION:
 	/* Mention the action that was prepared to execute. */
-	DMprintf("prepped action %s", action_desig(&(unit->act->nextaction)));
+	if (unit->act != NULL)
+	  DMprintf("prepped action %s",
+		   action_desig(&(unit->act->nextaction)));
 	break;
       case TASK_IS_COMPLETE:
 	/* Task completed successfully, get rid of it. */
@@ -2152,7 +2255,7 @@ execute_task_aux(Unit *unit, Task *task)
 {
     TaskOutcome (*fn)(Unit *unit, Task *task);
 
-    if (!alive(unit) || task == NULL)
+    if (unit == NULL || !alive(unit) || task == NULL)
       return TASK_UNKNOWN;
     DMprintf("%s doing task %s\n", unit_desig(unit), task_desig(task));
     if (task->type < 0 || task->type >= NUMTASKTYPES) {
@@ -2443,6 +2546,14 @@ sort_directions(Unit *unit, int *dirs, int numdirs)
 void 
 free_task(Task *task)
 {
+    Task *p;
+
+    if (task == NULL)
+      return;
+    for (p = freetasks; p != NULL; p = p->next) {
+	if (p == task)
+	  return;
+    }
     task->next = freetasks;
     freetasks = task;
 }
@@ -2453,12 +2564,20 @@ add_task(Unit *unit, int pos, Task *task)
     int numcleared;
     Task *agenda = NULL;
 
+    if (task == NULL)
+      return;
+    if (unit == NULL || (int) task->type < 0
+	|| (int) task->type >= NUMTASKTYPES) {
+	free_task(task);
+	return;
+    }
     if (unit->plan == NULL && !completed(unit)) {
 	init_unit_plan(unit);
     }
     if (!in_play(unit) || unit->plan == NULL) {
 	run_warning("Trying to do %s task with bad %s",
 		    task_desig(task), unit_desig(unit));
+	free_task(task);
 	return;
     }
     DMprintf("%s add task %s",
@@ -2488,7 +2607,8 @@ add_task(Unit *unit, int pos, Task *task)
 	break;
       default:
 	run_error("Tried to add a task to a task agenda in a strange manner");
-	break;
+	free_task(task);
+	return;
     }
     // Shouldn't be asleep any longer. 
     unit->plan->asleep = FALSE;
@@ -2508,6 +2628,8 @@ create_build_task(Unit *unit, int id, int cp)
     Task *task = NULL;
 
     task = create_task(TASK_BUILD);
+    if (task == NULL)
+      return NULL;
     task->args[0] = id;
     task->args[1] = cp;
     return task;
@@ -2530,6 +2652,8 @@ create_capture_task(Unit *unit, int id, int capmethod, int n)
 {
     Task *task = create_task(TASK_CAPTURE);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = id;
     task->args[1] = capmethod;
     task->args[2] = n;
@@ -2553,6 +2677,8 @@ create_collect_task(Unit *unit, int m, int x, int y)
 {
     Task *task = create_task(TASK_COLLECT);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = m;
     task->args[1] = x;  task->args[2] = y;
     return task;
@@ -2581,6 +2707,8 @@ create_hit_unit_task(Unit *unit, int id, int hitmethod, int n)
 {
     Task *task = create_task(TASK_HIT_UNIT);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = id;
     task->args[1] = hitmethod;
     task->args[2] = n;
@@ -2606,6 +2734,8 @@ create_move_dir_task(Unit *unit, int dir, int n)
 {
     Task *task = create_task(TASK_MOVE_DIR);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = dir;
     task->args[1] = n;
     return task;
@@ -2630,6 +2760,8 @@ create_move_to_task(Unit *unit, int x, int y, int dist)
 {
     Task *task = create_task(TASK_MOVE_TO);
 
+    if (task == NULL)
+      return NULL;
     /* Other (time-critical AI) code expects that our data is clean,
        so filter it. */
     if (!in_area(x, y)) {
@@ -2660,6 +2792,8 @@ create_occupy_task(Unit *unit, Unit *transport)
 {
     Task *task = create_task(TASK_OCCUPY);
 
+    if (task == NULL || transport == NULL)
+      return NULL;
     task->args[0] = transport->id;
     task->args[1] = eitherway;
     /* add a waiting period also? */
@@ -2683,6 +2817,8 @@ create_pickup_task(Unit *unit, Unit *occ)
 {
     Task *task = create_task(TASK_PICKUP);
 
+    if (task == NULL || occ == NULL)
+      return NULL;
     task->args[0] = occ->id;
     /* add a waiting period also? */
     return task;
@@ -2699,6 +2835,8 @@ create_produce_task(Unit *unit, int m, int n)
 {
     Task *task = create_task(TASK_PRODUCE);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = m;
     task->args[1] = n;
     /* Third arg is amount produced, which starts at 0. */
@@ -2719,6 +2857,8 @@ create_construct_task(Unit *unit, int u, int run, int transid, int x, int y)
     Task *task = NULL;
 
     task = create_task(TASK_CONSTRUCT);
+    if (task == NULL)
+      return NULL;
     task->args[0] = u;
     task->args[1] = run;
     task->args[2] = transid;
@@ -2748,6 +2888,8 @@ create_repair_task(Unit *unit, int id, int hp)
     Task *task = NULL;
 
     task = create_task(TASK_REPAIR);
+    if (task == NULL)
+      return NULL;
     task->args[0] = id;
     task->args[1] = hp;
     return task;
@@ -2772,6 +2914,8 @@ create_develop_task(Unit *unit, int u2, int n)
 {
     Task *task = create_task(TASK_DEVELOP);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = u2;
     task->args[1] = n;
     return task;
@@ -2794,6 +2938,8 @@ create_resupply_task(Unit *unit, int m)
 {
     Task *task = create_task(TASK_RESUPPLY);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = m;
     return task;
 }
@@ -2809,6 +2955,8 @@ create_sentry_task(Unit *unit, int n)
 {
     Task *task = create_task(TASK_SENTRY);
 
+    if (task == NULL)
+      return NULL;
     task->args[0] = n;
     return task;
 }
@@ -2836,7 +2984,7 @@ parse_unit(Side *side, char *nm)
 {
     Unit *unit;
 
-    if (empty_string(nm))
+    if (side == NULL || empty_string(nm))
       return NULL;
     for_all_side_units(side, unit) {
 	if (alive(unit) && unit->name != NULL && strcmp(unit->name, nm) == 0)
@@ -2860,19 +3008,30 @@ parse_unit(Side *side, char *nm)
 int
 parse_location(Side *side, char *arg, int *xp, int *yp)
 {
-    char *arg2;
+    char *arg2, *end;
+    long x, y;
     Unit *unit;
 
-    *xp = strtol(arg, &arg2, 10);
-    if (arg != arg2 && *arg2 == ',') {
-	*yp = strtol(arg2 + 1, &arg, 10);
-	if (arg2 + 1 != arg)
+    if (arg == NULL || xp == NULL || yp == NULL)
+      return FALSE;
+    errno = 0;
+    x = strtol(arg, &arg2, 10);
+    if (arg != arg2 && errno != ERANGE && *arg2 == ',') {
+	errno = 0;
+	y = strtol(arg2 + 1, &end, 10);
+	if (arg2 + 1 != end && *end == '\0' && errno != ERANGE
+	    && x >= SHRT_MIN && x <= SHRT_MAX
+	    && y >= SHRT_MIN && y <= SHRT_MAX
+	    && in_area((int) x, (int) y)) {
+	    *xp = (int) x;  *yp = (int) y;
 	    return TRUE;
-    } else if ((unit = parse_unit(side, arg)) != NULL) {
+	}
+    } else if (side != NULL && (unit = parse_unit(side, arg)) != NULL) {
 	*xp = unit->x;  *yp = unit->y;
 	return TRUE;
     }
-    notify(side, "location \"%s\" not recognized", arg);
+    if (side != NULL)
+      notify(side, "location \"%s\" not recognized", arg);
     return FALSE;
 }
 
@@ -2885,11 +3044,17 @@ parse_task(Side *side, const char *str, Task **taskp)
 {
     int tasktype, i, x, y, n, dir, u, taskargs[MAXTASKARGS], numargs;
     char *arg, *arg2, substr[BUFSIZE];
+    char *endp;
+    long lval;
     const char *rest;
     const char *argtypes;
     Unit *unit;
 
+    if (taskp == NULL)
+      return NULL;
     *taskp = NULL;
+    if (side == NULL || str == NULL)
+      return NULL;
     rest = get_next_arg(str, substr, &arg);
     /* Recognize special cases of task types first. */
     if (strcmp(arg, "nil") == 0 || strcmp(arg, "nothing") == 0) {
@@ -2898,12 +3063,18 @@ parse_task(Side *side, const char *str, Task **taskp)
 	return rest;
     } else if (strcmp(arg, "move-near") == 0) {
 	rest = get_next_arg(rest, substr, &arg);
-	if (parse_location(side, arg, &x, &y)) {
-	    rest = get_next_arg(rest, substr, &arg);
-	    n = strtol(arg, &arg2, 10);
-	    *taskp = create_move_to_task(NULL, x, y, n);
-	    return rest;
+	if (!parse_location(side, arg, &x, &y))
+	  return NULL;
+	rest = get_next_arg(rest, substr, &arg);
+	errno = 0;
+	lval = strtol(arg, &endp, 10);
+	if (endp == arg || *endp != '\0' || errno == ERANGE
+	    || lval < 0 || lval > INT_MAX) {
+	    notify(side, "argument \"%s\" not recognized", arg);
+	    return NULL;
 	}
+	*taskp = create_move_to_task(NULL, x, y, (int) lval);
+	return (*taskp ? rest : NULL);
     }
     tasktype = lookup_task_type(arg);
     if (tasktype < 0) {
@@ -2915,19 +3086,27 @@ parse_task(Side *side, const char *str, Task **taskp)
 	rest = get_next_arg(rest, substr, &arg);
 	if (parse_location(side, arg, &x, &y)) {
 	    *taskp = create_move_to_task(NULL, x, y, 0);
-	    return rest;
+	    return (*taskp ? rest : NULL);
 	} else {
 	    return NULL;
 	}
 	break;
       default:
 	argtypes = taskdefns[tasktype].argtypes;
+	if (argtypes == NULL)
+	  argtypes = "";
 	numargs = strlen(argtypes);
+	if (numargs > MAXTASKARGS) {
+	    notify(side, "task type \"%s\" has too many arguments",
+		   taskdefns[tasktype].name);
+	    return NULL;
+	}
 	for (i = 0; i < numargs; ++i)
 	  taskargs[i] = 0;
 	rest = get_next_arg(rest, substr, &arg);
 	for (i = 0; i < numargs; ++i) {
-	    if (argtypes[i] == 'x' && argtypes[i+1] == 'y') {
+	    if (argtypes[i] == 'x' && i + 1 < numargs
+		&& argtypes[i + 1] == 'y') {
 		/* If there are two arguments that are together a position,
 		   interpret both together. */
 		if (parse_location(side, arg, &x, &y)) {
@@ -2938,24 +3117,28 @@ parse_task(Side *side, const char *str, Task **taskp)
 		}
 	    } else if (argtypes[i] == 'd') {
 		const char *mydirchars = "ulnbhy"; /* (a local copy of ui.c thing) */
+		int found = FALSE;
+
 		/* Match on names or chars for directions. */
 		for_all_directions(dir) {
-		    if (strcmp(arg, dirnames[dir]) == 0) {
+		    if (strcmp(arg, dirnames[dir]) == 0
+			|| (strlen(arg) == 1 && arg[0] == mydirchars[dir])) {
 			taskargs[i] = dir;
-			goto nextarg;
-		    }
-		    if (strlen(arg) == 1 && arg[0] == mydirchars[dir]) {
-			taskargs[i] = dir;
-			goto nextarg;
+			found = TRUE;
+			break;
 		    }
 		}
-		notify(side, "direction \"%s\" not recognized", arg);
+		if (!found) {
+		    notify(side, "direction \"%s\" not recognized", arg);
+		    return NULL;
+		}
 	    } else if (argtypes[i] == 'u') {
 		u = utype_from_name(arg);
 		if (u != NONUTYPE) {
 		    taskargs[i] = u;
 		} else {
 		    notify(side, "unit type \"%s\" not recognized", arg);
+		    return NULL;
 		}
 	    } else if (argtypes[i] == 'U') {
 		unit = parse_unit(side, arg);
@@ -2963,24 +3146,47 @@ parse_task(Side *side, const char *str, Task **taskp)
 		    taskargs[i] = unit->id;
 		} else {
 		    notify(side, "unit called \"%s\" not recognized", arg);
+		    return NULL;
 		}
 	    } else {
 		/* Just collect an integer and stuff it. */
-		taskargs[i] = strtol(arg, &arg2, 10);
-		if (arg == arg2) {
+		errno = 0;
+		lval = strtol(arg, &endp, 10);
+		if (endp == arg || *endp != '\0' || errno == ERANGE
+		    || lval < INT_MIN || lval > INT_MAX) {
 		    notify(side, "argument \"%s\" not recognized", arg);
+		    return NULL;
 		}
+		taskargs[i] = (int) lval;
 	    }
-	  nextarg:
-	    rest = get_next_arg(str, substr, &arg);
-	    /* (should check for end of command or not?) */
+	    if (i + 1 < numargs)
+	      rest = get_next_arg(rest, substr, &arg);
 	}
 	*taskp = create_task((TaskType)tasktype);
+	if (*taskp == NULL)
+	  return NULL;
 	for (i = 0; i < numargs; ++i) {
 	    (*taskp)->args[i] = taskargs[i];
 	}
 	return rest;
     }
+}
+
+/* Append formatted text to a fixed-size buffer without overflow. */
+static void
+tp_appendf_local(char *buf, size_t size, const char *fmt, ...)
+{
+    size_t len;
+    va_list ap;
+
+    if (buf == NULL || size == 0 || fmt == NULL)
+      return;
+    len = strlen(buf);
+    if (len >= size)
+      return;
+    va_start(ap, fmt);
+    vsnprintf(buf + len, size - len, fmt, ap);
+    va_end(ap);
 }
 
 /* Describe a task succinctly - use for debugging only. */
@@ -2994,19 +3200,26 @@ task_desig(Task *task)
     if (taskbuf == NULL)
       taskbuf = (char *)xmalloc(BUFSIZE);
     if (task) {
-	sprintf(taskbuf, "{%s", taskdefns[task->type].name);
+	if ((int) task->type < 0 || (int) task->type >= NUMTASKTYPES) {
+	    snprintf(taskbuf, BUFSIZE, "{invalid task type %d}", (int) task->type);
+	    return taskbuf;
+	}
+	snprintf(taskbuf, BUFSIZE, "{%s", taskdefns[task->type].name);
 	argtypes = taskdefns[task->type].argtypes;
+	if (argtypes == NULL)
+	  argtypes = "";
 	slen = strlen(argtypes);
-	for (i = 0; i < slen; ++i) {
-	    tprintf(taskbuf, "%c%d", (i == 0 ? ' ' : ','), task->args[i]);
-	}
-	tprintf(taskbuf, " x %d", task->execnum);
-	if (task->retrynum > 0) {
-	    tprintf(taskbuf, " fail %d", task->retrynum);
-	}
-	strcat(taskbuf, "}");
+	if (slen > MAXTASKARGS)
+	  slen = MAXTASKARGS;
+	for (i = 0; i < slen; ++i)
+	  tp_appendf_local(taskbuf, BUFSIZE, "%c%d",
+			  (i == 0 ? ' ' : ','), task->args[i]);
+	tp_appendf_local(taskbuf, BUFSIZE, " x %d", task->execnum);
+	if (task->retrynum > 0)
+	  tp_appendf_local(taskbuf, BUFSIZE, " fail %d", task->retrynum);
+	tp_appendf_local(taskbuf, BUFSIZE, "}");
     } else {
-	sprintf(taskbuf, "no task");
+	snprintf(taskbuf, BUFSIZE, "no task");
     }
     return taskbuf;
 }

@@ -316,13 +316,13 @@ determine_subgoals(Side *side)
 	for_all_sides(side2) {
 	    if (side != side2) {
 		goal = create_goal(GOAL_POSITIONS_KNOWN, side, TRUE);
-		goal->args[0] = (long) side2;
+		goal->args[0] = (short) side_number(side2);
 		add_goal(side, goal);
 	    }
 	}
 	/* Also add the general goal of knowing where indeps are. */
 	goal = create_goal(GOAL_POSITIONS_KNOWN, side, TRUE);
-	goal->args[0] = (long) indepside;
+	goal->args[0] = (short) side_number(indepside);
 	add_goal(side, goal);
     }
 }

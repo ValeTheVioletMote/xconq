@@ -275,35 +275,100 @@ tcl_cmd(const char *name, TclCmdFn tcmd)
 		      (ClientData) NULL, (Tcl_CmdDeleteProc *) NULL);
 }
 
+/* Validate printable UI text, optionally allowing newline/tab. */
+static int
+ui_valid_text_ex(const char *s, int allow_empty, int allow_ws)
+{
+    const unsigned char *p = (const unsigned char *) (s != NULL ? s : "");
+
+    if (!allow_empty && *p == '\0')
+      return FALSE;
+    for (; *p != '\0'; ++p) {
+	if (*p == 127)
+	  return FALSE;
+	if (*p < 32) {
+	    if (allow_ws && (*p == '\n' || *p == '\t'))
+	      continue;
+	    return FALSE;
+	}
+    }
+    return TRUE;
+}
+
+static int
+ui_valid_text(const char *s, int allow_empty)
+{
+    return ui_valid_text_ex(s, allow_empty, FALSE);
+}
+
+/* Escape a string for inclusion in a Tcl double-quoted word.  The
+   returned string is heap-allocated and must be freed by the caller. */
+static char *
+tcl_dq_escape(const char *src)
+{
+    size_t len, i, outlen = 0;
+    char *dst;
+
+    if (src == NULL)
+      src = "";
+    len = strlen(src);
+    if (len > (((size_t) -1) - 1) / 4)
+      return NULL;
+    dst = (char *) xmalloc(len * 4 + 1);
+    for (i = 0; i < len; ++i) {
+	unsigned char c = (unsigned char) src[i];
+
+	switch (c) {
+	  case '\\':
+	  case '"':
+	  case '$':
+	  case '[':
+	  case ']':
+	  case '{':
+	  case '}':
+	    dst[outlen++] = '\\';
+	    dst[outlen++] = (char) c;
+	    break;
+	  case '\n':
+	    dst[outlen++] = '\\';
+	    dst[outlen++] = 'n';
+	    break;
+	  case '\r':
+	    dst[outlen++] = '\\';
+	    dst[outlen++] = 'r';
+	    break;
+	  case '\t':
+	    dst[outlen++] = '\\';
+	    dst[outlen++] = 't';
+	    break;
+	  default:
+	    if (c < 0x20 || c == 0x7f) {
+		dst[outlen++] = '\\';
+		dst[outlen++] = (char) ('0' + ((c >> 6) & 7));
+		dst[outlen++] = (char) ('0' + ((c >> 3) & 7));
+		dst[outlen++] = (char) ('0' + (c & 7));
+	    } else {
+		dst[outlen++] = (char) c;
+	    }
+	    break;
+	}
+    }
+    dst[outlen] = '\0';
+    return dst;
+}
+
 char *
 c_to_tcl_string(char **cstr)
 {
-    int clen = 0, i = 0, tcli = 0;
-    char *tclstr = NULL;
+    char *escaped;
 
-    if (cstr) {
-        clen = strlen(*cstr);
-        tclstr = (char *)xmalloc(clen*5+1);
-        for (i = 0; i <= clen; ++i) {
-            if ('\\' == cstr[0][i]){
-                strcpy(tclstr+i, "\\\\");
-                tcli += 4;
-            }
-            /* Don't ask, because you don't really want to know.... */
-            else if ('[' == cstr[0][i]) {
-                strcpy(tclstr+i, "\\133");
-                tcli += 5;
-            }
-            else if ('"' == cstr[0][i]) {
-                strcpy(tclstr+i, "\\042");
-                tcli += 5;
-            }
-            else 
-              tclstr[tcli++] = cstr[0][i];
-        }
-        free(*cstr);
-        *cstr = tclstr;
-    }
+    if (cstr == NULL || *cstr == NULL)
+      return NULL;
+    escaped = tcl_dq_escape(*cstr);
+    if (escaped == NULL)
+      return NULL;
+    free(*cstr);
+    *cstr = escaped;
     return *cstr;
 }
 
@@ -669,16 +734,26 @@ tk_set_variant_value(ClientData cldata, Tcl_Interp *interp,
 		     int argc, const char *argv[])
 {
     int n, which;
-    /* extern int checkboxpos[], worldsizepos, realtimepos; */
 
+    if (argc < 5 || argv == NULL || argv[1] == NULL
+	|| argv[2] == NULL || argv[3] == NULL || argv[4] == NULL) {
+	run_warning("wrong # args (%d) to set_variant_value", argc - 1);
+	return TCL_OK;
+    }
     /* Translate tcl/tk index to variant number. */
     n = strtol(argv[1], NULL, 10);
     if (n == -1)
       which = worldsizepos;
     else if (n == -2)
       which = realtimepos;
+    else if (n < 0 || n >= MAXCHECKBOXES || n >= numcheckboxes)
+      which = -1;
     else
       which = checkboxpos[n];
+    if (which < 0 || which >= (int) (sizeof(varrev) / sizeof(varrev[0]))) {
+	run_warning("invalid variant index in set_variant_value");
+	return TCL_OK;
+    }
     net_set_variant_value(which,
 			  strtol(argv[2], NULL, 10),
 			  strtol(argv[3], NULL, 10),
@@ -1171,9 +1246,21 @@ tk_adjust_advantage(ClientData cldata, Tcl_Interp *interp,
     int p, amt;
     Player *player;
 
+    if (argc < 3 || argv == NULL || argv[1] == NULL || argv[2] == NULL) {
+	run_warning("wrong # args (%d) to adjust_advantage", argc - 1);
+	return TCL_OK;
+    }
     p = strtol(argv[1], NULL, 10);
     amt = strtol(argv[2], NULL, 10);
+    if (assignments == NULL || p < 0 || p > MAXSIDES) {
+	run_warning("invalid player index in adjust_advantage");
+	return TCL_OK;
+    }
     player = assignments[p].player;
+    if (player == NULL) {
+	run_warning("no player at index %d in adjust_advantage", p);
+	return TCL_OK;
+    }
     net_set_player_advantage(p, player->advantage + amt);
     return TCL_OK;
 }
@@ -1196,7 +1283,15 @@ tk_remove_side_and_player(ClientData cldata, Tcl_Interp *interp,
 {
     int rslt, s;
 
+    if (argc < 2 || argv == NULL || argv[1] == NULL) {
+	run_warning("wrong # args (%d) to remove_side_and_player", argc - 1);
+	return TCL_OK;
+    }
     s = strtol(argv[1], NULL, 10);
+    if (s < 0 || s > MAXSIDES) {
+	run_warning("invalid side index in remove_side_and_player");
+	return TCL_OK;
+    }
     rslt = net_remove_side_and_player(s);
     /* Return TRUE or FALSE depending on the outcome. */
     xconq_set_resultf(interp, "%d", rslt);
@@ -1209,8 +1304,16 @@ tk_rename_side_for_player(ClientData cldata, Tcl_Interp *interp,
 {
     int n, n2;
 
+    if (argc < 3 || argv == NULL || argv[1] == NULL || argv[2] == NULL) {
+	run_warning("wrong # args (%d) to rename_side_for_player", argc - 1);
+	return TCL_OK;
+    }
     n = strtol(argv[1], NULL, 10);
     n2 = strtol(argv[2], NULL, 10);
+    if (n < 0 || n > MAXSIDES || n2 < -1 || n2 > MAXSIDES) {
+	run_warning("invalid indices in rename_side_for_player");
+	return TCL_OK;
+    }
     net_rename_side_for_player(n, n2);
     return TCL_OK;
 }
@@ -1223,12 +1326,28 @@ tk_set_ai_for_player(ClientData cldata, Tcl_Interp *interp,
     const char *aitype;
     Player *player;
 
+    if (argc < 3 || argv == NULL || argv[1] == NULL || argv[2] == NULL) {
+	run_warning("wrong # args (%d) to set_ai_for_player", argc - 1);
+	return TCL_OK;
+    }
     n = strtol(argv[1], NULL, 10);
+    if (n < 0 || n > MAXSIDES) {
+	run_warning("invalid player index in set_ai_for_player");
+	return TCL_OK;
+    }
     if (strcmp(argv[2], "-cycle") == 0) {
+	if (assignments == NULL || assignments[n].player == NULL) {
+	    run_warning("no player at index %d in set_ai_for_player", n);
+	    return TCL_OK;
+	}
 	player = assignments[n].player;
 	aitype = next_ai_type_name(player->aitypename);
     } else {
-	aitype = copy_string(argv[2]);
+	aitype = argv[2];
+	if (!ui_valid_text(aitype, TRUE)) {
+	    run_warning("invalid AI type text in set_ai_for_player");
+	    return TCL_OK;
+	}
     }
     net_set_ai_for_player(n, aitype);
     return TCL_OK;
@@ -1240,9 +1359,13 @@ tk_exchange_players(ClientData cldata, Tcl_Interp *interp,
 {
     int n, n2;
 
+    if (argc < 3 || argv == NULL || argv[1] == NULL || argv[2] == NULL) {
+	run_warning("wrong # args (%d) to exchange_players", argc - 1);
+	return TCL_OK;
+    }
     n = strtol(argv[1], NULL, 10);
     n2 = strtol(argv[2], NULL, 10);
-    if (between(0, n, numsides)) {
+    if (between(0, n, numsides) && n2 >= -1 && n2 <= MAXSIDES) {
 	n2 = net_exchange_players(n, n2);
 	xconq_set_resultf(interp, "%d", n2);
     } else {
@@ -1531,6 +1654,12 @@ tk_launch_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv
 int
 tk_try_host_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
+    if (argc < 2 || argv == NULL || argv[1] == NULL
+	|| !ui_valid_text(argv[1], FALSE)
+	|| strlen(argv[1]) >= BUFSIZE) {
+	run_warning("invalid host argument to try_host_game");
+	return TCL_OK;
+    }
     host_the_game((char *) argv[1]);
     return TCL_OK;
 }
@@ -1540,6 +1669,13 @@ tk_try_join_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *ar
 {
     int rslt;
 
+    if (argc < 2 || argv == NULL || argv[1] == NULL
+	|| !ui_valid_text(argv[1], FALSE)
+	|| strlen(argv[1]) >= BUFSIZE) {
+	run_warning("invalid join argument to try_join_game");
+	xconq_set_resultf(interp, "%d", FALSE);
+	return TCL_OK;
+    }
     rslt = try_join_game((char *) argv[1]);
     xconq_set_resultf(interp, "%d", rslt);
     return TCL_OK;
@@ -1548,6 +1684,14 @@ tk_try_join_game(ClientData cldata, Tcl_Interp *interp, int argc, const char *ar
 int
 tk_send_chat(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
 {
+    if (argc < 2 || argv == NULL || argv[1] == NULL) {
+	run_warning("wrong # args (%d) to send_chat", argc - 1);
+	return TCL_OK;
+    }
+    if (!ui_valid_text_ex(argv[1], TRUE, TRUE)) {
+	run_warning("invalid text in send_chat");
+	return TCL_OK;
+    }
     net_send_chat(my_rid, (char *) argv[1]);
     return TCL_OK;
 }
@@ -2756,7 +2900,12 @@ beep(Side *side)
 void
 low_notify(Side *side, char *str)
 {
-    eval_tcl_cmd("low_notify {%s\n}", str);
+    char *escaped = tcl_dq_escape(str);
+
+    if (escaped == NULL)
+      return;
+    eval_tcl_cmd("low_notify \"%s\\n\"", escaped);
+    free(escaped);
 }
 
 void
@@ -4097,16 +4246,18 @@ void
 eval_tcl_cmd(const char *fmt, ...)
 {
     char tclbuf[500], backup[500];
-    int rslt;
+    int rslt, len;
     va_list ap;
 
-    if (empty_string(fmt))
+    if (empty_string(fmt) || interp == NULL)
       return;
 
     va_start(ap, fmt);
-    vsprintf(tclbuf, fmt, ap);
+    len = vsnprintf(tclbuf, sizeof(tclbuf), fmt, ap);
     va_end(ap);
-    strcpy(backup, tclbuf);
+    if (len < 0)
+      return;
+    snprintf(backup, sizeof(backup), "%s", tclbuf);
     rslt = Tcl_GlobalEval(interp, tclbuf);
     if (rslt == TCL_ERROR) {
 	fprintf(stderr, "Error: %s\n", Tcl_GetStringResult(interp));
@@ -4137,18 +4288,31 @@ interpret_variants(void)
     }
     /* Get the game name and set the corresponding tcl global. */
     if (mainmodule) {
+	char *egamename;
+
 	gamename = (mainmodule->title ? mainmodule->title : mainmodule->name);
-	eval_tcl_cmd("set selected_game_title \"%s\"", gamename);
+	if (gamename == NULL)
+	  gamename = "";
+	egamename = tcl_dq_escape(gamename);
+	if (egamename != NULL) {
+	    eval_tcl_cmd("set selected_game_title \"%s\"", egamename);
+	    free(egamename);
+	}
     }
     if (mainmodule == NULL || mainmodule->variants == NULL)
       return;
     /* The first six checkboxes are assigned to common types of
        variants. */
     numcheckboxes = 6;
-    for (i = 0; mainmodule->variants[i].id != lispnil; ++i) {
+    for (i = 0; i < (int) (sizeof(varrev) / sizeof(varrev[0])); ++i) {
+	if (mainmodule->variants[i].id == lispnil)
+	  break;
 	var = &(mainmodule->variants[i]);
+	varrev[i] = -3;
 	any_variants = TRUE;
 	vartypename = c_string(var->id);
+	if (vartypename == NULL)
+	  continue;
 	switch (keyword_code(vartypename)) {
 	  case K_WORLD_SEEN:
 	    interpret_checkbox(var, i, 0);
@@ -4199,9 +4363,26 @@ interpret_variants(void)
 static void
 interpret_checkbox(Variant *var, int which, int n)
 {
+    const char *name, *help;
+    char *ename, *ehelp;
+
+    if (var == NULL || n < 0 || n >= MAXCHECKBOXES
+	|| which < 0
+	|| which >= (int) (sizeof(varrev) / sizeof(varrev[0])))
+      return;
     eval_tcl_cmd("set variantstate(%d) active", n);
-    eval_tcl_cmd("set varianttext(%d) \"%s\"", n, var->name);
-    eval_tcl_cmd("set varianthelp(%d) \"%s\"", n, var->help);
+    name = (var->name != NULL ? var->name : "");
+    help = (var->help != NULL ? var->help : "");
+    ename = tcl_dq_escape(name);
+    if (ename != NULL) {
+	eval_tcl_cmd("set varianttext(%d) \"%s\"", n, ename);
+	free(ename);
+    }
+    ehelp = tcl_dq_escape(help);
+    if (ehelp != NULL) {
+	eval_tcl_cmd("set varianthelp(%d) \"%s\"", n, ehelp);
+	free(ehelp);
+    }
     checkboxpos[n] = which;
     varrev[which] = n;
 }
@@ -4650,29 +4831,79 @@ grok_side(Side *side, Map *map, Side **side2p)
 void
 add_remote_locally(int rid, const char *str)
 {
+    char *escaped;
+
+    if (rid < 0 || rid > MAXSIDES || str == NULL
+	|| !ui_valid_text(str, FALSE)
+	|| strlen(str) > BUFSIZE - 8)
+      return;
+    escaped = tcl_dq_escape(str);
+    if (escaped == NULL)
+      return;
     eval_tcl_cmd("set master_rid %d", master_rid);
-    eval_tcl_cmd("add_program %d %d {%s}", my_rid, rid, str);
+    eval_tcl_cmd("add_program %d %d \"%s\"", my_rid, rid, escaped);
+    free(escaped);
 }
 
 void
 send_chat(int rid, char *str)
 {
-    /* Add unix linefeeds if necessary. */
-    if (!strchr(str, '\n'))
-        strcat(str, "\n");
-    eval_tcl_cmd("insert_chat_string %d %d {%s}", my_rid, rid, str);
+    size_t len;
+    int need_nl;
+    char *raw, *escaped;
+
+    if (rid < 0 || rid > MAXSIDES || str == NULL
+	|| !ui_valid_text_ex(str, TRUE, TRUE))
+      return;
+    len = strlen(str);
+    if (len > 65536)
+      return;
+    need_nl = (strchr(str, '\n') == NULL);
+    if (len > ((size_t) -1) - 2)
+      return;
+    raw = (char *) xmalloc(len + (need_nl ? 2 : 1));
+    memcpy(raw, str, len);
+    if (need_nl)
+      raw[len++] = '\n';
+    raw[len] = '\0';
+    escaped = tcl_dq_escape(raw);
+    free(raw);
+    if (escaped == NULL)
+      return;
+    eval_tcl_cmd("insert_chat_string %d %d \"%s\"", my_rid, rid, escaped);
+    free(escaped);
 }
 
 /* Given a set of numbers that represent the current desired value of
    a given variant, update the tcl values for that variant (which has
    the side effect of updating the displayed widgets). */
 
+static int
+tk_valid_variant_index(int which)
+{
+    int i;
+
+    if (mainmodule == NULL || mainmodule->variants == NULL || which < 0)
+      return FALSE;
+    for (i = 0; i < (int) (sizeof(varrev) / sizeof(varrev[0])); ++i) {
+	if (mainmodule->variants[i].id == lispnil)
+	  break;
+	if (i == which)
+	  return TRUE;
+    }
+    return FALSE;
+}
+
 static void
 update_variant_setting(int which)
 {
-    int rev = varrev[which];
-    Variant *var = &(mainmodule->variants[which]);
+    int rev;
+    Variant *var;
 
+    if (!tk_valid_variant_index(which))
+      return;
+    rev = varrev[which];
+    var = &(mainmodule->variants[which]);
     if (rev == -1) {
 	eval_tcl_cmd("set new_width %d", var->newvalues[0]);
 	eval_tcl_cmd("set new_height %d", var->newvalues[1]);
@@ -4681,7 +4912,7 @@ update_variant_setting(int which)
 	eval_tcl_cmd("set new_time_for_game %d", var->newvalues[0]);
 	eval_tcl_cmd("set new_time_per_side %d", var->newvalues[1]);
 	eval_tcl_cmd("set new_time_per_turn %d", var->newvalues[2]);
-    } else {
+    } else if (rev >= 0 && rev < MAXCHECKBOXES) {
 	eval_tcl_cmd("set variantvalue(%d) %d", rev, var->newvalues[0]);
     }
 }
@@ -4691,6 +4922,8 @@ update_variant_setting(int which)
 static void
 update_assignment(int n)
 {
+    if (n < 0 || n > MAXSIDES)
+      return;
     eval_tcl_cmd("update_player_entry %d", n);
     eval_tcl_cmd("update_allplayer_buttons");
 }

@@ -340,7 +340,7 @@ record_unit_death(Unit *unit, HistEventType reason)
     PastUnit *pastunit;
 
     pastunit = create_past_unit(unit->type, 0);
-    pastunit->name = unit->name;
+    xconq_set_owned_string(&pastunit->name, unit->name);
     pastunit->number = unit->number;
     pastunit->x = unit->x;  pastunit->y = unit->y;  pastunit->z = unit->z;
     pastunit->side = unit->side;
@@ -397,7 +397,7 @@ change_unit_to_past_unit(Unit *unit)
     PastUnit *pastunit;
 
     pastunit = create_past_unit(unit->type, 0);
-    pastunit->name = unit->name;
+    xconq_set_owned_string(&pastunit->name, unit->name);
     pastunit->number = unit->number;
     pastunit->x = unit->x;  pastunit->y = unit->y;  pastunit->z = unit->z;
     pastunit->side = unit->side;

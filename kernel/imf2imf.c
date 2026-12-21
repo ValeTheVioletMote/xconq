@@ -213,7 +213,7 @@ struct a_key {
     { NULL }
 };
 
-char *
+const char *
 keyword_name(enum keywords k)
 {
     return keywordtable[k].name;

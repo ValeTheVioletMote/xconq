@@ -13,6 +13,9 @@ any later version.  See the file COPYING.  */
 #include "conq.h"
 #include "kernel.h"
 
+#include <errno.h>
+#include <limits.h>
+
 #define checked_elev_at(x, y) (elevations_defined() ? elev_at(x, y) : 0)
 
 namespace Xconq {
@@ -1301,56 +1304,72 @@ update_side_display_all_sides(Side *side, int rightnow)
 void
 set_side_name(Side *side, Side *side2, char *newname)
 {
-    side2->name = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->name, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
 void
 set_side_longname(Side *side, Side *side2, char *newname)
 {
-    side2->longname = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->longname, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
 void
 set_side_shortname(Side *side, Side *side2, char *newname)
 {
-    side2->shortname = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->shortname, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
 void
 set_side_noun(Side *side, Side *side2, char *newname)
 {
-    side2->noun = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->noun, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
 void
 set_side_pluralnoun(Side *side, Side *side2, char *newname)
 {
-    side2->pluralnoun = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->pluralnoun, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
 void
 set_side_adjective(Side *side, Side *side2, char *newname)
 {
-    side2->adjective = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->adjective, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
 void
 set_side_emblemname(Side *side, Side *side2, const char *newname)
 {
-    side2->emblemname = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->emblemname, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
 void
 set_side_colorscheme(Side *side, Side *side2, char *newname)
 {
-    side2->colorscheme = newname;
+    if (side2 == NULL)
+      return;
+    xconq_set_owned_string(&side2->colorscheme, newname);
     update_side_display_all_sides(side2, TRUE);
 }
 
@@ -1364,6 +1383,8 @@ become_designer(Side *side)
 {
     Side *side2;
 
+    if (side == NULL)
+      return;
     if (side->designer)
       return;
     side->designer = TRUE;
@@ -1395,6 +1416,8 @@ become_nondesigner(Side *side)
 {
     Side *side2;
 
+    if (side == NULL)
+      return;
     if (!side->designer)
       return;
     side->designer = FALSE;
@@ -1433,9 +1456,11 @@ set_trust(Side *side, Side *side2, int val)
     int oldval;
     Side *side3;
 
-    if (side == side2)
+    if (side == NULL || side2 == NULL || side == side2)
       return;
     if (side->trusts == NULL)
+      return;
+    if (side2->id < 0 || side2->id > g_sides_max())
       return;
     oldval = side->trusts[side2->id];
     if (val == oldval)
@@ -1500,7 +1525,8 @@ set_controlled_by(Side *side, Side *side2, int val)
 void
 set_autofinish(Side *side, int value)
 {
-    side->autofinish = value;
+    if (side != NULL)
+      side->autofinish = value;
 }
 
 /* What interfaces should use to tweak the autoresearch flag. */
@@ -1508,7 +1534,8 @@ set_autofinish(Side *side, int value)
 void
 set_autoresearch(Side *side, int value)
 {
-    side->autoresearch = value;
+    if (side != NULL)
+      side->autoresearch = value;
 }
 
 /* Being at war requires only ones of the sides to consider itself so. */
@@ -1544,9 +1571,12 @@ neutral_side(Side *side1, Side *side2)
 void
 set_willing_to_save(Side *side, int flag)
 {
-    int oldflag = side->willingtosave;
+    int oldflag;
     Side *side2;
 
+    if (side == NULL)
+      return;
+    oldflag = side->willingtosave;
     if (flag != oldflag) {
 	side->willingtosave = flag;
 	/* Inform everybody of our willingness to save. */
@@ -1563,9 +1593,12 @@ set_willing_to_save(Side *side, int flag)
 void
 set_willing_to_draw(Side *side, int flag)
 {
-    int oldflag = side->willingtodraw;
+    int oldflag;
     Side *side2;
 
+    if (side == NULL)
+      return;
+    oldflag = side->willingtodraw;
     if (flag != oldflag) {
 	side->willingtodraw = flag;
 	/* Inform everybody of our willingness to draw. */
@@ -1586,7 +1619,7 @@ set_willing_to_draw(Side *side, int flag)
 void
 set_side_self_unit(Side *side, Unit *unit)
 {
-    if (!in_play(unit))
+    if (side == NULL || unit == NULL || !in_play(unit))
       return;
     if (side->self_unit
         && in_play(side->self_unit)
@@ -1692,15 +1725,26 @@ set_doctrine(Side *side, const char *spec)
     int u;
     const char *rest;
     char *arg, *arg2, substr[BUFSIZE];
-    Doctrine *doctrine;
+    Doctrine *doctrine = NULL;
 
+    if (side == NULL || spec == NULL)
+      return;
     rest = get_next_arg(spec, substr, &arg);
+    if (arg == NULL || arg[0] == '\0') {
+	notify(side, "No doctrine name given");
+	return;
+    }
     if ((doctrine = find_doctrine_by_name(arg)) != NULL) {
 	/* Found a specific named doctrine. */
     } else if ((u = utype_from_name(arg)) != NONUTYPE) {
-	doctrine = side->udoctrine[u];
+	if (side->udoctrine != NULL)
+	  doctrine = side->udoctrine[u];
     } else if (strcmp(arg, "default") == 0) {
 	doctrine = side->default_doctrine;
+    }
+    if (doctrine == NULL) {
+	notify(side, "\"%s\" is not a known doctrine", arg);
+	return;
     }
     if (doctrine->locked) {
 	/* (should mention name of doctrine) */
@@ -1708,15 +1752,44 @@ set_doctrine(Side *side, const char *spec)
 	return;
     }
     rest = get_next_arg(rest, substr, &arg);
-    if (strcmp(arg, "resupply") == 0) {
+    if (arg == NULL || arg[0] == '\0') {
+	notify(side, "No doctrine property given");
+	return;
+    }
+    if (strcmp(arg, "resupply") == 0 || strcmp(arg, "rearm") == 0
+	|| strcmp(arg, "repair") == 0) {
+	long pct;
+	char *end;
+
 	rest = get_next_arg(rest, substr, &arg2);
-	doctrine->resupply_percent = atoi(arg2);
-    } else if (strcmp(arg, "rearm") == 0) {
-	rest = get_next_arg(rest, substr, &arg2);
-	doctrine->rearm_percent = atoi(arg2);
-    } else if (strcmp(arg, "repair") == 0) {
-	rest = get_next_arg(rest, substr, &arg2);
-	doctrine->repair_percent = atoi(arg2);
+	if (arg2 == NULL || arg2[0] == '\0') {
+	    notify(side, "No percentage given");
+	    return;
+	}
+	{
+	    const char *q = rest;
+
+	    while (*q != '\0' && isspace((unsigned char) *q))
+	      ++q;
+	    if (*q != '\0') {
+		notify(side, "Unexpected trailing text in doctrine spec");
+		return;
+	    }
+	}
+	errno = 0;
+	pct = strtol(arg2, &end, 10);
+	if (end == arg2 || *end != '\0' || errno == ERANGE
+	    || pct < 0 || pct > 100) {
+	    notify(side, "Percentage \"%s\" must be between 0 and 100",
+		   arg2);
+	    return;
+	}
+	if (strcmp(arg, "resupply") == 0)
+	  doctrine->resupply_percent = (short) pct;
+	else if (strcmp(arg, "rearm") == 0)
+	  doctrine->rearm_percent = (short) pct;
+	else
+	  doctrine->repair_percent = (short) pct;
     } else if (strcmp(arg, "run") == 0) {
 	notify(side, "Can't modify construction runs yet");
     } else {
@@ -1728,25 +1801,39 @@ set_doctrine(Side *side, const char *spec)
 void
 set_side_research_topic(Side *side, int a)
 {
-    side->research_topic = a;
+    if (side != NULL)
+      side->research_topic = a;
 }
 
 void
 set_side_research_goal(Side *side, int a)
 {
-    side->research_goal = a;
+    if (side != NULL)
+      side->research_goal = a;
 }
 
 void
 set_side_startx(Side *side, int x)
 {
-    side->startx = x;
+    if (side == NULL)
+      return;
+    if (x < SHRT_MIN)
+      x = SHRT_MIN;
+    else if (x > SHRT_MAX)
+      x = SHRT_MAX;
+    side->startx = (short) x;
 }
 
 void
 set_side_starty(Side *side, int y)
 {
-    side->starty = y;
+    if (side == NULL)
+      return;
+    if (y < SHRT_MIN)
+      y = SHRT_MIN;
+    else if (y > SHRT_MAX)
+      y = SHRT_MAX;
+    side->starty = (short) y;
 }
 
 /* Vision. */
@@ -1973,7 +2060,8 @@ fill_out_uview(Unit *unit, Side *side, UnitView *uview)
     uview->size = unit->size;
     uview->id = unit->id;
     uview->imf = unit->imf;
-    uview->image_name = unit->image_name;
+    xconq_set_owned_string(&uview->name, unit->name);
+    xconq_set_owned_string(&uview->image_name, unit->image_name);
     uview->complete = completed(unit);
     uview->occupant = NULL;
     uview->transport = NULL;
@@ -2106,16 +2194,19 @@ add_unit_view(Side *side, Unit *unit)
 	uview->siden = unit->side->id;
 	changed = TRUE;
     }
-    if (uview->name != unit->name) {
-	uview->name = unit->name;
+    if ((uview->name == NULL) != (unit->name == NULL)
+	|| (uview->name != NULL && strcmp(uview->name, unit->name) != 0)) {
+	xconq_set_owned_string(&uview->name, unit->name);
 	changed = TRUE;
     }
     if (uview->imf != unit->imf) {
 	uview->imf = unit->imf;
 	changed = TRUE;
     }
-    if (uview->image_name != unit->image_name) {
-	uview->image_name = unit->image_name;
+    if ((uview->image_name == NULL) != (unit->image_name == NULL)
+	|| (uview->image_name != NULL
+	    && strcmp(uview->image_name, unit->image_name) != 0)) {
+	xconq_set_owned_string(&uview->image_name, unit->image_name);
 	changed = TRUE;
     }
     if (uview->size != unit->size) {
@@ -2260,6 +2351,8 @@ flush_stale_views(void)
 static void
 flush_one_view(UnitView *uview)
 {
+    xconq_set_owned_string(&uview->name, NULL);
+    xconq_set_owned_string(&uview->image_name, NULL);
     uview->occupant = NULL;
     uview->transport = NULL;
     uview->nextinhash = NULL;
@@ -3927,9 +4020,9 @@ canonicalize_player(Player *player)
     if (player == NULL)
       return;
     if (empty_string(player->displayname))
-      player->displayname = NULL;
+      xconq_set_owned_string(&player->displayname, NULL);
     if (empty_string(player->aitypename))
-      player->aitypename = NULL;
+      xconq_set_owned_string(&player->aitypename, NULL);
     /* This seems like a logical place to canonicalize an AI type
        of "ai" into a specific type, but we don't necessarily know
        the best default until the game is closer to starting. */
@@ -4285,28 +4378,45 @@ standing_order_desc(StandingOrder *sorder, char *buf)
 const char *
 get_next_arg(const char *str, char *buf, char **rsltp)
 {
-    char *p;
+    const char *s, *tok;
+    char *d;
 
-    strcpy(buf, str);
-    p = buf;
-    /* Skip past any leading whitespace. */
-    while (isspace(*p))
-      ++p;
-    if (*p == '"') {
-	++p;
-	*rsltp = p;
-	while (*p != '"' && *p != '\0')
-	  ++p;
-	*p = '\0';
-	/* Increment so later scanning looks past the closing quote. */ 
-	++p;
-    } else {
-	*rsltp = p;
-	while (!isspace(*p) && *p != '\0')
-	  ++p;
-	*p = '\0';
+    if (buf == NULL) {
+	if (rsltp != NULL)
+	  *rsltp = (char *) "";
+	return (str != NULL ? str : "");
     }
-    return str + (p - buf);
+    if (str == NULL)
+      str = "";
+    if (rsltp == NULL) {
+	snprintf(buf, BUFSIZE, "%s", str);
+	return str;
+    }
+    s = str;
+    while (*s != '\0' && isspace((unsigned char) *s))
+      ++s;
+    tok = s;
+    if (*s == '"') {
+	++s;
+	tok = s;
+	while (*s != '\0' && *s != '"')
+	  ++s;
+	d = buf;
+	while (tok < s && (size_t) (d - buf) < BUFSIZE - 1)
+	  *d++ = *tok++;
+	*d = '\0';
+	if (*s == '"')
+	  ++s;
+    } else {
+	while (*s != '\0' && !isspace((unsigned char) *s))
+	  ++s;
+	d = buf;
+	while (tok < s && (size_t) (d - buf) < BUFSIZE - 1)
+	  *d++ = *tok++;
+	*d = '\0';
+    }
+    *rsltp = buf;
+    return s;
 }
 
 #if 0

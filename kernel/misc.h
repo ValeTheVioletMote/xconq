@@ -362,12 +362,26 @@ extern DiceRep multiply_dice2(DiceRep dice, int mult);
 
 }
 
+/* Limits and validation helpers for untrusted filenames and relative paths. */
+#define XCONQ_MAX_FILENAME_LEN 254
+#define XCONQ_MAX_RELPATH_LEN 1023
+
+extern int xconq_valid_filename(const char *name);
+extern int xconq_valid_relpath(const char *path);
+extern int xconq_valid_path(const char *path);
+extern int xconq_make_pathname(const char *path, const char *name,
+                               const char *extn, char *pathbuf,
+                               size_t pathbuf_size);
+
 extern void *xmalloc(int amt);
 extern void report_malloc(void);
 extern void tprintf(char *buf, const char *str, ...);
 extern void tnprintf(char *buf, int n, const char *str, ...);
 extern int select_by_weight(int *arr, int numvals);
 extern char *copy_string(const char *str);
+extern void xconq_set_owned_string(const char **dst, const char *value);
+extern void xconq_adopt_owned_string(const char **dst, char *value);
+extern void xconq_release_owned_string(const char **dst);
 extern char *pad_blanks(const char *str, int n);
 extern int iindex(int ch, const char *str);
 extern long idifftime(time_t t1, time_t t0);

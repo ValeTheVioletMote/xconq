@@ -239,9 +239,15 @@ load_base_module(Module *module)
     Module *basemodule;
 
     if (!empty_string(basename)) {
+	if (!xconq_valid_filename(basename)) {
+	    init_warning("Invalid base module name \"%s\"", basename);
+	    return;
+	}
 	basemodule = find_game_module(basename);
 	if (basemodule == NULL)
 	  basemodule = add_game_module(basename, module);
+	if (basemodule == NULL)
+	  return;
 	if (basemodule->loaded) {    
 	    Dprintf("Base module `%s' already loaded.\n", basename);
 	} else {
@@ -315,7 +321,8 @@ open_module_saved_game(Module *module)
 	FILE *fp;
 
 	/* Can't open saved games without a filename. */
-	if (empty_string(module->filename)) {
+	if (empty_string(module->filename)
+	    || !xconq_valid_path(module->filename)) {
 		return NULL;
 	}
 	/* Search the working dir first in case we picked a game file in a
@@ -327,15 +334,18 @@ open_module_saved_game(Module *module)
 		}
 	}
 	/* First search the saved games directory for filename. */
-	make_pathname(game_homedir(), module->filename, NULL, fullnamebuf);
-	/* Now try to open the file. */
-	fp = open_file(fullnamebuf, "r");
-	if (fp) {
-		return fp;
+	if (xconq_make_pathname(game_homedir(), module->filename, NULL,
+				fullnamebuf, sizeof(fullnamebuf))) {
+		fp = open_file(fullnamebuf, "r");
+		if (fp) {
+			return fp;
+		}
 	}
 	/* Then search the library paths for filename. */
 	for_all_library_paths(p) {
-		make_pathname(p->path, module->filename, NULL, fullnamebuf);
+		if (!xconq_make_pathname(p->path, module->filename, NULL,
+					 fullnamebuf, sizeof(fullnamebuf)))
+		  continue;
 		/* Now try to open the file. */
 		fp = open_file(fullnamebuf, "r");
 		if (fp) {
@@ -355,30 +365,36 @@ open_module_library_file(Module *module)
 	FILE *fp;
 
 	/* Can't open anonymous library modules. */
-	if (empty_string(module->name)) {
+	if (empty_string(module->name)
+	    || !xconq_valid_filename(module->name)) {
 		return NULL;
 	}
 	/* Search the working dir first in case we picked a game file in a
 	non-standard location. Only do this in single player games.*/
 	if (numremotes == 0) {    
 		/* First look for "name.g". */
-		make_pathname("", module->name, "g", fullnamebuf);
-		fp = open_file(fullnamebuf, "r");
-		if (fp) {
-		    	return fp;
+		if (xconq_make_pathname("", module->name, "g",
+					fullnamebuf, sizeof(fullnamebuf))) {
+			fp = open_file(fullnamebuf, "r");
+			if (fp) {
+			    	return fp;
+			}
 		}
 		/* Then look for "name" in case the game desinger did not
 		use the g file extension. */
-		make_pathname("", module->name, NULL, fullnamebuf);
-		/* Now try to open the file. */
-		fp = open_file(fullnamebuf, "r");
-		if (fp) {
-		    	return fp;
+		if (xconq_make_pathname("", module->name, NULL,
+					fullnamebuf, sizeof(fullnamebuf))) {
+			fp = open_file(fullnamebuf, "r");
+			if (fp) {
+			    	return fp;
+			}
 		}
 	}
 	/* First search the library paths for "name.g". */
 	for_all_library_paths(p) {
-		make_pathname(p->path, module->name, "g", fullnamebuf);
+		if (!xconq_make_pathname(p->path, module->name, "g",
+					 fullnamebuf, sizeof(fullnamebuf)))
+		  continue;
 		/* Now try to open the file. */
 		fp = open_file(fullnamebuf, "r");
 		if (fp) {
@@ -388,7 +404,9 @@ open_module_library_file(Module *module)
 	/* Then search the library paths for "name" in case the game
 	designer did not use the g extension. */
 	for_all_library_paths(p) {
-		make_pathname(p->path, module->name, NULL, fullnamebuf);
+		if (!xconq_make_pathname(p->path, module->name, NULL,
+					 fullnamebuf, sizeof(fullnamebuf)))
+		  continue;
 		/* Now try to open the file. */
 		fp = open_file(fullnamebuf, "r");
 		if (fp) {
@@ -478,11 +496,21 @@ void
 set_variant_value(int which, int v1, int v2, int v3)
 {
     Variant *var;
+    int i;
 
-    var = &(mainmodule->variants[which]);
-    var->newvalues[0] = v1;
-    var->newvalues[1] = v2;
-    var->newvalues[2] = v3;
+    if (mainmodule == NULL || mainmodule->variants == NULL || which < 0)
+      return;
+    for (i = 0; i < 10000; ++i) {
+	if (mainmodule->variants[i].id == lispnil)
+	  return;
+	if (i == which) {
+	    var = &(mainmodule->variants[i]);
+	    var->newvalues[0] = v1;
+	    var->newvalues[1] = v2;
+	    var->newvalues[2] = v3;
+	    return;
+	}
+    }
 }
 
 /* Interpret the given list of variants, using the given list to

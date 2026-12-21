@@ -12,6 +12,8 @@ any later version.  See the file COPYING.  */
 #include "conq.h"
 #include "kernel.h"
 
+#include <limits.h>
+
 using namespace Xconq;
 
 /* Auto Repair */
@@ -445,38 +447,47 @@ parse_player_spec(Player *player, char *spec)
 {
     int commapos, slashpos, atpos, pluspos;
 
+    if (player == NULL)
+      return;
     if (spec != NULL && strcmp(spec, "*") != 0) {
 	/* Extract (destructively) a trailing advantage specification. */
 	pluspos = iindex('+', spec);
 	if (pluspos >= 0) {
-	    player->advantage = max(1, atoi(&(spec[pluspos + 1])));
+	    char *end;
+	    long adv = strtol(&(spec[pluspos + 1]), &end, 10);
+
+	    if (end == &(spec[pluspos + 1]) || adv < 1)
+	      adv = 1;
+	    if (adv > SHRT_MAX)
+	      adv = SHRT_MAX;
+	    player->advantage = (short) adv;
 	    spec[pluspos] = '\0';
 	}
 	/* Extract a trailing displayname if given. */
 	atpos = iindex('@', spec);
 	if (atpos >= 0) {
-	    player->displayname = copy_string(spec + atpos + 1);
+	    xconq_set_owned_string(&player->displayname, spec + atpos + 1);
 	    spec[atpos] = '\0';
 	}
 	/* Extract a trailing configuration name if given. */
 	slashpos = iindex('/', spec);
 	if (slashpos >= 0) {
-	    player->configname = copy_string(spec + slashpos + 1);
+	    xconq_set_owned_string(&player->configname, spec + slashpos + 1);
 	    spec[slashpos] = '\0';
 	}
 	/* Extract a trailing AI type if given. */
 	commapos = iindex(',', spec);
 	if (commapos >= 0) {
-	    player->aitypename = copy_string(spec + commapos + 1);
+	    xconq_set_owned_string(&player->aitypename, spec + commapos + 1);
 	    spec[commapos] = '\0';
 	}
 	/* Just a plain old string left. */
 	if (strlen(spec) > 0) {
 	    if (atpos >= 0) {
 		/* Display given separately, so this is a name. */
-		player->name = copy_string(spec);
+		xconq_set_owned_string(&player->name, spec);
 	    } else {
-		player->displayname = copy_string(spec);
+		xconq_set_owned_string(&player->displayname, spec);
 	    }
 	}
     }

@@ -4197,45 +4197,82 @@ int
 execute_action(Unit *unit, Action *action)
 {
     const char *argtypestr;
-    int u = unit->type, rslt = A_ANY_ERROR, n, i, a[4];
+    int u, rslt = A_ANY_ERROR, n, i, a[4];
     Unit *unit2, *aunits[4];
     Side *asides[4];
     extern int numsoundplays;
 
+    if (unit == NULL || action == NULL)
+      return A_ANY_ERROR;
+    u = unit->type;
+    if ((int) action->type < 0 || (int) action->type >= NUMACTIONTYPES)
+      return A_ANY_ERROR;
     Dprintf("%s doing %s with %d acp left\n",
-	    unit_desig(unit), action_desig(action), unit->act->acp);
+	    unit_desig(unit), action_desig(action),
+	    (unit->act ? unit->act->acp : -9999));
     if (!alive(unit) || !unit->act || unit->act->acp < u_acp_min(u))
       return A_ANY_ERROR;
-    if (!unit->side->could_act_with[u])
+    if (unit->side == NULL || !unit->side->could_act_with[u])
 	return A_ANY_CANNOT_DO;
     argtypestr = actiondefns[(int) action->type].argtypes;
+    if (argtypestr == NULL)
+      return A_ANY_ERROR;
     n = strlen(argtypestr);
+    if (n > 4)
+      return A_ANY_ERROR;
+    memset(a, 0, sizeof(a));
+    memset(aunits, 0, sizeof(aunits));
+    memset(asides, 0, sizeof(asides));
     for (i = 0; i < n; ++i) {
+	int arg = action->args[i];
+
 	switch (argtypestr[i]) {
-	  case 'n':
-	  case 'u':
-	  case 'm':
-	  case 't':
 	  case 'x':
 	  case 'y':
-	  case 'z':
+	    if (argtypestr[i] == 'x' && i + 1 < n
+		&& argtypestr[i + 1] == 'y') {
+		if (!in_area(arg, action->args[i + 1]))
+		  return A_ANY_ERROR;
+	    }
+	    a[i] = arg;
+	    break;
+	  case 'm':
+	    if (arg != NONMTYPE && !is_material_type(arg))
+	      return A_ANY_ERROR;
+	    a[i] = arg;
+	    break;
+	  case 'u':
+	    if (!is_unit_type(arg))
+	      return A_ANY_ERROR;
+	    a[i] = arg;
+	    break;
+	  case 't':
+	    if (!is_terrain_type(arg))
+	      return A_ANY_ERROR;
+	    a[i] = arg;
+	    break;
 	  case 'd':
-	    a[i] = action->args[i];
+	    if (!between(0, arg, NUMDIRS - 1))
+	      return A_ANY_ERROR;
+	    a[i] = arg;
+	    break;
+	  case 'n':
+	  case 'z':
+	    a[i] = arg;
 	    break;
 	  case 'U':
-	    aunits[i] = find_unit(action->args[i]);
+	    aunits[i] = find_unit(arg);
 	    /* It may be that the argunit cannot be found - perhaps the
 	       unit died before the action could be applied to it.  In any
 	       case, let the per-action code handle the case. */
 	    break;
 	  case 'S':
-	    asides[i] = side_n(action->args[i]);
+	    asides[i] = side_n(arg);
 	    if (asides[i] == NULL)
-	      asides[i] = indepside;
+	      return A_ANY_ERROR;
 	    break;
 	  default:
-	    case_panic("action argument type", argtypestr[i]);
-	    break;
+	    return A_ANY_ERROR;
 	}
     }
     if (action->actee == 0) {

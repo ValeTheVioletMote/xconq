@@ -517,7 +517,7 @@ add_default_player(void)
 {
     Player *dflt = add_player();
 
-    dflt->displayname = "stdio";
+    xconq_set_owned_string(&dflt->displayname, "stdio");
     Dprintf("Added the default player %s\n", player_desig(dflt));
     return dflt;
 }

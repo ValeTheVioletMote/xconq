@@ -752,7 +752,7 @@ set_players_from_options(void)
        players existing at this time. */
     if (initially_no_ai) {
 	for_all_players(player) {
-	    player->aitypename = NULL;
+	    xconq_set_owned_string(&player->aitypename, NULL);
 	}
     }
     /* Transmit the official list of players to everybody else. */

@@ -285,6 +285,7 @@ extern void paint_elevation(Side *side, int x, int y, int r, int code, int elev,
 extern void paint_temperature(Side *side, int x, int y, int r, int temp);
 extern void paint_material(Side *side, int x, int y, int r, int m, int amt);
 extern void paint_clouds(Side *side, int x, int y, int r, int cloudtype, int bot, int hgt);
+extern void paint_cloud_layer(Side *side, int x, int y, int r, int layer, int value);
 extern void paint_winds(Side *side, int x, int y, int r, int dir, int force);
 #endif /* DESIGNERS */
 extern void toggle_user_at(Unit *unit, int x, int y);

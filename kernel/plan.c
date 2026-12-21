@@ -8,6 +8,7 @@ the Free Software Foundation; either version 2, or (at your option)
 any later version.  See the file COPYING.  */
 
 #include "conq.h"
+#include <limits.h>
 #include "kernel.h"
 #include "aiutil.h"
 #include "ai.h"
@@ -105,8 +106,15 @@ init_unit_plan(Unit *unit)
 	    unit->plan = create_plan();
 	}
 	/* Put the plan into a default state, side will work it up later. */
-	/* (should release goals also) */
 	clear_task_agenda(unit);
+	if (unit->plan->maingoal != NULL) {
+	    free(unit->plan->maingoal);
+	    unit->plan->maingoal = NULL;
+	}
+	if (unit->plan->formation != NULL) {
+	    free(unit->plan->formation);
+	    unit->plan->formation = NULL;
+	}
 	/* Zero the plan just as xmalloc would. */
 	memset(unit->plan, 0, sizeof(Plan));
 	unit->plan->type = PLAN_PASSIVE;
@@ -131,6 +139,10 @@ set_unit_plan_type(Side *side, Unit *unit, int type)
 {
     int oldtype;
 
+    if (unit == NULL)
+      return;
+    if (type < 0 || type >= NUMPLANTYPES)
+      return;
     if (unit->plan) {
 	oldtype = unit->plan->type;
 	if (type != oldtype) {
@@ -153,6 +165,8 @@ set_unit_asleep(Side *side, Unit *unit, int flag, int recurse)
     int oldflag;
     Unit *occ;
 
+    if (unit == NULL)
+      return;
     if (unit->plan) {
 	oldflag = unit->plan->asleep;
 	if (flag != oldflag) {
@@ -174,6 +188,8 @@ set_unit_reserve(Side *side, Unit *unit, int flag, int recurse)
     int oldflag;
     Unit *occ;
 
+    if (unit == NULL)
+      return;
     if (unit->plan) {
 	oldflag = unit->plan->reserve;
 	if (flag != oldflag) {
@@ -195,6 +211,8 @@ set_unit_ai_control(Side *side, Unit *unit, int flag, int recurse)
     int oldflag;
     Unit *occ;
 
+    if (unit == NULL)
+      return;
     if (unit->plan) {
 	oldflag = unit->plan->aicontrol;
 	if (flag != oldflag) {
@@ -212,28 +230,35 @@ set_unit_ai_control(Side *side, Unit *unit, int flag, int recurse)
 
 void
 set_unit_curadvance(Side *side, Unit *unit, int a)
-{    
-	unit->curadvance = a;
+{
+    if (unit != NULL)
+      unit->curadvance = a;
 }
 
 void
 set_unit_researchdone(Side *side, Unit *unit, int flag)
-{    
-	unit->researchdone = flag;
+{
+    if (unit != NULL)
+      unit->researchdone = flag;
 }
 
 void
 set_unit_main_goal(Side *side, Unit *unit, Goal *goal)
 {
-    if (unit->plan) {
-	unit->plan->maingoal = goal;
+    if (unit == NULL || unit->plan == NULL) {
+	free(goal);
+	return;
     }
+    if (unit->plan->maingoal == goal)
+      return;
+    free(unit->plan->maingoal);
+    unit->plan->maingoal = goal;
 }
 
 void
 set_unit_waiting_for_transport(Side *side, Unit *unit, int flag)
 {
-    if (unit->plan) {
+    if (unit != NULL && unit->plan) {
 	unit->plan->waitingfortransport = flag;
     }
 }
@@ -299,15 +324,19 @@ int
 is_in_formation(Unit *unit)
 {
     int nx, ny, dist; 
-    Plan *plan = unit->plan;
+    Plan *plan;
     Goal *goal;
     Unit *leader;
 
+    if (unit == NULL || unit->plan == NULL)
+      return FALSE;
+    plan = unit->plan;
     goal = plan->formation;
     leader = plan->funit;
-    if (!leader)
+    if (!leader || goal == NULL)
       return FALSE;
-    if (!in_play(leader)
+    if (goal->type != GOAL_KEEP_FORMATION
+	|| !in_play(leader)
 	|| !unit_trusts_unit(unit, leader)
 	|| goal->args[0] != leader->id)
       return FALSE;
@@ -325,19 +354,28 @@ int
 move_into_formation(Unit *unit)
 {
     int nx, ny, dist; 
-    Plan *plan = unit->plan;
+    Plan *plan;
     Goal *goal;
     Unit *leader;
 
+    if (unit == NULL || unit->plan == NULL)
+      return FALSE;
+    plan = unit->plan;
     leader = plan->funit;
     if (leader != NULL) {
 	goal = plan->formation;
+	if (goal == NULL) {
+	    plan->funit = NULL;
+	    return FALSE;
+	}
 	/* Ensure that the leader is still someone we want to follow. */
-	if (!in_play(leader)
+	if (goal->type != GOAL_KEEP_FORMATION
+	    || !in_play(leader)
 	    || !unit_trusts_unit(unit, leader)
 	    || goal->args[0] != leader->id) {
-	    notify(unit->side, "%s leader is gone, cancelling formation",
-		   unit_handle(unit->side, unit));
+	    if (unit->side != NULL)
+	      notify(unit->side, "%s leader is gone, cancelling formation",
+		     unit_handle(unit->side, unit));
 	    free(goal);
 	    plan->formation = NULL;
 	    plan->funit = NULL;
@@ -717,7 +755,9 @@ do_for_occupants(Unit *unit)
 		&& (distance(goal->args[0], goal->args[1], unit->x, unit->y)
 		    > goal->args[2])) {
 		unit->plan->type = PLAN_PASSIVE;
+		free(unit->plan->maingoal);
 		unit->plan->maingoal = NULL;
+		free(unit->plan->formation);
 		unit->plan->formation = NULL;
 		set_move_to_task(unit, goal->args[0], goal->args[1],
 				  max(goal->args[2] / 2, 1));
@@ -737,7 +777,9 @@ do_for_occupants(Unit *unit)
 			&& (distance(target->x, target->y, unit->x, unit->y) 
 			   > 1)) {
 			unit->plan->type = PLAN_PASSIVE;
+			free(unit->plan->maingoal);
 			unit->plan->maingoal = NULL;
+			free(unit->plan->formation);
 			unit->plan->formation = NULL;
 			set_move_to_task(unit, target->x, target->y, 1);
 			DMprintf(
@@ -2699,25 +2741,33 @@ wake_area(Side *side, int x, int y, int n, int occs)
 void
 set_formation(Unit *unit, Unit *leader, int x, int y, int dist, int flex)
 {
-    Plan *plan = unit->plan;
+    Plan *plan;
     Goal *goal;
 
-    if (plan == NULL)
+    if (unit == NULL || (plan = unit->plan) == NULL)
       return;
     if (!in_play(unit))
       return;
     if (leader != NULL) {
 	if (!in_play(leader))
 	  return;
+	if (x < SHRT_MIN || x > SHRT_MAX || y < SHRT_MIN || y > SHRT_MAX
+	    || dist < SHRT_MIN || dist > SHRT_MAX
+	    || flex < SHRT_MIN || flex > SHRT_MAX)
+	  return;
 	goal = create_goal(GOAL_KEEP_FORMATION, unit->side, TRUE);
-	goal->args[0] = leader->id;
-	goal->args[1] = x;  goal->args[2] = y;
-	goal->args[3] = dist;
-	goal->args[4] = flex;
+	if (goal == NULL)
+	  return;
+	goal->args[0] = (short) leader->id;
+	goal->args[1] = (short) x;  goal->args[2] = (short) y;
+	goal->args[3] = (short) dist;
+	goal->args[4] = (short) flex;
+	free(plan->formation);
 	plan->formation = goal;
 	plan->funit = leader;
     } else {
 	/* A NULL leader means to clear the formation goal. */
+	free(plan->formation);
 	plan->formation = NULL;
 	plan->funit = NULL;
     }
@@ -2726,7 +2776,7 @@ set_formation(Unit *unit, Unit *leader, int x, int y, int dist, int flex)
 void
 delay_unit(Unit *unit, int flag)
 {
-    if (in_play(unit) && unit->plan) {
+    if (unit != NULL && in_play(unit) && unit->plan) {
 	unit->plan->delayed = flag;
     }
 }
@@ -2889,11 +2939,14 @@ build_time(Unit *unit, int prod)
 int
 clear_task_agenda(Unit *unit)
 {
-    Plan	*plan = unit->plan;
+    Plan	*plan;
     int		numcleared;
     Task	*oldtask;
 
-    if (plan == NULL || plan->tasks == NULL)
+    if (unit == NULL || unit->plan == NULL)
+      return 0;
+    plan = unit->plan;
+    if (plan->tasks == NULL)
 	return 0;
     numcleared = 0;
     while (plan->tasks != NULL) {
@@ -2908,8 +2961,8 @@ clear_task_agenda(Unit *unit)
 void
 clear_task_outcome(Unit *unit)
 {
-	if (unit->plan == NULL)
-	    run_error("no plan here?");
+	if (unit == NULL || unit->plan == NULL)
+	  return;
 	unit->plan->last_task_outcome = TASK_UNKNOWN;
 }
 
@@ -2923,13 +2976,19 @@ create_plan(void)
 void 
 free_plan(Unit *unit)
 {
-    Plan *plan = unit->plan;
+    Plan *plan;
 
-    if (plan == NULL)
-      run_error("no plan here?");
-    /* Make tasks available for reallocation. */
+    if (unit == NULL || unit->plan == NULL)
+      return;
+    plan = unit->plan;
+    /* Make tasks and goals available for reallocation. */
     clear_task_agenda(unit);
+    free(plan->maingoal);
+    plan->maingoal = NULL;
+    free(plan->formation);
+    plan->formation = NULL;
     free(plan);
+    unit->plan = NULL;
 }
 
 /* Describe a plan succinctly.  This is primarily for debugging, not
@@ -3016,11 +3075,13 @@ force_replan(Unit *unit)
 {
     extern int need_ai_planning;
 
-    if (unit->plan == NULL)
+    if (unit == NULL || unit->plan == NULL)
       return;
     unit->plan->type = PLAN_PASSIVE;
     clear_task_agenda(unit);
+    free(unit->plan->maingoal);
     unit->plan->maingoal = NULL;
+    free(unit->plan->formation);
     unit->plan->formation = NULL;
     unit->plan->funit = NULL;
     unit->plan->asleep = FALSE;

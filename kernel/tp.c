@@ -13,13 +13,563 @@ any later version.  See the file COPYING. */
 #include "kernel.h"
 #include "kpublic.h"
 
+#include <ctype.h>
+#include <errno.h>
+#include <limits.h>
+
 extern long randstate;
+
+/* Bounded integer parsing for untrusted network packets.  On failure the
+   input pointer is always advanced (unless already at the terminator) so
+   callers cannot spin forever on malformed input. */
+
+static int
+tp_next_long(const char **sp, long *out)
+{
+    const char *s;
+    char *end;
+    long v;
+
+    if (sp == NULL)
+      return FALSE;
+    s = (*sp != NULL) ? *sp : "";
+    while (isspace((unsigned char) *s))
+      ++s;
+    if (*s == '\0') {
+	*sp = s;
+	return FALSE;
+    }
+    errno = 0;
+    v = strtol(s, &end, 10);
+    if (end == s) {
+	*sp = s + 1;
+	return FALSE;
+    }
+    *sp = end;
+    if (errno == ERANGE)
+      return FALSE;
+    if (out != NULL)
+      *out = v;
+    return TRUE;
+}
+
+static int
+tp_next_int(const char **sp, int *out)
+{
+    long v;
+
+    if (!tp_next_long(sp, &v))
+      return FALSE;
+    if (v < INT_MIN || v > INT_MAX)
+      return FALSE;
+    if (out != NULL)
+      *out = (int) v;
+    return TRUE;
+}
+
+static int
+tp_get_int(char **strp, int *out)
+{
+    const char *p = (strp != NULL && *strp != NULL) ? *strp : "";
+
+    if (tp_next_int(&p, out)) {
+	if (strp != NULL)
+	  *strp = (char *) p;
+	return TRUE;
+    }
+    if (strp != NULL)
+      *strp = (char *) p;
+    return FALSE;
+}
+
+static int
+tp_parse_ints(const char **sp, int *vals, int max)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+    int n = 0;
+
+    while (n < max) {
+	while (isspace((unsigned char) *p))
+	  ++p;
+	if (*p == '\0')
+	  break;
+	if (!tp_next_int(&p, &vals[n]))
+	  break;
+	++n;
+    }
+    if (sp != NULL)
+      *sp = p;
+    return n;
+}
+
+static int
+tp_at_end(const char *p)
+{
+    if (p == NULL)
+      return TRUE;
+    while (isspace((unsigned char) *p))
+      ++p;
+    return *p == '\0';
+}
+
+/* Parse exactly count integers, rejecting missing, extra, or malformed
+   tokens.  On success the input pointer is advanced past the values. */
+
+static int
+tp_parse_exact_ints(const char **sp, int *vals, int count)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+    int i;
+
+    if (count < 0)
+      return FALSE;
+    for (i = 0; i < count; ++i) {
+	if (!tp_next_int(&p, &vals[i])) {
+	    if (sp != NULL)
+	      *sp = p;
+	    return FALSE;
+	}
+    }
+    if (!tp_at_end(p)) {
+	if (sp != NULL)
+	  *sp = p;
+	return FALSE;
+    }
+    if (sp != NULL)
+      *sp = p;
+    return TRUE;
+}
+
+/* Parse a single integer and require that nothing follows it. */
+
+/* Parse all integers in the input, rejecting malformed tokens and more
+   than max values.  Returns TRUE on success and stores the count. */
+
+static int
+tp_parse_int_list(const char **sp, int *vals, int max, int *countp)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+    int n = 0;
+
+    if (max < 0)
+      return FALSE;
+    for (;;) {
+	while (isspace((unsigned char) *p))
+	  ++p;
+	if (*p == '\0')
+	  break;
+	if (n >= max)
+	  return FALSE;
+	if (!tp_next_int(&p, &vals[n]))
+	  return FALSE;
+	++n;
+    }
+    if (sp != NULL)
+      *sp = p;
+    if (countp != NULL)
+      *countp = n;
+    return TRUE;
+}
+
+/* Reject empty strings (when requested), control characters, and
+   optionally allow embedded newline/tab whitespace. */
+
+static int
+tp_valid_text_ex(const char *s, int allow_empty, int allow_ws)
+{
+    const unsigned char *p = (const unsigned char *) (s != NULL ? s : "");
+
+    if (!allow_empty && *p == '\0')
+      return FALSE;
+    for (; *p != '\0'; ++p) {
+	if (*p == 127)
+	  return FALSE;
+	if (*p < 32) {
+	    if (allow_ws && (*p == '\n' || *p == '\t'))
+	      continue;
+	    return FALSE;
+	}
+    }
+    return TRUE;
+}
+
+static int
+tp_valid_text(const char *s, int allow_empty)
+{
+    return tp_valid_text_ex(s, allow_empty, FALSE);
+}
+
+static int
+tp_valid_chat_text(const char *s, int allow_empty)
+{
+    return tp_valid_text_ex(s, allow_empty, TRUE);
+}
+
+static int
+tp_parse_one_int(char **strp, int *out)
+{
+    const char *p = (strp != NULL && *strp != NULL) ? *strp : "";
+    int v = 0;
+
+    if (strp == NULL)
+      return FALSE;
+    if (!tp_parse_exact_ints(&p, &v, 1)) {
+	*strp = (char *) p;
+	return FALSE;
+    }
+    *strp = (char *) p;
+    if (out != NULL)
+      *out = v;
+    return TRUE;
+}
+
+static int
+tp_valid_rid(int rid)
+{
+    return rid >= 0 && rid <= MAXSIDES;
+}
 
 /* Iteration over all remote programs, by rid. */
 
 #define for_all_remotes(rid) \
-  for ((rid) = 1; (rid) <= numremotes; ++(rid)) \
+  for ((rid) = 1; (rid) <= numremotes && (rid) <= MAXSIDES; ++(rid)) \
     if (online[rid])
+
+/* Append formatted text to buf without exceeding size (including NUL). */
+
+static void
+tp_appendf(char *buf, size_t size, const char *fmt, ...)
+{
+    size_t len;
+    va_list ap;
+
+    if (buf == NULL || size == 0 || fmt == NULL)
+      return;
+    len = strlen(buf);
+    if (len >= size)
+      return;
+    va_start(ap, fmt);
+    vsnprintf(buf + len, size - len, fmt, ap);
+    va_end(ap);
+}
+
+static int
+tp_scan_integer(const char **sp, long *out)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+    unsigned long mag = 0;
+    int neg = FALSE, digits = 0;
+    unsigned long limit;
+
+    if (*p == '+' || *p == '-') {
+	neg = (*p == '-');
+	++p;
+    }
+    while (*p >= '0' && *p <= '9') {
+	unsigned int d = (unsigned int) (*p - '0');
+	if (mag > (ULONG_MAX - d) / 10UL)
+	  return FALSE;
+	mag = mag * 10UL + d;
+	++digits;
+	++p;
+    }
+    if (digits == 0)
+      return FALSE;
+    if (*p != '\0' && *p != ' ')
+      return FALSE;
+    limit = neg ? ((unsigned long) LONG_MAX + 1UL) : (unsigned long) LONG_MAX;
+    if (mag > limit)
+      return FALSE;
+    if (out != NULL) {
+	if (neg) {
+	    if (mag == (unsigned long) LONG_MAX + 1UL)
+	      *out = LONG_MIN;
+	    else
+	      *out = -(long) mag;
+	} else {
+	    *out = (long) mag;
+	}
+    }
+    if (sp != NULL)
+      *sp = p;
+    return TRUE;
+}
+
+static int
+tp_scan_int(const char **sp, int *out)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+    long v = 0;
+
+    if (!tp_scan_integer(&p, &v))
+      return FALSE;
+    if (v < INT_MIN || v > INT_MAX)
+      return FALSE;
+    if (out != NULL)
+      *out = (int) v;
+    if (sp != NULL)
+      *sp = p;
+    return TRUE;
+}
+
+static int
+tp_require_space(const char **sp)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+
+    if (*p != ' ')
+      return FALSE;
+    while (*p == ' ')
+      ++p;
+    if (sp != NULL)
+      *sp = p;
+    return TRUE;
+}
+
+static int
+tp_take_space(const char **sp)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+
+    if (*p != ' ')
+      return FALSE;
+    if (sp != NULL)
+      *sp = p + 1;
+    return TRUE;
+}
+
+static int
+tp_at_end_spaces(const char *p)
+{
+    if (p == NULL)
+      return TRUE;
+    while (*p == ' ')
+      ++p;
+    return *p == '\0';
+}
+
+/* Parse all space-separated integers in a string, rejecting malformed
+   tokens, non-space separators, or more than max values. */
+
+static int
+tp_parse_int_list_strict(const char **sp, int *vals, int max, int *countp)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+    int n = 0;
+
+    while (*p != '\0') {
+	if (n >= max)
+	  return FALSE;
+	if (!tp_scan_int(&p, &vals[n]))
+	  return FALSE;
+	++n;
+	if (*p == ' ') {
+	    while (*p == ' ')
+	      ++p;
+	    if (*p == '\0')
+	      break;
+	} else if (*p == '\0') {
+	    break;
+	} else {
+	    return FALSE;
+	}
+    }
+    if (sp != NULL)
+      *sp = p;
+    if (countp != NULL)
+      *countp = n;
+    return TRUE;
+}
+
+static int
+tp_parse_bound_ints(const char **sp, int *vals, int count)
+{
+    int n = 0;
+
+    if (count < 0)
+      return FALSE;
+    if (count == 0)
+      return tp_at_end_spaces(sp != NULL ? *sp : NULL);
+    if (!tp_parse_int_list_strict(sp, vals, count, &n))
+      return FALSE;
+    return n == count;
+}
+
+static int
+tp_parse_bound_long(const char **sp, long *out)
+{
+    const char *p = (sp != NULL && *sp != NULL) ? *sp : "";
+
+    if (!tp_scan_integer(&p, out) || !tp_at_end_spaces(p))
+      return FALSE;
+    if (sp != NULL)
+      *sp = p;
+    return TRUE;
+}
+
+static int
+tp_valid_flag(int v)
+{
+    return v == 0 || v == 1;
+}
+
+static int
+tp_valid_radius(int r)
+{
+    return r >= 0 && r <= SHRT_MAX;
+}
+
+static int
+tp_valid_randstate(long rs)
+{
+    /* Generated random states are in [0, 134455]. */
+    return rs >= 0 && rs <= 134455L;
+}
+
+static int
+tp_valid_action_arg(char t, int arg)
+{
+    switch (t) {
+      case 'n':
+      case 'z':
+      case 'x':
+      case 'y':
+      case 'U':
+	return TRUE;
+      case 'm':
+	return (arg == NONMTYPE || is_material_type(arg));
+      case 'u':
+	return is_unit_type(arg);
+      case 't':
+	return is_terrain_type(arg);
+      case 'd':
+	return between(0, arg, NUMDIRS - 1);
+      case 'S':
+	return side_n(arg) != NULL;
+      default:
+	return FALSE;
+    }
+}
+
+static int
+tp_valid_task_arg(char t, int arg)
+{
+    switch (t) {
+      case 'u':
+	return is_unit_type(arg);
+      case 'm':
+	return (arg == NONMTYPE || is_material_type(arg));
+      case 'd':
+	return between(0, arg, NUMDIRS - 1);
+      case 'x':
+      case 'y':
+      case 'z':
+	return arg >= SHRT_MIN && arg <= SHRT_MAX;
+      case 'c':
+	return between(0, arg, 4);
+      case 'n':
+      case 'U':
+	return TRUE;
+      default:
+	return FALSE;
+    }
+}
+
+static int
+tp_valid_goal_semantics(GoalType gtype, const char *argtypes,
+			const short *args, int numargs)
+{
+    int i;
+
+    if (argtypes == NULL)
+      argtypes = "";
+    for (i = 0; i < numargs; ++i) {
+	switch (argtypes[i]) {
+	  case 'x':
+	  case 'y':
+	  case 'w':
+	  case 'h':
+	  case 'r':
+	  case 'f':
+	  case 'u':
+	  case 'S':
+	  case 'U':
+	  case 'm':
+	  case 'd':
+	  case 'n':
+	    break;
+	  default:
+	    return FALSE;
+	}
+    }
+    if (gtype == GOAL_VICINITY_KNOWN || gtype == GOAL_VICINITY_HELD) {
+	if (numargs > 2 && args[2] < 0)
+	  return FALSE;
+    } else if (gtype == GOAL_POSITIONS_KNOWN) {
+	if (numargs > 0 && side_n(args[0]) == NULL)
+	  return FALSE;
+    } else if (gtype == GOAL_COLONIZE) {
+	if (numargs > 0 && !is_unit_type(args[0]))
+	  return FALSE;
+    } else if (gtype == GOAL_HAS_UNIT_TYPE
+	       || gtype == GOAL_HAS_UNIT_TYPE_NEAR) {
+	if (numargs > 0 && !is_unit_type(args[0]))
+	  return FALSE;
+	if (numargs > 1 && args[1] < 0)
+	  return FALSE;
+	if (gtype == GOAL_HAS_UNIT_TYPE_NEAR && numargs > 4
+	    && args[4] < 0)
+	  return FALSE;
+    } else if (gtype == GOAL_HAS_MATERIAL_TYPE) {
+	if (numargs > 0 && !is_material_type(args[0]))
+	  return FALSE;
+	if (numargs > 1 && args[1] < 0)
+	  return FALSE;
+    }
+    return TRUE;
+}
+
+static void
+receive_view(char *str)
+{
+    int sid0 = 0, sid1 = 0, x = 0, y = 0, r = 0, tview = 0, uview = 0;
+    int vals[6];
+    const char *p = (str != NULL ? str : "");
+    Side *side0, *side;
+
+    if (!tp_scan_int(&p, &sid0) || !tp_require_space(&p)) {
+	run_warning("Malformed D packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    if (strncmp(p, "view ", 5) != 0) {
+	run_warning("Malformed D packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    p += 5;
+    if (!tp_parse_bound_ints(&p, vals, 6)) {
+	run_warning("Malformed D packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    sid1 = vals[0];  x = vals[1];  y = vals[2];
+    r = vals[3];  tview = vals[4];  uview = vals[5];
+    side0 = side_n(sid0);
+    side = side_n(sid1);
+    if (side0 == NULL || side == NULL || sid0 != sid1) {
+	run_warning("Invalid side in D packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
+    if (!in_area(x, y) || !tp_valid_radius(r)
+	|| !(tview == UNSEEN
+	     || (tview >= 1 && tview <= numttypes)
+	     || tview == 1234567)
+	|| !tp_valid_flag(uview)) {
+	run_warning("Malformed arguments in D packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
+    paint_view(side, x, y, r, tview, uview);
+}
 
 /* Definitions of special characters in the protocol. */
 
@@ -44,6 +594,9 @@ static void broadcast_unit_property_2(Side *side, Unit *unit, const char *prop,
 static void broadcast_unit_property_5(Side *side, Unit *unit, const char *prop,
 				      int val, int val2, int val3, int val4,
 				      int val5);
+static void broadcast_unit_property_6(Side *side, Unit *unit, const char *prop,
+				      int val, int val2, int val3, int val4,
+				      int val5, int val6);
 static void broadcast_unit_str_property(Side *side, Unit *unit, const char *prop,
 					const char *val);
 static void broadcast_add_task(Unit *unit, int pos, Task *task);
@@ -70,6 +623,7 @@ static void receive_remote_program(char *str);
 static void receive_chat(char *str);
 static void receive_variant_setting(char *str);
 static void receive_assignment_setting(char *str);
+static void receive_view(char *str);
 static int tohex(int x);
 static int fromhex(int x);
 static int flush_incoming_queue(int lim);
@@ -79,7 +633,7 @@ static int send_packet(int id, const char *buf);
 static void broadcast_game_checksum(void);
 static void broadcast_action(Unit *unit, int actee, ActionType atype,
 			     int arg0, int arg1, int arg2, int arg3);
-static void receive_packet(int id, char *buf);
+void receive_packet(int id, char *buf);
 static void add_remote_program(int rid, char *name);
 static void download_game_module(int rid);
 static void send_remote_id(int rid);
@@ -117,9 +671,9 @@ int numremotewaiting;
 
 int tmprid;
 
-char *remote_player_specs[MAXSIDES];
+char *remote_player_specs[MAXSIDES + 1];
 
-int online[MAXSIDES];
+int online[MAXSIDES + 1];
 
 int expecting_ack;
 
@@ -157,8 +711,8 @@ host_the_game(char *hostport)
 {
     int i, rslt;
     Player *player;
-    extern char *remote_player_specs[MAXSIDES];
-    extern int online[MAXSIDES];
+    extern char *remote_player_specs[MAXSIDES + 1];
+    extern int online[MAXSIDES + 1];
 
     hosting = TRUE;
     /* If we call this before a game is loaded, numsides will be zero
@@ -166,10 +720,12 @@ host_the_game(char *hostport)
     for (i = 0; i < numsides; ++i) {
 	if (assignments[i].side && (assignments[i].side)->ingame) {
 	    player = assignments[i].player;
+	    if (player == NULL)
+	      continue;
 	    if (player->displayname != NULL) {
 		player->rid = 1;
 	    } else if (player->name) {
-		player->remotewanted = player->name;
+		xconq_set_owned_string(&player->remotewanted, player->name);
 	    }
 	}
     }
@@ -272,19 +828,26 @@ add_remote_program(int rid, char *name)
 {
     int rid2;
 
+    if (!tp_valid_rid(rid) || rid == 0 || name == NULL
+	|| !tp_valid_text(name, FALSE) || strlen(name) > BUFSIZE - 8) {
+	run_warning("Ignoring remote program with invalid id or spec");
+	return;
+    }
     numremotes = max(rid, numremotes);
     online[rid] = TRUE;
     /* Inform our new program of all the existing programs. */
     for_all_remotes(rid2) {
-	if (rid2 != rid) {
-	    sprintf(spbuf, "p%d %s", rid2, remote_player_specs[rid2]);
+	if (rid2 != rid && remote_player_specs[rid2] != NULL) {
+	    snprintf(spbuf, BUFSIZE, "p%d %s", rid2, remote_player_specs[rid2]);
 	    send_packet(rid, spbuf);
 	}
     }
+    if (remote_player_specs[rid] != NULL)
+      free(remote_player_specs[rid]);
     remote_player_specs[rid] = copy_string(name);
     add_remote_locally(rid, name);
     /* Now broadcast info about the new program to everybody. */
-    sprintf(spbuf, "p%d %s", rid, name);
+    snprintf(spbuf, BUFSIZE, "p%d %s", rid, name);
     broadcast_packet(spbuf);
 }
 
@@ -309,7 +872,8 @@ add_remote_players(void)
 	/* Otherwise create a new player. */
 	if (player == NULL)
 	  player = add_player();
-	parse_player_spec(player, remote_player_specs[rid]);
+	if (remote_player_specs[rid] != NULL)
+	  parse_player_spec(player, remote_player_specs[rid]);
 	canonicalize_player(player);
 	player->rid = rid;
     }
@@ -326,7 +890,7 @@ send_join(const char *str)
 {
     int successful;
 
-    sprintf(spbuf, "j%s", str);
+    snprintf(spbuf, BUFSIZE, "j%s", str);
     timeout_warnings = FALSE;
     successful = send_packet(0, spbuf);
     timeout_warnings = TRUE;
@@ -338,7 +902,7 @@ send_join(const char *str)
 void
 send_remote_id(int rid)
 {
-    sprintf(spbuf, "r%d", rid);
+    snprintf(spbuf, BUFSIZE, "r%d", rid);
     send_packet(rid, spbuf);
 }
 
@@ -347,7 +911,7 @@ send_remote_id(int rid)
 void
 send_bugoff(int rid)
 {
-    sprintf(spbuf, "B");
+    snprintf(spbuf, BUFSIZE, "B");
     send_packet(rid, spbuf);
     close_remote_connection(rid);
 }
@@ -359,7 +923,7 @@ net_send_chat(int rid, char *str)
 	send_chat(rid, str);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "c%d %s", rid, str);
+	snprintf(spbuf, BUFSIZE, "c%d %s", rid, str);
 	broadcast_packet(spbuf);
     }
 }
@@ -369,7 +933,7 @@ send_version(int rid)
 {
     /* In order to guarantee that the kernels can actually stay in
        sync, we require that the program versions match exactly. */
-    sprintf(spbuf, "V%s", version_string());
+    snprintf(spbuf, BUFSIZE, "V%s", version_string());
     send_packet(rid, spbuf);
 }
 
@@ -380,7 +944,7 @@ net_set_variant_value(int which, int v1, int v2, int v3)
 	set_variant_value(which, v1, v2, v3);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "v %d %d %d %d", which, v1, v2, v3);
+	snprintf(spbuf, BUFSIZE, "v %d %d %d %d", which, v1, v2, v3);
 	broadcast_packet(spbuf);
     }
 }
@@ -392,7 +956,7 @@ net_set_player_advantage(int n, int newadv)
 	set_player_advantage(n, newadv);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "a%d advantage %d", n, newadv);
+	snprintf(spbuf, BUFSIZE, "a%d advantage %d", n, newadv);
 	broadcast_packet(spbuf);
     }
 }
@@ -406,7 +970,7 @@ net_add_side_and_player(void)
 	rslt = add_side_and_player();
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "a0 add");
+	snprintf(spbuf, BUFSIZE, "a0 add");
 	broadcast_packet(spbuf);
     }
     return rslt;
@@ -421,7 +985,7 @@ net_remove_side_and_player(int s)
 	rslt = remove_side_and_player(s);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "a remove %d", s);
+	snprintf(spbuf, BUFSIZE, "a%d remove %d", s, s);
 	broadcast_packet(spbuf);
     }
     return rslt;
@@ -434,7 +998,7 @@ net_rename_side_for_player(int n, int which)
 	rename_side_for_player(n, which);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "a%d rename %d", n, which);
+	snprintf(spbuf, BUFSIZE, "a%d rename %d", n, which);
 	broadcast_packet(spbuf);
     }
 }
@@ -446,7 +1010,7 @@ net_set_ai_for_player(int n, const char *aitype)
 	set_ai_for_player(n, aitype);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "a%d ai %s", n, (aitype ? aitype : ""));
+	snprintf(spbuf, BUFSIZE, "a%d ai %s", n, (aitype ? aitype : ""));
 	broadcast_packet(spbuf);
     }
 }
@@ -460,7 +1024,7 @@ net_exchange_players(int n, int n2)
 	rslt = exchange_players(n, n2);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "a%d exchange %d", n, n2);
+	snprintf(spbuf, BUFSIZE, "a%d exchange %d", n, n2);
 	broadcast_packet(spbuf);
     }
     return rslt;
@@ -469,7 +1033,7 @@ net_exchange_players(int n, int n2)
 void
 net_update_player(Player *player)
 {
-    sprintf(spbuf, "a%d update %s", player->id, player_desig(player));
+    snprintf(spbuf, BUFSIZE, "a%d update %s", player->id, player_desig(player));
     broadcast_packet(spbuf);
 }
 
@@ -482,13 +1046,15 @@ download_game_module(int rid)
     int rslt;
     Module *module;
 
+    if (mainmodule == NULL)
+      return;
     if (1 /* sending name only */) {
 	/* If the module has a filename it is a saved game. */
     	if (!empty_string(mainmodule->filename)) {
-		sprintf(spbuf, "f %s", mainmodule->filename);
+		snprintf(spbuf, BUFSIZE, "f %s", mainmodule->filename);
 	/* else it is a library module. */
 	} else {    	
-		sprintf(spbuf, "g %s", mainmodule->name);
+		snprintf(spbuf, BUFSIZE, "g %s", mainmodule->name);
 	}
 	send_packet(rid, spbuf);
 	/* (should send some sort of state checksum also) */
@@ -531,9 +1097,16 @@ static char *notherbuf;
 void
 add_to_packet(const char *str)
 {
-    if (notherbuf == NULL)
-      notherbuf = (char *)xmalloc(DOWNLOADPACKETSIZE + 10);
-    if (strlen(str) + strlen(notherbuf) > DOWNLOADPACKETSIZE) {
+    size_t len;
+
+    if (str == NULL)
+      str = "";
+    len = strlen(str);
+    if (notherbuf == NULL) {
+	notherbuf = (char *)xmalloc(DOWNLOADPACKETSIZE + 10);
+	notherbuf[0] = '\0';
+    }
+    if (len + strlen(notherbuf) > DOWNLOADPACKETSIZE) {
 	/* No room in the packet, send it and start on a new one. */
 	send_packet(tmprid, notherbuf);
 	notherbuf[0] = '\0';
@@ -552,7 +1125,7 @@ add_to_packet(const char *str)
 void
 flush_write(void)
 {
-    if (!empty_string(notherbuf)) {
+    if (notherbuf != NULL && !empty_string(notherbuf)) {
 	send_packet(tmprid, notherbuf);
 	notherbuf[0] = '\0';
     }
@@ -575,14 +1148,14 @@ broadcast_game_module(void)
 void
 broadcast_start_game_load(void)
 {
-    sprintf(spbuf, "s");
+    snprintf(spbuf, BUFSIZE, "s");
     broadcast_packet(spbuf);
 }
 
 void
 broadcast_start_variant_setup(void)
 {
-    sprintf(spbuf, "vSTART");
+    snprintf(spbuf, BUFSIZE, "vSTART");
     broadcast_packet(spbuf);
 }
 
@@ -592,23 +1165,23 @@ broadcast_variants_chosen(void)
     /* Once variants have been chosen, programs will advance to making
        trial assignments immediately, so make sure randstates are in
        sync first. */
-    sprintf(spbuf, "R%ld", randstate);
+    snprintf(spbuf, BUFSIZE, "R%ld", randstate);
     broadcast_packet(spbuf); 
-    sprintf(spbuf, "vOK");
+    snprintf(spbuf, BUFSIZE, "vOK");
     broadcast_packet(spbuf);
 }
 
 void
 broadcast_start_player_setup(void)
 {
-    sprintf(spbuf, "aSTART");
+    snprintf(spbuf, BUFSIZE, "aSTART");
     broadcast_packet(spbuf);
 }
 
 void
 broadcast_players_assigned(void)
 {
-    sprintf(spbuf, "aOK");
+    snprintf(spbuf, BUFSIZE, "aOK");
     broadcast_packet(spbuf);
 }
 
@@ -616,21 +1189,21 @@ broadcast_players_assigned(void)
 void
 broadcast_randstate(void)
 {
-    sprintf(spbuf, "R%ld", randstate);
+    snprintf(spbuf, BUFSIZE, "R%ld", randstate);
     broadcast_packet(spbuf);
 }
 
 void
 broadcast_game_checksum(void)
 {
-    sprintf(spbuf, "Z%d %d", my_rid, game_checksum());
+    snprintf(spbuf, BUFSIZE, "Z%d %d", my_rid, game_checksum());
     broadcast_packet(spbuf); 
 }
 
 void
 send_game_checksum_error(int rid, int my_csum, int master_csum)
 {
-    sprintf(spbuf, "Echecksum %d %d %d", my_rid, my_csum, master_csum);
+    snprintf(spbuf, BUFSIZE, "Echecksum %d %d %d", my_rid, my_csum, master_csum);
     send_packet(rid, spbuf); 
 }
 
@@ -675,10 +1248,10 @@ net_run_game(int maxactions)
 		nothing must be allowed to happen here that will change the
 		state of the game. */
 #if 0
-		sprintf(spbuf, "Za%d %d", my_rid, oldcsum);
+		snprintf(spbuf, BUFSIZE, "Za%d %d", my_rid, oldcsum);
 		broadcast_packet(spbuf);
 #endif
-		sprintf(spbuf, "X%d %d %d", maxactions, oldsernum, oldstate);
+		snprintf(spbuf, BUFSIZE, "X%d %d %d", maxactions, oldsernum, oldstate);
 		broadcast_packet(spbuf);
 		/* This caused the network game to hang on exit. */
 		if (!endofgame) {
@@ -703,7 +1276,7 @@ net_request_additional_side(char *playerspec)
 	request_additional_side(playerspec);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "Padd %s", (playerspec ? playerspec : ""));
+	snprintf(spbuf, BUFSIZE, "Padd %s", (playerspec ? playerspec : ""));
 	broadcast_packet(spbuf);
     }
 }
@@ -715,7 +1288,7 @@ net_send_message(Side *side, SideMask sidemask, const char *str)
 	send_message(side, sidemask, str);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "M%d %d %s", side_number(side), sidemask, str);
+	snprintf(spbuf, BUFSIZE, "M%d %d %s", side_number(side), sidemask, str);
 	broadcast_packet(spbuf);
     }
 }
@@ -723,7 +1296,7 @@ net_send_message(Side *side, SideMask sidemask, const char *str)
 static void
 broadcast_command_5(const char *cmd, int a1, int a2, int a3, int a4, int a5)
 {
-    sprintf(spbuf, "C%s %d %d %d %d %d", cmd, a1, a2, a3, a4, a5);
+    snprintf(spbuf, BUFSIZE, "C%s %d %d %d %d %d", cmd, a1, a2, a3, a4, a5);
     broadcast_packet(spbuf);
 }
 
@@ -753,7 +1326,7 @@ net_save_game(char *fname)
    	save_game(name);
    }
     if (numremotes > 0) {
-	sprintf(spbuf, "w%s", name);
+	snprintf(spbuf, BUFSIZE, "w%s", name);
 	broadcast_packet(spbuf);
     }
 }
@@ -1037,7 +1610,7 @@ net_paint_view(Side *side, int x, int y, int r, int tview, int uview)
 	paint_view(side, x, y, r, tview, uview);
     }
     if (numremotes > 0)  {
-	sprintf(spbuf, "D%d view %d %d %d %d %d %d",
+	snprintf(spbuf, BUFSIZE, "D%d view %d %d %d %d %d %d",
 		side_number(side), side_number(side), x, y, r, tview, uview);
 	broadcast_packet(spbuf);
     }
@@ -1048,21 +1621,28 @@ net_paint_view(Side *side, int x, int y, int r, int tview, int uview)
 static void
 broadcast_side_property(Side *side, const char *prop, int val)
 {
-    sprintf(spbuf, "S%d %s %d", side_number(side), prop, val);
+    if (side == NULL || prop == NULL)
+      return;
+    snprintf(spbuf, BUFSIZE, "S%d %s %d", side_number(side), prop, val);
     broadcast_packet(spbuf);
 }
 
 static void
 broadcast_side_property_2(Side *side, const char *prop, int val, int val2)
 {
-    sprintf(spbuf, "S%d %s %d %d", side_number(side), prop, val, val2);
+    if (side == NULL || prop == NULL)
+      return;
+    snprintf(spbuf, BUFSIZE, "S%d %s %d %d", side_number(side), prop, val, val2);
     broadcast_packet(spbuf);
 }
 
 static void
 broadcast_side_str_property(Side *side, const char *prop, const char *val)
 {
-    sprintf(spbuf, "S%d %s %s", side_number(side), prop, val);
+    if (side == NULL || prop == NULL)
+      return;
+    snprintf(spbuf, BUFSIZE, "S%d %s %s", side_number(side), prop,
+	     (val ? val : ""));
     broadcast_packet(spbuf);
 }
 
@@ -1115,16 +1695,19 @@ net_set_unit_reserve(Side *side, Unit *unit, int flag, int recurse)
 void
 net_set_unit_main_goal(Side *side, Unit *unit, Goal *goal)
 {
+    int gtype = (goal ? (int) goal->type : 0);
+    int ga0 = (goal ? goal->args[0] : 0);
+    int ga1 = (goal ? goal->args[1] : 0);
+    int ga2 = (goal ? goal->args[2] : 0);
+    int ga3 = (goal ? goal->args[3] : 0);
+    int ga4 = (goal ? goal->args[4] : 0);
+
     if (my_rid == master_rid) {
 	set_unit_main_goal(side, unit, goal);
     }
     if (numremotes > 0) {
-	broadcast_unit_property_5(side, unit, "maingoal",
-				  (goal ? goal->type : 0),
-				  (goal ? goal->args[0] : 0),
-				  (goal ? goal->args[1] : 0),
-				  (goal ? goal->args[2] : 0),
-				  (goal ? goal->args[3] : 0));
+	broadcast_unit_property_6(side, unit, "maingoal",
+				  gtype, ga0, ga1, ga2, ga3, ga4);
     }
 }
 
@@ -1396,7 +1979,8 @@ net_toggle_user_at(int u, int x, int y)
     	toggle_user_at(find_unit(u), x, y);
     }
     if (numremotes > 0) {
-	sprintf(spbuf, "Wuser %d %d %d %d", 0, x, y, u);
+	snprintf(spbuf, BUFSIZE, "Wuser %d %d %d %d %d %d %d",
+		 0, x, y, u, 0, 0, 0);
 	broadcast_packet(spbuf);
     }
 }
@@ -1406,7 +1990,10 @@ broadcast_unit_property(Side *side, Unit *unit, const char *prop, int val)
 {
     char buf[BUFSIZE];
 
-    sprintf(buf, "U%d %d %s %d", side_number(side), unit->id, prop, val);
+    if (unit == NULL || prop == NULL)
+      return;
+    snprintf(buf, sizeof(buf), "U%d %d %s %d",
+	     (side ? side_number(side) : -1), unit->id, prop, val);
     broadcast_packet(buf);
 }
 
@@ -1415,7 +2002,10 @@ broadcast_unit_property_2(Side *side, Unit *unit, const char *prop, int val, int
 {
     char buf[BUFSIZE];
 
-    sprintf(buf, "U%d %d %s %d %d", side_number(side), unit->id, prop, val, val2);
+    if (unit == NULL || prop == NULL)
+      return;
+    snprintf(buf, sizeof(buf), "U%d %d %s %d %d",
+	     (side ? side_number(side) : -1), unit->id, prop, val, val2);
     broadcast_packet(buf);
 }
 
@@ -1425,8 +2015,26 @@ broadcast_unit_property_5(Side *side, Unit *unit, const char *prop,
 {
     char buf[BUFSIZE];
 
-    sprintf(buf, "U%d %d %s %d %d %d %d %d", side_number(side), unit->id, prop,
-	    val, val2, val3, val4, val5);
+    if (unit == NULL || prop == NULL)
+      return;
+    snprintf(buf, sizeof(buf), "U%d %d %s %d %d %d %d %d",
+	     (side ? side_number(side) : -1), unit->id, prop,
+	     val, val2, val3, val4, val5);
+    broadcast_packet(buf);
+}
+
+static void
+broadcast_unit_property_6(Side *side, Unit *unit, const char *prop,
+			  int val, int val2, int val3, int val4, int val5,
+			  int val6)
+{
+    char buf[BUFSIZE];
+
+    if (unit == NULL || prop == NULL)
+      return;
+    snprintf(buf, sizeof(buf), "U%d %d %s %d %d %d %d %d %d",
+	     (side ? side_number(side) : -1), unit->id, prop,
+	     val, val2, val3, val4, val5, val6);
     broadcast_packet(buf);
 }
 
@@ -1435,7 +2043,11 @@ broadcast_unit_str_property(Side *side, Unit *unit, const char *prop, const char
 {
     char buf[BUFSIZE];
 
-    sprintf(buf, "U%d %d %s %s", side_number(side), unit->id, prop, val);
+    if (unit == NULL || prop == NULL)
+      return;
+    snprintf(buf, sizeof(buf), "U%d %d %s %s",
+	     (side ? side_number(side) : -1), unit->id, prop,
+	     (val ? val : ""));
     broadcast_packet(buf);
 }
 
@@ -1446,29 +2058,36 @@ broadcast_action(Unit *unit, int actee, ActionType atype,
 		 int arg0, int arg1, int arg2, int arg3)
 {
     int n;
+    const char *argtypes;
     char buf[BUFSIZE];
-    
-    sprintf(buf, "A%d", unit->id);
-    if (unit->id != actee) {
-	tprintf(buf, "/%d", actee);
+
+    if (unit == NULL)
+      return;
+    if ((int) atype < 0 || (int) atype >= NUMACTIONTYPES) {
+	notify_all("internal error: invalid action type %d", (int) atype);
+	return;
     }
-    tprintf(buf, " %d", atype);
-    n = strlen(actiondefns[atype].argtypes);
-    if (n > 0) {
-	tprintf(buf, " %d", arg0);
-    }
-    if (n > 1) {
-	tprintf(buf, " %d", arg1);
-    }
-    if (n > 2) {
-	tprintf(buf, " %d", arg2);
-    }
-    if (n > 3) {
-	tprintf(buf, " %d", arg3);
-    }
-    if (n > 4) {
+    argtypes = actiondefns[(int) atype].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
+    n = strlen(argtypes);
+    if (n > MAXACTIONARGS) {
 	notify_all("internal error: %d args to action", n);
+	n = MAXACTIONARGS;
     }
+    snprintf(buf, sizeof(buf), "A%d", unit->id);
+    if (unit->id != actee) {
+	tp_appendf(buf, sizeof(buf), "/%d", actee);
+    }
+    tp_appendf(buf, sizeof(buf), " %d", (int) atype);
+    if (n > 0)
+      tp_appendf(buf, sizeof(buf), " %d", arg0);
+    if (n > 1)
+      tp_appendf(buf, sizeof(buf), " %d", arg1);
+    if (n > 2)
+      tp_appendf(buf, sizeof(buf), " %d", arg2);
+    if (n > 3)
+      tp_appendf(buf, sizeof(buf), " %d", arg3);
     broadcast_packet(buf);
 }
 
@@ -2378,12 +2997,24 @@ broadcast_add_task(Unit *unit, int pos, Task *task)
     char buf[BUFSIZE];
     const char *argtypes;
 
-    sprintf(buf, "T%d %d %d %d %d",
-	    unit->id, pos, task->type, task->execnum, task->retrynum);
+    if (unit == NULL || task == NULL)
+      return;
+    if ((int) task->type < 0 || (int) task->type >= NUMTASKTYPES) {
+	notify_all("internal error: invalid task type %d", (int) task->type);
+	return;
+    }
     argtypes = taskdefns[task->type].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
     numargs = strlen(argtypes);
+    if (numargs > MAXTASKARGS) {
+	notify_all("internal error: %d args to task", numargs);
+	numargs = MAXTASKARGS;
+    }
+    snprintf(buf, sizeof(buf), "T%d %d %d %d %d",
+	    unit->id, pos, (int) task->type, task->execnum, task->retrynum);
     for (i = 0; i < numargs; ++i)
-      tprintf(buf, " %d", task->args[i]);
+      tp_appendf(buf, sizeof(buf), " %d", task->args[i]);
     broadcast_packet(buf);
 }
 
@@ -2533,7 +3164,9 @@ broadcast_layer_change(const char *layername, Side *side, int x, int y,
 {
     char buf[BUFSIZE];
 
-    sprintf(buf, "W%s %d %d %d %d %d %d %d",
+    if (layername == NULL || side == NULL)
+      return;
+    snprintf(buf, sizeof(buf), "W%s %d %d %d %d %d %d %d",
 	    layername, side->id, x, y, a1, a2, a3, a4);
     broadcast_packet(buf);
 }
@@ -2545,7 +3178,7 @@ send_quit(void)
 {
     /* (should have more error-handling, since may be called in bad
        situations) */
-    sprintf(spbuf, "Q%d", my_rid);
+    snprintf(spbuf, BUFSIZE, "Q%d", my_rid);
     broadcast_packet(spbuf);
     flush_outgoing_queue();
 }
@@ -2583,6 +3216,8 @@ send_packet(int id, const char *inbuf)
     int i, j, csum, numtimeouts;
     char buf[BUFSIZE];
 
+    if (inbuf == NULL)
+      inbuf = (char *) "";
     if (my_rid != master_rid && !sendnow) {
 	/* Add packet to the outgoing queue. */
 	save_outgoing_packet(id, inbuf);
@@ -2594,8 +3229,13 @@ send_packet(int id, const char *inbuf)
     csum = 0;
     buf[j++] = STARTPKT;
     /* Copy the input buffer into the packet, changing any special
-       characters into escape sequences along the way. */
+       characters into escape sequences along the way.  Leave room for
+       the end marker, two checksum digits, and the terminating NUL. */
     for (i = 0; inbuf[i] != '\0'; ++i) {
+	int need = (inbuf[i] == STARTPKT || inbuf[i] == ENDPKT
+		    || inbuf[i] == ESCAPEPKT) ? 2 : 1;
+	if (j + need > (int) sizeof(buf) - 4)
+	  break;
 	if (inbuf[i] == STARTPKT) {
 	    buf[j++] = ESCAPEPKT;
 	    buf[j++] = STARTPKTESC;
@@ -2670,9 +3310,12 @@ save_outgoing_packet(int id, const char *inbuf)
 {
     struct q_entry *entry;
 
+    if (inbuf == NULL)
+      inbuf = (char *) "";
     entry = (struct q_entry *) xmalloc (sizeof (struct q_entry));
     entry->id = id;
     entry->buf = copy_string(inbuf);
+    entry->next = NULL;
     if (outgoing_last) {
 	outgoing_last->next = entry;
     } else {
@@ -2684,12 +3327,15 @@ save_outgoing_packet(int id, const char *inbuf)
 void
 flush_outgoing_queue(void)
 {
-    struct q_entry *entry;
+    struct q_entry *entry, *next;
 
     if (my_rid != master_rid) {
 	sendnow = TRUE;
-	for (entry = outgoing; entry != NULL; entry = entry->next) {
+	for (entry = outgoing; entry != NULL; entry = next) {
+	    next = entry->next;
 	    send_packet(entry->id, entry->buf);
+	    free(entry->buf);
+	    free(entry);
 	}
 	outgoing = outgoing_last = NULL;
 	sendnow = FALSE;
@@ -2701,9 +3347,12 @@ save_incoming_packet(int id, char *inbuf)
 {
     struct q_entry *entry;
 
+    if (inbuf == NULL)
+      inbuf = (char *) "";
     entry = (struct q_entry *) xmalloc (sizeof (struct q_entry));
     entry->id = id;
     entry->buf = copy_string(inbuf);
+    entry->next = NULL;
     if (incoming_last) {
 	incoming_last->next = entry;
     } else {
@@ -2725,15 +3374,20 @@ flush_incoming_queue(int lim)
 	notify_all("Starting to flush the incoming queue.");
     Dprintf("Starting to flush the incoming queue.\n");
     flushing = TRUE;
-    for (entry = incoming; entry != NULL && packets < lim; 
-	 entry = entry->next) {
+    while (incoming != NULL && packets < lim) {
+	entry = incoming;
+	incoming = entry->next;
+	if (incoming == NULL)
+	  incoming_last = NULL;
 	receive_packet(entry->id, entry->buf);
+	free(entry->buf);
+	free(entry);
 	packets++;
     }
     if (display_traffic)
 	notify_all("%d packets flushed from the incoming queue.", packets);
     Dprintf("%d packets flushed from the incoming queue.\n", packets);
-    if (entry == NULL) {
+    if (incoming == NULL) {
     	if (display_traffic)
 	    notify_all("The incoming queue is empty.");
 	Dprintf("The incoming queue is empty.\n");
@@ -2764,10 +3418,14 @@ static int nothing_timeout;
 static void
 remove_chars(char *buf, int n)
 {
-    int i;
+    size_t len;
 
-    for (i = 0; i < PACKETBUFSIZE - n; ++i)
-      buf[i] = buf[i + n];
+    if (buf == NULL || n <= 0)
+      return;
+    len = strlen(buf);
+    if ((size_t) n > len)
+      n = (int) len;
+    memmove(buf, buf + n, len - (size_t) n + 1);
 }
 
 /* Handle the basic process of receiving up to lim number of packets. */
@@ -2779,10 +3437,14 @@ receive_data(int timeout, int lim)
     int retry = 10, gotsome, i, j, len, csum, pktcsum, packets = 0;
 
     /* (should have buffers for each remote prog) */
-    if (packetbuf == NULL)
-      packetbuf = (char *)xmalloc(PACKETBUFSIZE);
-    if (rsltbuf == NULL)
-      rsltbuf = (char *)xmalloc(BUFSIZE);
+    if (packetbuf == NULL) {
+	packetbuf = (char *)xmalloc(PACKETBUFSIZE);
+	packetbuf[0] = '\0';
+    }
+    if (rsltbuf == NULL) {
+	rsltbuf = (char *)xmalloc(PACKETBUFSIZE + 1);
+	rsltbuf[0] = '\0';
+    }
     if (incoming != NULL && process_packets && !expecting_ack) {
 	packets += flush_incoming_queue(lim - packets);
 	return;
@@ -2791,7 +3453,7 @@ receive_data(int timeout, int lim)
 	if (packetbuf[0] == STARTPKT) {
 	    pktend = strchr(packetbuf, ENDPKT);
 	    if (pktend != NULL
-		&& strlen(packetbuf) >= (pktend - packetbuf + 3)) {
+		&& strlen(packetbuf) >= (size_t) (pktend - packetbuf + 3)) {
 		/* We have accumulated a whole packet. */
 		len = pktend - packetbuf - 1;
 		/* Copy out the packet's contents, handling escape
@@ -2799,6 +3461,8 @@ receive_data(int timeout, int lim)
 		j = 0;
 		csum = 0;
 		for (i = 1; i < len + 1; ++i) {
+		    if (j >= PACKETBUFSIZE)
+		      break;
 		    if (packetbuf[i] == ESCAPEPKT
 			&& packetbuf[i+1] == STARTPKTESC) {
 			rsltbuf[j++] = STARTPKT;
@@ -2819,6 +3483,12 @@ receive_data(int timeout, int lim)
 		rsltbuf[j++] = '\0';
 		csum &= 0xff;
 		/* Extract the checksum that was sent. */
+		if (!isxdigit((unsigned char) packetbuf[len + 2])
+		    || !isxdigit((unsigned char) packetbuf[len + 3])) {
+		    run_warning("Invalid packet checksum digits");
+		    remove_chars(packetbuf, len + 4);
+		    goto look_for_data;
+		}
 		pktcsum = fromhex(packetbuf[len + 2]) << 4;
 		pktcsum |= fromhex(packetbuf[len + 3]);
 		/* Remove the packet from the buffer. */
@@ -2846,7 +3516,7 @@ receive_data(int timeout, int lim)
 			/* Immediately flush the unexpected packet that was 
 			   saved while we were waiting for the ack. 
 			   The test for flushing is to avoid infinite 
-			   recursion due to rebroadcasting by the master of 
+			   recursion due to rebroadcasting by the master of
 			   packets that are flushed. */
 	    		if (process_packets && flushing == FALSE) {
 			    packets += flush_incoming_queue(lim - packets);
@@ -2938,11 +3608,13 @@ receive_data(int timeout, int lim)
 		nothing_timeout = timeout;
 	    }
 	    if (gotsome) {
-		if (strlen(packetbuf) + strlen(buf) > PACKETBUFSIZE) {
+		size_t cur = strlen(packetbuf), add = strlen(buf);
+		if (cur + add >= PACKETBUFSIZE) {
 		    run_warning("packet buffer overflow");
+		    packetbuf[0] = '\0';
 		    return;
 		}
-		strcat(packetbuf, buf);
+		memcpy(packetbuf + cur, buf, add + 1);
 		/* Go around and see if we have something now. */
 		--retry;
 	    } else {
@@ -2959,27 +3631,60 @@ receive_packet(int id, char *buf)
 {
     int should_rebroadcast;
 
+    if (buf == NULL)
+      return;
     Dprintf("From %d: \"%s\"\n", id, buf);
     if (downloading) {
 	if (strcmp(buf, "\neludoMemag\n") == 0) {
+	    Module *oldmodule = mainmodule;
+	    Module *dlmod;
+
 	    /* We've seen the end-of-module marker, now interpret. */
 	    downloading = FALSE;
-	    mainmodule = get_game_module("*download*");
-	    mainmodule->contents = downloadbuf;
+	    if (downloadbuf == NULL) {
+		init_error("No download buffer available");
+		return;
+	    }
+	    dlmod = get_game_module("*download*");
+	    if (dlmod == NULL) {
+		free(downloadbuf);
+		downloadbuf = NULL;
+		return;
+	    }
+	    dlmod->contents = downloadbuf;
 	    /* The sequence below is similar to that in load_game_module. */
-	    open_module(mainmodule, FALSE);
-	    read_forms(mainmodule);
-	    close_module(mainmodule);
+	    if (!open_module(dlmod, FALSE)) {
+		dlmod->contents = NULL;
+		free(downloadbuf);
+		downloadbuf = NULL;
+		mainmodule = oldmodule;
+		return;
+	    }
+	    mainmodule = dlmod;
+	    downloadbuf = NULL; /* now owned by the module */
+	    read_forms(dlmod);
+	    close_module(dlmod);
+	    dlmod->loaded = TRUE;
+	    if (g_turn() > 0)
+	      midturnrestore = TRUE;
+	    if (g_random_state() >= 0)
+	      init_xrandom(g_random_state());
 	    check_game_validity();
 	    start_variant_setup_stage();
 	} else {
+	    size_t cur, add;
+	    if (downloadbuf == NULL) {
+		downloadbuf = (char *)xmalloc(200000);
+		downloadbuf[0] = '\0';
+	    }
+	    cur = strlen(downloadbuf);
+	    add = strlen(buf);
 	    /* Make sure we have space with which to concatenate. */
-	    if (strlen(downloadbuf) + strlen(buf) >= 200000) {
+	    if (cur + add >= 200000) {
 		init_error("Exceeded download buffer size");
 		return;
 	    }
-	    /* Concatenate this packet to the others. */
-	    strcat(downloadbuf, buf);
+	    memcpy(downloadbuf + cur, buf, add + 1);
 	}
     } else {
 	should_rebroadcast = TRUE;
@@ -2988,7 +3693,15 @@ receive_packet(int id, char *buf)
 	    receive_action(buf + 1);
 	    break;
 	  case 'B':
+	    if (buf[1] != '\0') {
+		run_warning("Malformed B packet, ignoring");
+		should_rebroadcast = FALSE;
+		break;
+	    }
 	    receive_bugoff(id);
+	    break;
+	  case 'D':
+	    receive_view(buf + 1);
 	    break;
 	  case 'C':
 	    receive_command(buf + 1);
@@ -3006,18 +3719,25 @@ receive_packet(int id, char *buf)
 	  case 'Q':
 	    receive_quit(buf + 1);
 	    break;
-	  case 'R':
-	    new_randstate = atoi(buf + 1);
-	    if (new_randstate != randstate) {
-		Dprintf("Rand state change: %d -> %d\n",
-			randstate, new_randstate);
+	  case 'R': {
+	    long rs = 0;
+	    const char *p = buf + 1;
+	    if (tp_parse_bound_long(&p, &rs) && tp_valid_randstate(rs)) {
+		new_randstate = rs;
+		if (new_randstate != randstate) {
+		    Dprintf("Rand state change: %ld -> %ld\n",
+			    randstate, new_randstate);
+		} else {
+		    Dprintf("Rand state matches\n");
+		}
+		randstate = new_randstate;
 	    } else {
-		Dprintf("Rand state matches\n");
+		run_warning("Malformed randstate packet \"%s\"", buf + 1);
 	    }
-	    randstate = new_randstate;
 	    /* This is only issued by the master, no need to rebroadcast. */
 	    should_rebroadcast = FALSE;
 	    break;
+	  }
 	  case 'S':
 	    receive_side_prop(buf + 1);
 	    break;
@@ -3028,7 +3748,9 @@ receive_packet(int id, char *buf)
 	    receive_unit_prop(buf + 1);
 	    break;
 	  case 'V':
-	    if (strcmp(buf + 1, version_string()) != 0) {
+	    if (!tp_valid_text(buf + 1, FALSE)) {
+		run_warning("Malformed version packet, ignoring");
+	    } else if (strcmp(buf + 1, version_string()) != 0) {
 		init_warning(
 "Xconq versions \"%s\" and \"%s\" should not link up",
 			     buf + 1, version_string());
@@ -3049,12 +3771,12 @@ receive_packet(int id, char *buf)
 	    should_rebroadcast = FALSE;
 	    break;
 	  case 'a':
-	    if (buf[1] == 'S' && buf[2] == 'T') {
+	    if (strcmp(buf + 1, "START") == 0) {
 		start_player_setup_stage();
 		/* This is only issued by the master, no need to
                    rebroadcast. */
 		should_rebroadcast = FALSE;
-	    } else if (buf[1] == 'O' && buf[2] == 'K') {
+	    } else if (strcmp(buf + 1, "OK") == 0) {
 		start_game_ready_stage();
 		/* This is only issued by the master, no need to
                    rebroadcast. */
@@ -3069,11 +3791,25 @@ receive_packet(int id, char *buf)
 	  case 'f':
 	  /* We received the filename of a saved game. */
 	    if (buf[1] == ' ') {
+		const char *fname = buf + 2;
+		if (!xconq_valid_path(fname) || fname[0] == '\0') {
+		    run_warning("Invalid saved game filename \"%s\"", fname);
+		    should_rebroadcast = FALSE;
+		    break;
+		}
 		Module *module = create_game_module(NULL);
-   		module->filename = copy_string(buf + 2);
-		mainmodule = module;
-		load_game_module(mainmodule, TRUE);
-		check_game_validity();
+		if (module != NULL) {
+		    Module *oldmodule = mainmodule;
+		    module->filename = copy_string(fname);
+		    mainmodule = module;
+		    load_game_module(module, TRUE);
+		    if (module->loaded) {
+			check_game_validity();
+		    } else {
+			mainmodule = oldmodule;
+			run_warning("Could not load saved game \"%s\"", fname);
+		    }
+		}
 	    } else {
 		downloading = TRUE;
 		/* (should use obstack here) */
@@ -3086,10 +3822,24 @@ receive_packet(int id, char *buf)
 	  case 'g':
 	  /* We received the name of a library module. */
 	    if (buf[1] == ' ') {
-		Module *module = get_game_module(buf + 2);
-		mainmodule = module;
-		load_game_module(mainmodule, TRUE);
-		check_game_validity();
+		const char *mname = buf + 2;
+		if (!xconq_valid_relpath(mname) || mname[0] == '\0') {
+		    run_warning("Invalid module name \"%s\"", mname);
+		    should_rebroadcast = FALSE;
+		    break;
+		}
+		Module *module = get_game_module(mname);
+		if (module != NULL) {
+		    Module *oldmodule = mainmodule;
+		    mainmodule = module;
+		    load_game_module(module, TRUE);
+		    if (module->loaded) {
+			check_game_validity();
+		    } else {
+			mainmodule = oldmodule;
+			run_warning("Could not load module \"%s\"", mname);
+		    }
+		}
 	    } else {
 		downloading = TRUE;
 		/* (should use obstack here) */
@@ -3101,9 +3851,17 @@ receive_packet(int id, char *buf)
 	    break;
 	  case 'j':
 	    /* Only let people join if the game has not yet started. */
-	    if (current_stage == initial_stage) {
-		    send_remote_id(id);
-		    add_remote_program(id, buf + 1);
+	    if (current_stage == initial_stage
+		&& id >= 1 && id <= MAXSIDES) {
+		const char *spec = buf + 1;
+		if (!tp_valid_text(spec, FALSE)
+		    || strlen(spec) > BUFSIZE - 8) {
+		    run_warning("Invalid join spec in j packet, ignoring");
+		    should_rebroadcast = FALSE;
+		    break;
+		}
+		send_remote_id(id);
+		add_remote_program(id, buf + 1);
 	    } else {
 	    	    send_bugoff(id);
 	    }
@@ -3115,23 +3873,34 @@ receive_packet(int id, char *buf)
 	    /* This is only issued by the master, no need to rebroadcast. */
 	    should_rebroadcast = FALSE;
 	    break;
-	  case 'r':	
-	    my_rid = atoi(buf + 1);
+	  case 'r': {
+	    int rid = 0;
+	    const char *p = buf + 1;
+	    if (tp_parse_bound_ints(&p, &rid, 1)
+		&& rid >= 1 && rid <= MAXSIDES) {
+		my_rid = rid;
+	    } else {
+		run_warning("Malformed remote id packet \"%s\"", buf + 1);
+	    }
 	    /* This is only issued by the master, no need to rebroadcast. */
 	    should_rebroadcast = FALSE;
 	    break;
+	  }
 	  case 's':
-	    start_game_load_stage();
+	    if (buf[1] == '\0')
+	      start_game_load_stage();
+	    else
+	      run_warning("Malformed s packet, ignoring");
 	    /* This is only issued by the master, no need to rebroadcast. */
 	    should_rebroadcast = FALSE;
 	    break; 
 	  case 'v':
-	    if (buf[1] == 'S' && buf[2] == 'T') {
+	    if (strcmp(buf + 1, "START") == 0) {
 		start_variant_setup_stage();
 		/* This is only issued by the master, no need to
                    rebroadcast. */
 		should_rebroadcast = FALSE;
-	    } else if (buf[1] == 'O' && buf[2] == 'K') {
+	    } else if (strcmp(buf + 1, "OK") == 0) {
 		start_player_pre_setup_stage();
 		/* This is only issued by the master, no need to
                    rebroadcast. */
@@ -3141,9 +3910,14 @@ receive_packet(int id, char *buf)
 	    }
 	    break;
 	  case 'w':
-	    save_game(buf + 1);
-	    /* This can be issued by any player. */
-	    should_rebroadcast = TRUE;
+	    if (xconq_valid_relpath(buf + 1)) {
+		save_game(buf + 1);
+		/* This can be issued by any player. */
+		should_rebroadcast = TRUE;
+	    } else {
+		run_warning("Invalid save filename \"%s\"", buf + 1);
+		should_rebroadcast = FALSE;
+	    }
 	    break;
 	  default:
 	    /* Since the protocol's purpose is to keep multiple
@@ -3162,113 +3936,201 @@ receive_packet(int id, char *buf)
 static void
 receive_net_message(char *str)
 {
-    int id;
-    char *nstr;
-    SideMask sidemask;
+    int id = 0, sidemask = 0;
+    const char *p = (str != NULL ? str : "");
+    const char *text;
     Side *side;
 
-    id = strtol(str, &nstr, 10);
+    if (!tp_scan_int(&p, &id)) {
+	run_warning("Malformed M packet \"%s\", ignoring", p ? p : "");
+	return;
+    }
     side = side_n(id);
-    str = nstr;
-    sidemask = strtol(str, &nstr, 10);
-    str = nstr;
-    ++str;
+    if (side == NULL) {
+	run_warning("Unknown side in M packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    if (!tp_require_space(&p) || !tp_scan_int(&p, &sidemask)) {
+	run_warning("Malformed M packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    if (!(sidemask == ALLSIDES
+	  || (sidemask >= 0 && sidemask <= ((1 << (MAXSIDES + 1)) - 1)))) {
+	run_warning("Invalid side mask in M packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
+    if (!tp_take_space(&p)) {
+	run_warning("Malformed M packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    text = p;
+    if (!tp_valid_chat_text(text, FALSE)) {
+	run_warning("Invalid text in M packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
     /* Note that this is the internal form of "send", which just copies
        to all local recipients. */
-    send_message(side, sidemask, str);
+    send_message(side, (SideMask) sidemask, text);
 }
 
 static void
 receive_command(char *str)
 {
-    int i, args[5];
-    char *nstr, *argstr;
+    int args[5] = {0, 0, 0, 0, 0};
     Side *side;
     Unit *unit, *unit2;
+    const char *p;
 
-    argstr = strchr(str, ' ');
-    i = 0;
-    while (*argstr != '\0' && i < 5) {
-	args[i++] = strtol(argstr, &nstr, 10);
-	argstr = nstr;
-    }
-    if (strncmp(str, "wake-unit ", 9) == 0) {
+    if (str == NULL)
+      return;
+    if (strncmp(str, "wake-unit ", sizeof("wake-unit ") - 1) == 0) {
+	p = str + sizeof("wake-unit ") - 1;
+	if (!tp_parse_bound_ints(&p, args, 5))
+	  goto badcmd;
+	if (args[3] != 0 || args[4] != 0 || !tp_valid_flag(args[2]))
+	  goto badcmd;
 	side = side_n(args[0]);
-	if (side == NULL) {
-	    return;
-	}
+	if (side == NULL)
+	  goto badcmd;
 	unit = find_unit(args[1]);
-	if (unit == NULL) {
-	    return;
-	}
+	if (unit == NULL)
+	  goto badcmd;
 	wake_unit(side, unit, args[2]);
-    } else if (strncmp(str, "wake-area ", 9) == 0) {
+    } else if (strncmp(str, "wake-area ", sizeof("wake-area ") - 1) == 0) {
+	p = str + sizeof("wake-area ") - 1;
+	if (!tp_parse_bound_ints(&p, args, 5))
+	  goto badcmd;
+	if (!tp_valid_flag(args[4]) || !tp_valid_radius(args[3]))
+	  goto badcmd;
 	side = side_n(args[0]);
-	if (side == NULL) {
-	    return;
-	}
+	if (side == NULL || !in_area(args[1], args[2]))
+	  goto badcmd;
 	wake_area(side, args[1], args[2], args[3], args[4]);
-    } else if (strncmp(str, "designer-create-unit ", strlen("designer-create-unit ")) == 0) {
+    } else if (strncmp(str, "designer-create-unit ",
+		      sizeof("designer-create-unit ") - 1) == 0) {
+	p = str + sizeof("designer-create-unit ") - 1;
+	if (!tp_parse_bound_ints(&p, args, 5))
+	  goto badcmd;
 	side = side_n(args[0]);
-	if (side == NULL) {
-	    return;
-	}
-	designer_create_unit(side, args[1], args[2], args[3], args[4]);		
-    } else if (strncmp(str, "designer-teleport ", strlen("designer-teleport ")) == 0) {
+	if (side == NULL
+	    || !is_unit_type(args[1])
+	    || (args[2] != 0 && side_n(args[2]) == NULL)
+	    || !in_area(args[3], args[4]))
+	  goto badcmd;
+	designer_create_unit(side, args[1], args[2], args[3], args[4]);
+    } else if (strncmp(str, "designer-teleport ",
+		      sizeof("designer-teleport ") - 1) == 0) {
+	p = str + sizeof("designer-teleport ") - 1;
+	if (!tp_parse_bound_ints(&p, args, 5))
+	  goto badcmd;
+	if (args[4] != 0 || !in_area(args[1], args[2]))
+	  goto badcmd;
 	unit = find_unit(args[0]);
-	if (unit == NULL) {
-	    return;
-	}
+	if (unit == NULL)
+	  goto badcmd;
 	unit2 = NULL;
 	if (args[3] > 0) {
 	    unit2 = find_unit(args[3]);
-	    if (unit2 == NULL) {
-		return;
-	    }
+	    if (unit2 == NULL)
+	      goto badcmd;
+	} else if (args[3] < 0) {
+	    goto badcmd;
 	}
-	designer_teleport(unit, args[1], args[2], unit2);		
-    } else if (strncmp(str, "designer-change-side ", strlen("designer-change-side ")) == 0) {
+	designer_teleport(unit, args[1], args[2], unit2);
+    } else if (strncmp(str, "designer-change-side ",
+		      sizeof("designer-change-side ") - 1) == 0) {
+	p = str + sizeof("designer-change-side ") - 1;
+	if (!tp_parse_bound_ints(&p, args, 5))
+	  goto badcmd;
+	if (args[2] != 0 || args[3] != 0 || args[4] != 0)
+	  goto badcmd;
 	unit = find_unit(args[0]);
-	if (unit == NULL) {
-	    return;
-	}
+	if (unit == NULL)
+	  goto badcmd;
 	side = side_n(args[1]);
-	designer_change_side(unit, side);		
-    } else if (strncmp(str, "designer-disband ", strlen("designer-disband ")) == 0) {
+	if (side == NULL)
+	  goto badcmd;
+	designer_change_side(unit, side);
+    } else if (strncmp(str, "designer-disband ",
+		      sizeof("designer-disband ") - 1) == 0) {
+	p = str + sizeof("designer-disband ") - 1;
+	if (!tp_parse_bound_ints(&p, args, 5))
+	  goto badcmd;
+	if (args[1] != 0 || args[2] != 0 || args[3] != 0 || args[4] != 0)
+	  goto badcmd;
 	unit = find_unit(args[0]);
-	if (unit == NULL) {
-	    return;
-	}
-	designer_disband(unit);		
+	if (unit == NULL)
+	  goto badcmd;
+	designer_disband(unit);
     } else {
 	run_warning("Unknown C packet \"%s\", ignoring", str);
     }
+    return;
+badcmd:
+    run_warning("Malformed C packet \"%s\", ignoring", str);
 }
 
 static void
 receive_action(char *str)
 {
-    int unitid, acteeid, i;
-    char *nstr;
+    int unitid = 0, acteeid = 0, type = 0, i;
+    int argsi[MAXACTIONARGS] = {0, 0, 0, 0};
+    const char *p = (str != NULL ? str : "");
+    const char *argtypes;
+    int numargs;
     Unit *unit;
     Action tmpaction;
 
-    unitid = strtol(str, &nstr, 10);
-    str = nstr;
-    if (*str == '/') {
-	++str;
-	acteeid = strtol(str, &nstr, 10);
-	str = nstr;
+    if (!tp_scan_int(&p, &unitid) || unitid <= 0) {
+	run_warning("Malformed A packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    if (*p == '/') {
+	++p;
+	if (!tp_scan_int(&p, &acteeid) || acteeid < 0) {
+	    run_warning("Malformed A packet actee, ignoring");
+	    return;
+	}
     } else {
 	acteeid = unitid;
     }
-    tmpaction.actee = acteeid;
-    tmpaction.type = (ActionType)strtol(str, &nstr, 10);
-    str = nstr;
-    i = 0;
-    while (*nstr != '\0' && i < 10) {
-	tmpaction.args[i++] = strtol(str, &nstr, 10);
-	str = nstr;
+    if (!tp_require_space(&p) || !tp_scan_int(&p, &type)
+	|| type < 0 || type >= NUMACTIONTYPES) {
+	run_warning("Malformed A packet action type, ignoring");
+	return;
+    }
+    argtypes = actiondefns[type].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
+    numargs = strlen(argtypes);
+    if (numargs > MAXACTIONARGS) {
+	run_warning("Too many args for action in A packet, ignoring");
+	return;
+    }
+    if (numargs > 0) {
+	if (!tp_require_space(&p)
+	    || !tp_parse_bound_ints(&p, argsi, numargs)) {
+	    run_warning("Malformed A packet args, ignoring");
+	    return;
+	}
+    } else if (!tp_at_end_spaces(p)) {
+	run_warning("Malformed A packet trailing text, ignoring");
+	return;
+    }
+    for (i = 0; i < numargs; ++i) {
+	if (!tp_valid_action_arg(argtypes[i], argsi[i])) {
+	    run_warning("Invalid arg %d for action in A packet, ignoring",
+			argsi[i]);
+	    return;
+	}
+	if (argtypes[i] == 'x' && i + 1 < numargs
+	    && argtypes[i + 1] == 'y'
+	    && !in_area(argsi[i], argsi[i + 1])) {
+	    run_warning("Invalid coordinates in A packet, ignoring");
+	    return;
+	}
     }
     unit = find_unit(unitid);
     if (unit == NULL) {
@@ -3289,6 +4151,15 @@ receive_action(char *str)
 #endif
 	return;
     }
+    if (acteeid != 0 && find_unit(acteeid) == NULL) {
+	run_warning("Packet A refers to missing actee #%d, ignoring", acteeid);
+	return;
+    }
+    memset(&tmpaction, 0, sizeof(tmpaction));
+    tmpaction.actee = acteeid;
+    tmpaction.type = (ActionType) type;
+    for (i = 0; i < numargs; ++i)
+      tmpaction.args[i] = argsi[i];
     /* Lay the action over what is already there; the next run_game
        should actually do it. */
     unit->act->nextaction = tmpaction;
@@ -3297,26 +4168,53 @@ receive_action(char *str)
 static void
 receive_task(char *str)
 {
-    int unitid, pos, tasktype, i;
-    char *nstr;
+    int unitid = 0, pos = 0, tasktype = 0, i;
+    int execnum = 0, retrynum = 0;
+    int argsi[MAXTASKARGS] = {0, 0, 0, 0, 0, 0};
+    const char *p = (str != NULL ? str : "");
+    const char *argtypes;
+    int numargs;
     Unit *unit;
     Task *task;
 
-    unitid = strtol(str, &nstr, 10);
-    str = nstr;
-    pos = strtol(str, &nstr, 10);
-    str = nstr;
-    tasktype = strtol(str, &nstr, 10);
-    str = nstr;
-    task = create_task((TaskType)tasktype);
-    task->execnum = strtol(str, &nstr, 10);
-    str = nstr;
-    task->retrynum = strtol(str, &nstr, 10);
-    str = nstr;
-    i = 0;
-    while (*nstr != '\0' && i < 10) {
-	task->args[i++] = strtol(str, &nstr, 10);
-	str = nstr;
+    if (!tp_scan_int(&p, &unitid) || unitid <= 0
+	|| !tp_require_space(&p) || !tp_scan_int(&p, &pos)
+	|| !tp_require_space(&p) || !tp_scan_int(&p, &tasktype)
+	|| tasktype < 0 || tasktype >= NUMTASKTYPES
+	|| !(pos == ADD_TO_AGENDA_AS_LIFO
+	     || pos == ADD_TO_AGENDA_AS_FIFO
+	     || pos == CLEAR_AGENDA)
+	|| !tp_require_space(&p) || !tp_scan_int(&p, &execnum)
+	|| !tp_require_space(&p) || !tp_scan_int(&p, &retrynum)
+	|| execnum < SHRT_MIN || execnum > SHRT_MAX
+	|| retrynum < SHRT_MIN || retrynum > SHRT_MAX) {
+	run_warning("Malformed T packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    argtypes = taskdefns[tasktype].argtypes;
+    if (argtypes == NULL)
+      argtypes = "";
+    numargs = strlen(argtypes);
+    if (numargs > MAXTASKARGS) {
+	run_warning("Too many args for task in T packet, ignoring");
+	return;
+    }
+    if (numargs > 0) {
+	if (!tp_require_space(&p)
+	    || !tp_parse_bound_ints(&p, argsi, numargs)) {
+	    run_warning("Malformed T packet args, ignoring");
+	    return;
+	}
+    } else if (!tp_at_end_spaces(p)) {
+	run_warning("Malformed T packet trailing text, ignoring");
+	return;
+    }
+    for (i = 0; i < numargs; ++i) {
+	if (!tp_valid_task_arg(argtypes[i], argsi[i])) {
+	    run_warning("Invalid arg %d for task in T packet, ignoring",
+			argsi[i]);
+	    return;
+	}
     }
     unit = find_unit(unitid);
     if (unit == NULL) {
@@ -3337,27 +4235,52 @@ receive_task(char *str)
 #endif
 	return;
     }
+    task = create_task((TaskType) tasktype);
+    if (task == NULL) {
+	run_warning("Could not allocate task for T packet, ignoring");
+	return;
+    }
+    task->execnum = (short) execnum;
+    task->retrynum = (short) retrynum;
+    for (i = 0; i < numargs; ++i)
+      task->args[i] = argsi[i];
     add_task(unit, pos, task);
 }
 
 static void
 receive_player_prop(char *str)
 {
-    int val, val2;
-    char *nstr;
+    int val = 0, val2 = 0;
+    const char *p, *spec;
     Side *side;
+    Player *player;
 
+    if (str == NULL)
+      return;
     if (strncmp(str, "add ", 4) == 0) {
-	str += 4;
-	request_additional_side(str);
+	spec = str + 4;
+	if (!tp_valid_text(spec, FALSE)) {
+	    run_warning("Malformed P add packet \"%s\", ignoring", str);
+	    return;
+	}
+	request_additional_side(spec);
     } else if (strncmp(str, "assign ", 7) == 0) {
-	str += 7;
-	val = strtol(str, &nstr, 10);
-	str = nstr;
-	val2 = strtol(str, &nstr, 10);
+	{
+	    int vals[2] = {0, 0};
+	    p = str + 7;
+	    if (!tp_parse_bound_ints(&p, vals, 2)) {
+		run_warning("Malformed P assign packet \"%s\", ignoring", str);
+		return;
+	    }
+	    val = vals[0];
+	    val2 = vals[1];
+	}
 	side = side_n(val);
-	if (side != NULL)
-	  side->player = find_player(val2);
+	player = find_player(val2);
+	if (side != NULL && player != NULL)
+	  side->player = player;
+	else
+	  run_warning("Malformed P assign packet \"%s\", ignoring", str);
     } else {
 	run_warning("Unknown P packet \"%s\", ignoring", str);
     }
@@ -3366,10 +4289,14 @@ receive_player_prop(char *str)
 static void
 receive_quit(char *str)
 {
-    int rid;
-    char *nstr;
+    int rid = 0;
+    const char *p = (str != NULL ? str : "");
 
-    rid = strtol(str, &nstr, 10);
+    if (!tp_parse_bound_ints(&p, &rid, 1)
+	|| !tp_valid_rid(rid) || rid == 0) {
+	run_warning("Malformed Q packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
     Dprintf("Received quit from %d\n", rid);
     online[rid] = FALSE;
     quitter = rid;
@@ -3386,120 +4313,215 @@ receive_bugoff(int rid)
 static void
 receive_side_prop(char *str)
 {
-    int id, sn, val;
-    char *nstr;
+    int id = 0, sn = 0, val = 0;
+    int vals[2];
     Side *side;
     Unit *unit;
+    const char *p;
+    p = (str != NULL ? str : "");
 
-    id = strtol(str, &nstr, 10);
-    side = side_n(id);
-    if (side == NULL)
+    if (str == NULL)
       return;
-    str = nstr;
-    ++str;
-    if (strncmp(str, "adjective ", 10) == 0) {
-	set_side_adjective(side, side, str + 10);
-    } else if (strncmp(str, "af ", 3) == 0) {
-	str += 3;
-	val = strtol(str, &nstr, 10);
+    if (!tp_scan_int(&p, &id) || !tp_require_space(&p)) {
+	run_warning("Malformed S packet, ignoring");
+	return;
+    }
+    side = side_n(id);
+    if (side == NULL) {
+	run_warning("Unknown side in S packet \"%s\", ignoring", str);
+	return;
+    }
+    if (strncmp(p, "adjective ", 10) == 0) {
+	const char *valstr = p + 10;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_adjective(side, side, (char *) valstr);
+    } else if (strncmp(p, "af ", 3) == 0) {
+	const char *q = p + 3;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	set_autofinish(side, val);
-    } else if (strncmp(str, "ar ", 3) == 0) {
-	str += 3;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "ar ", 3) == 0) {
+	const char *q = p + 3;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	set_autoresearch(side, val);
-    } else if (strncmp(str, "ai ", 3) == 0) {
-	str += 3;
-	set_side_ai(side, str);
-    } else if (strncmp(str, "colorscheme ", 12) == 0) {
-	set_side_colorscheme(side, side, str + 12);
-	} else if (strncmp(str, "controlledby ", 13) == 0) {
-	str += 13;
-	sn = strtol(str, &nstr, 10);
-	str = nstr;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "ai ", 3) == 0) {
+	const char *valstr = p + 3;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_ai(side, valstr);
+    } else if (strncmp(p, "colorscheme ", 12) == 0) {
+	const char *valstr = p + 12;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_colorscheme(side, side, (char *) valstr);
+    } else if (strncmp(p, "controlledby ", 13) == 0) {
+	const char *q = p + 13;
+	if (!tp_parse_bound_ints(&q, vals, 2))
+	  goto badargs;
+	sn = vals[0];  val = vals[1];
+	if (side_n(sn) == NULL || !tp_valid_flag(val))
+	  goto badargs;
 	set_controlled_by(side, side_n(sn), val);
-    } else if (strncmp(str, "designer ", 9) == 0) {
-	str += 9;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "designer ", 9) == 0) {
+	const char *q = p + 9;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	if (val)
 	  become_designer(side);
 	else
 	  become_nondesigner(side);
-    } else if (strncmp(str, "doctrine ", 9) == 0) {
-	str += 9;
-	set_doctrine(side, str);
-    } else if (strncmp(str, "draw ", 5) == 0) {
-	str += 5;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "doctrine ", 9) == 0) {
+	const char *valstr = p + 9;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_doctrine(side, valstr);
+    } else if (strncmp(p, "draw ", 5) == 0) {
+	const char *q = p + 5;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	set_willing_to_draw(side, val);
-    } else if (strncmp(str, "emblemname ", 11) == 0) {
-	set_side_emblemname(side, side, str + 11);
-    } else if (strncmp(str, "fin ", 4) == 0) {
+    } else if (strncmp(p, "emblemname ", 11) == 0) {
+	const char *valstr = p + 11;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_emblemname(side, side, valstr);
+    } else if (strncmp(p, "fin ", 4) == 0) {
+	const char *q = p + 4;
+	if (!tp_parse_bound_ints(&q, &val, 1) || val != 0)
+	  goto badargs;
 	finish_turn(side);
-    } else if (strncmp(str, "longname ", 9) == 0) {
-	set_side_longname(side, side, str + 9);
-    } else if (strncmp(str, "name ", 5) == 0) {
-	set_side_name(side, side, str + 5);
-    } else if (strncmp(str, "noun ", 5) == 0) {
-	set_side_noun(side, side, str + 5);
-    } else if (strncmp(str, "pluralnoun ", 11) == 0) {
-	set_side_pluralnoun(side, side, str + 11);
-    } else if (strncmp(str, "resign ", 7) == 0) {
-	str += 7;
-	val = strtol(str, &nstr, 10);
-	resign_game(side, (val < 0 ? NULL : side_n(val)));
-    } else if (strncmp(str, "save ", 5) == 0) {
-	str += 5;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "longname ", 9) == 0) {
+	const char *valstr = p + 9;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_longname(side, side, (char *) valstr);
+    } else if (strncmp(p, "name ", 5) == 0) {
+	const char *valstr = p + 5;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_name(side, side, (char *) valstr);
+    } else if (strncmp(p, "noun ", 5) == 0) {
+	const char *valstr = p + 5;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_noun(side, side, (char *) valstr);
+    } else if (strncmp(p, "pluralnoun ", 11) == 0) {
+	const char *valstr = p + 11;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_pluralnoun(side, side, (char *) valstr);
+    } else if (strncmp(p, "resign ", 7) == 0) {
+	const char *q = p + 7;
+	Side *side2 = NULL;
+	if (!tp_parse_bound_ints(&q, &val, 1))
+	  goto badargs;
+	if (val != -1) {
+	    if (val < 0 || side_n(val) == NULL)
+	      goto badargs;
+	    side2 = side_n(val);
+	}
+	resign_game(side, side2);
+    } else if (strncmp(p, "save ", 5) == 0) {
+	const char *q = p + 5;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	set_willing_to_save(side, val);
-    } else if (strncmp(str, "self ", 5) == 0) {
-	str += 5;
-	val = strtol(str, &nstr, 10);
-	unit = find_unit(val);
-	set_side_self_unit(side, unit);
-    } else if (strncmp(str, "research_topic ", 15) == 0) {
-	str += 15;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "self ", 5) == 0) {
+	const char *q = p + 5;
+	if (!tp_parse_bound_ints(&q, &val, 1) || val < 0)
+	  goto badargs;
+	if (val == 0) {
+	    /* Explicitly no self unit. */
+	} else {
+	    unit = find_unit(val);
+	    if (unit == NULL)
+	      goto badargs;
+	    set_side_self_unit(side, unit);
+	}
+    } else if (strncmp(p, "research_topic ", 15) == 0) {
+	const char *q = p + 15;
+	if (!tp_parse_bound_ints(&q, &val, 1))
+	  goto badargs;
+	if (!(val == NOADVANCE || val == NONATYPE || is_advance_type(val)))
+	  goto badargs;
 	set_side_research_topic(side, val);
-    } else if (strncmp(str, "research_goal ", 14) == 0) {
-	str += 14;
-	val = strtol(str, &nstr, 10);
-    } else if (strncmp(str, "shortname ", 10) == 0) {
-	set_side_shortname(side, side, str + 10);
-    } else if (strncmp(str, "startx ", 7) == 0) {
-	str += 7;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "research_goal ", 14) == 0) {
+	const char *q = p + 14;
+	if (!tp_parse_bound_ints(&q, &val, 1))
+	  goto badargs;
+	if (!(val == NOADVANCE || val == NONATYPE || is_advance_type(val)))
+	  goto badargs;
+	set_side_research_goal(side, val);
+    } else if (strncmp(p, "shortname ", 10) == 0) {
+	const char *valstr = p + 10;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_side_shortname(side, side, (char *) valstr);
+    } else if (strncmp(p, "startx ", 7) == 0) {
+	const char *q = p + 7;
+	if (!tp_parse_bound_ints(&q, &val, 1)
+	    || val < SHRT_MIN || val > SHRT_MAX)
+	  goto badargs;
 	set_side_startx(side, val);
-    } else if (strncmp(str, "starty ", 7) == 0) {
-	str += 7;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "starty ", 7) == 0) {
+	const char *q = p + 7;
+	if (!tp_parse_bound_ints(&q, &val, 1)
+	    || val < SHRT_MIN || val > SHRT_MAX)
+	  goto badargs;
 	set_side_starty(side, val);
-    } else if (strncmp(str, "trust ", 6) == 0) {
-	str += 6;
-	sn = strtol(str, &nstr, 10);
-	str = nstr;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "trust ", 6) == 0) {
+	const char *q = p + 6;
+	if (!tp_parse_bound_ints(&q, vals, 2))
+	  goto badargs;
+	sn = vals[0];  val = vals[1];
+	if (side_n(sn) == NULL || !tp_valid_flag(val))
+	  goto badargs;
 	set_trust(side, side_n(sn), val);
     } else {
-	run_warning("Unknown S packet \"%s\", ignoring", str);
+	run_warning("Unknown S packet \"%s\", ignoring", p);
     }
+    return;
+badargs:
+    run_warning("Malformed arguments in S packet \"%s\", ignoring", str);
+    return;
+badstr:
+    run_warning("Invalid string in S packet \"%s\", ignoring", str);
+    return;
 }
 
 static void
 receive_unit_prop(char *str)
 {
-    int sid, uid, val, val2;
-    char *nstr;
+    int sid = 0, uid = 0, val = 0, val2 = 0;
+    int vals[6];
+    int nvals = 0, i;
     Unit *unit;
     Side *side;
+    Side *updside;
+    const char *p = (str != NULL ? str : "");
 
-    /* Collect the side. */
-    sid = strtol(str, &nstr, 10);
-    side = side_n(sid);
-    /* Note that the side may be NULL. */
-    str = nstr;
-    /* Collect the unit. */
-    uid = strtol(str, &nstr, 10);
+    if (str == NULL)
+      return;
+    if (!tp_scan_int(&p, &sid) || !tp_require_space(&p)
+	|| !tp_scan_int(&p, &uid) || !tp_require_space(&p)) {
+	run_warning("Malformed U packet, ignoring");
+	return;
+    }
+    if (sid == -1) {
+	side = NULL;
+    } else {
+	side = side_n(sid);
+	if (side == NULL) {
+	    run_warning("Unknown side in U packet, ignoring");
+	    return;
+	}
+    }
+    if (uid <= 0) {
+	run_warning("Invalid unit id in U packet, ignoring");
+	return;
+    }
     unit = find_unit(uid);
     if (unit == NULL) {
 #if 1
@@ -3509,148 +4531,307 @@ receive_unit_prop(char *str)
 #endif
 	return;
     }
-    str = nstr;
-    ++str;
-    /* Decode the property being set. */
-    if (strncmp(str, "ai ", 3) == 0) {
-	val = strtol(str + 3, &nstr, 10);
-	str = nstr;
-	val2 = strtol(str, &nstr, 10);
-	set_unit_ai_control(side, unit, val, val2);
-    } else if (strncmp(str, "clragenda ", 5) == 0) {
+    updside = (side != NULL ? side : unit->side);
+    if (strncmp(p, "ai ", 3) == 0) {
+	const char *q = p + 3;
+	if (!tp_parse_bound_ints(&q, vals, 2)
+	    || !tp_valid_flag(vals[0]) || !tp_valid_flag(vals[1]))
+	  goto badargs;
+	set_unit_ai_control(side, unit, vals[0], vals[1]);
+    } else if (strncmp(p, "clragenda ", 10) == 0) {
+	const char *q = p + 10;
+	if (!tp_parse_bound_ints(&q, &val, 1) || val != 0)
+	  goto badargs;
 	clear_task_agenda(unit);
-    } else if (strncmp(str, "clroutcome ", 5) == 0) {
+    } else if (strncmp(p, "clroutcome ", 11) == 0) {
+	const char *q = p + 11;
+	if (!tp_parse_bound_ints(&q, &val, 1) || val != 0)
+	  goto badargs;
 	clear_task_outcome(unit);
-    } else if (strncmp(str, "delay ", 6) == 0) {
-	val = strtol(str + 6, &nstr, 10);
+    } else if (strncmp(p, "delay ", 6) == 0) {
+	const char *q = p + 6;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	delay_unit(unit, val);
-    } else if (strncmp(str, "disband ", 8) == 0) {
-	disband_unit(side, unit);
-    } else if (strncmp(str, "forcereplan ", 12) == 0) {
+    } else if (strncmp(p, "disband ", 8) == 0) {
+	const char *q = p + 8;
+	if (!tp_parse_bound_ints(&q, &val, 1) || val != 0)
+	  goto badargs;
+	if (updside == NULL)
+	  goto badargs;
+	disband_unit(updside, unit);
+    } else if (strncmp(p, "forcereplan ", 12) == 0) {
+	const char *q = p + 12;
+	if (!tp_parse_bound_ints(&q, &val, 1) || val != 0)
+	  goto badargs;
 	force_replan(unit);
-    } else if (strncmp(str, "formation ", 10) == 0) {
-	run_warning("need to interp formation packet");
-    } else if (strncmp(str, "maingoal ", 9) == 0) {
-	Goal *goal;
-	int i;
+    } else if (strncmp(p, "formation ", 10) == 0) {
+	const char *q = p + 10;
+	Unit *leader = NULL;
+	if (!tp_parse_bound_ints(&q, vals, 5))
+	  goto badargs;
+	if (vals[1] < SHRT_MIN || vals[1] > SHRT_MAX
+	    || vals[2] < SHRT_MIN || vals[2] > SHRT_MAX
+	    || vals[3] < SHRT_MIN || vals[3] > SHRT_MAX
+	    || vals[4] < SHRT_MIN || vals[4] > SHRT_MAX
+	    || vals[0] < 0)
+	  goto badargs;
+	if (vals[0] != 0) {
+	    leader = find_unit(vals[0]);
+	    if (leader == NULL || !in_play(leader))
+	      goto badargs;
+	}
+	if (unit->plan == NULL || !in_play(unit))
+	  goto badargs;
+	set_formation(unit, leader, vals[1], vals[2], vals[3], vals[4]);
+    } else if (strncmp(p, "maingoal ", 9) == 0) {
+	const char *q = p + 9;
+	Goal *goal = NULL;
+	GoalType gtype;
+	short gargs[MAXGOALARGS] = {0, 0, 0, 0, 0};
+	const char *argtypes;
+	int nargtypes;
 
-	str += 9;
-	val = strtol(str, &nstr, 10);
-	if (val > 0) {
-	    str = nstr;
-	    goal = create_goal((GoalType)val, side, TRUE);
-	    for (i = 0; i < 4; ++i) {
-		val = strtol(str, &nstr, 10);
-		str = nstr;
-		goal->args[i] = val;
+	if (!tp_parse_int_list_strict(&q, vals, 6, &nvals)
+	    || (nvals != 5 && nvals != 6))
+	  goto badargs;
+	gtype = (GoalType) vals[0];
+	if ((int) gtype < 0 || (int) gtype >= g_t_dummy)
+	  goto badargs;
+	if (gtype != GOAL_NO) {
+	    for (i = 0; i < nvals - 1; ++i) {
+		if (vals[i + 1] < SHRT_MIN || vals[i + 1] > SHRT_MAX)
+		  goto badargs;
+		gargs[i] = (short) vals[i + 1];
 	    }
-	} else {
-	    goal = NULL;
+	    argtypes = goaldefns[(int) gtype].argtypes;
+	    if (argtypes == NULL)
+	      argtypes = "";
+	    nargtypes = strlen(argtypes);
+	    if (nargtypes > MAXGOALARGS)
+	      goto badargs;
+	    if (!tp_valid_goal_semantics(gtype, argtypes, gargs, nargtypes))
+	      goto badargs;
+	    goal = create_goal(gtype, side, TRUE);
+	    if (goal == NULL) {
+		run_warning("Could not allocate goal in U packet, ignoring");
+		return;
+	    }
+	    for (i = 0; i < MAXGOALARGS; ++i)
+	      goal->args[i] = gargs[i];
 	}
 	set_unit_main_goal(side, unit, goal);
-    } else if (strncmp(str, "curadvance ", 11) == 0) {
-	val = strtol(str + 11, &nstr, 10);
+    } else if (strncmp(p, "curadvance ", 11) == 0) {
+	const char *q = p + 11;
+	if (!tp_parse_bound_ints(&q, &val, 1)
+	    || !(val == NOADVANCE || val == DONE || val == NONATYPE
+		 || is_advance_type(val)))
+	  goto badargs;
 	set_unit_curadvance(side, unit, val);
-    } else if (strncmp(str, "researchdone ", 13) == 0) {
-	val = strtol(str + 13, &nstr, 10);
+    } else if (strncmp(p, "researchdone ", 13) == 0) {
+	const char *q = p + 13;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	set_unit_researchdone(side, unit, val);
-    } else if (strncmp(str, "name ", 5) == 0) {
-	set_unit_name(side, unit, str + 5);
-    } else if (strncmp(str, "plan ", 5) == 0) {
-	val = strtol(str + 5, &nstr, 10);
+    } else if (strncmp(p, "name ", 5) == 0) {
+	const char *valstr = p + 5;
+	if (!tp_valid_text(valstr, TRUE))
+	  goto badstr;
+	set_unit_name(updside, unit, (char *) valstr);
+    } else if (strncmp(p, "plan ", 5) == 0) {
+	const char *q = p + 5;
+	if (!tp_parse_bound_ints(&q, &val, 1)
+	    || val < 0 || val >= NUMPLANTYPES)
+	  goto badargs;
 	set_unit_plan_type(side, unit, val);
-    } else if (strncmp(str, "resv ", 5) == 0) {
-	str += 5;
-	val = strtol(str, &nstr, 10);
-	str = nstr;
-	val2 = strtol(str, &nstr, 10);
-	set_unit_reserve(side, unit, val, val2);
-    } else if (strncmp(str, "sleep ", 6) == 0) {
-	str += 6;
-	val = strtol(str, &nstr, 10);
-	str = nstr;
-	val2 = strtol(str, &nstr, 10);
-	set_unit_asleep(side, unit, val, val2);
-    } else if (strncmp(str, "waittrans ", 10) == 0) {
-	str += 10;
-	val = strtol(str, &nstr, 10);
+    } else if (strncmp(p, "resv ", 5) == 0) {
+	const char *q = p + 5;
+	if (!tp_parse_bound_ints(&q, vals, 2)
+	    || !tp_valid_flag(vals[0]) || !tp_valid_flag(vals[1]))
+	  goto badargs;
+	set_unit_reserve(side, unit, vals[0], vals[1]);
+    } else if (strncmp(p, "sleep ", 6) == 0) {
+	const char *q = p + 6;
+	if (!tp_parse_bound_ints(&q, vals, 2)
+	    || !tp_valid_flag(vals[0]) || !tp_valid_flag(vals[1]))
+	  goto badargs;
+	set_unit_asleep(side, unit, vals[0], vals[1]);
+    } else if (strncmp(p, "waittrans ", 10) == 0) {
+	const char *q = p + 10;
+	if (!tp_parse_bound_ints(&q, &val, 1) || !tp_valid_flag(val))
+	  goto badargs;
 	set_unit_waiting_for_transport(side, unit, val);
     } else {
-	run_warning("Unknown U packet \"%s\", ignoring", str);
+	run_warning("Unknown U packet \"%s\", ignoring", p);
     }
+    return;
+badargs:
+    run_warning("Malformed arguments in U packet \"%s\", ignoring", str);
+    return;
+badstr:
+    run_warning("Invalid string in U packet \"%s\", ignoring", str);
+    return;
 }
 
 static void
 receive_world_prop(char *str)
 {
-    int id, x, y, a1, a2, a3, a4;
-    char *str1, *str2, *nstr;
+    int id = 0, x = 0, y = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0;
+    int vals[7];
+    const char *sp, *p;
     Side *side;
+    char layer[32];
+    size_t llen;
 
-    /* This is necessary since we modify the string below. */
-    str1 = copy_string(str);
-    str2 = strchr(str1, ' ');
-    if (str2 == NULL) {
+    if (str == NULL)
+      return;
+    sp = strchr(str, ' ');
+    if (sp == NULL || sp == str) {
+	run_warning("Malformed W packet \"%s\", ignoring", str);
 	return;
     }
-    *str2 = '\0';
-    ++str2;
-    id = strtol(str2, &nstr, 10);
-    str2 = nstr;
-    x = strtol(str2, &nstr, 10);
-    str2 = nstr;
-    y = strtol(str2, &nstr, 10);
-    str2 = nstr;
-    a1 = strtol(str2, &nstr, 10);
-    str2 = nstr;
-    a2 = strtol(str2, &nstr, 10);
-    str2 = nstr;
-    a3 = strtol(str2, &nstr, 10);
-    str2 = nstr;
-    a4 = strtol(str2, &nstr, 10);
+    llen = (size_t) (sp - str);
+    if (llen == 0 || llen >= sizeof(layer)) {
+	run_warning("Malformed W packet \"%s\", ignoring", str);
+	return;
+    }
+    memcpy(layer, str, llen);
+    layer[llen] = '\0';
+    p = sp + 1;
+    if (!tp_parse_bound_ints(&p, vals, 7)) {
+	run_warning("Malformed W packet \"%s\", ignoring", str);
+	return;
+    }
+    id = vals[0];  x = vals[1];  y = vals[2];
+    a1 = vals[3];  a2 = vals[4];  a3 = vals[5];  a4 = vals[6];
+    if (!in_area(x, y))
+      goto badargs;
+    if (strcmp(layer, "user") == 0) {
+	Unit *unit;
+
+	if ((id != 0 && side_n(id) == NULL)
+	    || a2 != 0 || a3 != 0 || a4 != 0)
+	  goto badargs;
+	unit = find_unit(a1);
+	if (unit == NULL)
+	  goto badargs;
+	toggle_user_at(unit, x, y);
+	return;
+    }
     side = side_n(id);
-    if (strcmp(str1, "cell") == 0) {
+    if (side == NULL) {
+	run_warning("Unknown side in W packet \"%s\", ignoring", str);
+	return;
+    }
+    if (strcmp(layer, "cell") == 0) {
+	if (!tp_valid_radius(a1) || !is_terrain_type(a2)
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
 	paint_cell(side, x, y, a1, a2);
-    } else if (strcmp(str1, "bord") == 0) {
+    } else if (strcmp(layer, "bord") == 0) {
+	if (a1 < 0 || a1 >= NUMDIRS || !is_terrain_type(a2)
+	    || (a3 < -1 || a3 > 1) || a4 != 0)
+	  goto badargs;
 	paint_border(side, x, y, a1, a2, a3);
-    } else if (strcmp(str1, "conn") == 0) {
+    } else if (strcmp(layer, "conn") == 0) {
+	if (a1 < 0 || a1 >= NUMDIRS || !is_terrain_type(a2)
+	    || (a3 < -1 || a3 > 1) || a4 != 0)
+	  goto badargs;
 	paint_connection(side, x, y, a1, a2, a3);
-    } else if (strcmp(str1, "coat") == 0) {
+    } else if (strcmp(layer, "coat") == 0) {
+	if (!tp_valid_radius(a1) || !is_terrain_type(a2)
+	    || !(a3 == 0 || a3 == 1) || a4 != 0)
+	  goto badargs;
 	paint_coating(side, x, y, a1, a2, a3);
-    } else if (strcmp(str1, "peop") == 0) {
+    } else if (strcmp(layer, "peop") == 0) {
+	if (!tp_valid_radius(a1)
+	    || !(a2 == NOBODY
+		 || (a2 >= 0 && a2 <= MAXSIDES && side_n(a2) != NULL))
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
 	paint_people(side, x, y, a1, a2);
-    } else if (strcmp(str1, "ctrl") == 0) {
+    } else if (strcmp(layer, "ctrl") == 0) {
+	if (!tp_valid_radius(a1)
+	    || !(a2 == NOCONTROL
+		 || (a2 >= 0 && a2 <= MAXSIDES && side_n(a2) != NULL))
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
 	paint_control(side, x, y, a1, a2);
-    } else if (strcmp(str1, "feat") == 0) {
+    } else if (strcmp(layer, "feat") == 0) {
+	if (!tp_valid_radius(a1)
+	    || a2 < 0 || a2 > SHRT_MAX
+	    || (a2 != 0 && find_feature(a2) == NULL)
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
 	paint_feature(side, x, y, a1, a2);
-    } else if (strcmp(str1, "elev") == 0) {
+    } else if (strcmp(layer, "elev") == 0) {
+	if (!tp_valid_radius(a1) || !(a2 == 0 || a2 == 1)
+	    || a3 < SHRT_MIN || a3 > SHRT_MAX
+	    || a4 < 0 || a4 > 16000)
+	  goto badargs;
 	paint_elevation(side, x, y, a1, a2, a3, a4);
-    } else if (strcmp(str1, "temp") == 0) {
+    } else if (strcmp(layer, "temp") == 0) {
+	if (!tp_valid_radius(a1)
+	    || a2 < SHRT_MIN || a2 > SHRT_MAX
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
 	paint_temperature(side, x, y, a1, a2);
-    } else if (strcmp(str1, "m") == 0) {
+    } else if (strcmp(layer, "m") == 0) {
+	if (!tp_valid_radius(a1) || !is_material_type(a2)
+	    || a3 < 0 || a3 > SHRT_MAX || a4 != 0)
+	  goto badargs;
 	paint_material(side, x, y, a1, a2, a3);
-    } else if (strcmp(str1, "wind") == 0) {
+    } else if (strcmp(layer, "clouds") == 0) {
+	if (!tp_valid_radius(a1) || a2 < 0 || a2 > 4
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
+	paint_cloud_layer(side, x, y, a1, 0, a2);
+    } else if (strcmp(layer, "cloud-bottoms") == 0) {
+	if (!tp_valid_radius(a1)
+	    || a2 < SHRT_MIN || a2 > SHRT_MAX
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
+	paint_cloud_layer(side, x, y, a1, 1, a2);
+    } else if (strcmp(layer, "cloud-heights") == 0) {
+	if (!tp_valid_radius(a1)
+	    || a2 < SHRT_MIN || a2 > SHRT_MAX
+	    || a3 != 0 || a4 != 0)
+	  goto badargs;
+	paint_cloud_layer(side, x, y, a1, 2, a2);
+    } else if (strcmp(layer, "wind") == 0) {
+	if (!tp_valid_radius(a1)
+	    || a2 < 0 || a2 >= NUMDIRS
+	    || a3 < 0 || a3 > 4095 || a4 != 0)
+	  goto badargs;
 	paint_winds(side, x, y, a1, a2, a3);
-    } else if (strcmp(str1, "user") == 0) {
-    	toggle_user_at(find_unit(a1), x, y);
     } else {
 	run_warning("Unknown W packet \"%s\", ignoring", str);
+	return;
     }
+    return;
+badargs:
+    run_warning("Malformed arguments in W packet \"%s\", ignoring", str);
 }
 
 static void
 receive_run_game(char *str)
 {
-    int maxactions, newsernum;
-    char *reststr, *nreststr;
+    int maxactions = 0, newsernum = 0;
+    long rs = 0;
+    const char *p = (str != NULL ? str : "");
 
-    maxactions = strtol(str, &reststr, 10);
-    newsernum = strtol(reststr, &nreststr, 10);
-    reststr = nreststr;
-    new_randstate = strtol(reststr, &nreststr, 10);
+    if (!tp_scan_int(&p, &maxactions) || !tp_require_space(&p)
+	|| !tp_scan_int(&p, &newsernum) || !tp_require_space(&p)
+	|| !tp_scan_integer(&p, &rs) || !tp_at_end_spaces(p)
+	|| maxactions < 0 || newsernum < 0
+	|| !tp_valid_randstate(rs)) {
+	run_warning("Malformed X packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    new_randstate = rs;
     set_g_run_serial_number(newsernum);
     if (new_randstate != randstate) {
-	Dprintf("Rand state change: %d -> %d\n", randstate, new_randstate);
+	Dprintf("Rand state change: %ld -> %ld\n", randstate, new_randstate);
     } else {
 	Dprintf("Rand state matches\n");
     }
@@ -3662,19 +4843,27 @@ receive_run_game(char *str)
 static void
 receive_game_checksum(char *str)
 {
-    int before_run = FALSE, other_rid, other_csum, our_csum;
-    char *reststr, *nreststr;
+    int before_run = FALSE, other_rid = 0, other_csum = 0, our_csum;
+    const char *p = (str != NULL ? str : "");
 
-    if (*str == 'a') {
+    if (*p == 'a') {
 	before_run = TRUE;
-	++str;
+	++p;
     }
-    other_rid = strtol(str, &reststr, 10);
-    other_csum = strtol(reststr, &nreststr, 10);
+    if (!tp_scan_int(&p, &other_rid) || !tp_require_space(&p)
+	|| !tp_scan_int(&p, &other_csum) || !tp_at_end_spaces(p)) {
+	run_warning("Malformed Z packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
+    if (other_rid < 1 || other_rid > MAXSIDES) {
+	run_warning("Invalid rid in Z packet \"%s\", ignoring", str ? str : "");
+	return;
+    }
     our_csum = game_checksum();
     if (our_csum != other_csum) {
 	/* If we're about to lose, make sure the master knows about it. */
-	if (my_rid != master_rid)
+	if (my_rid != master_rid
+	    && master_rid >= 1 && master_rid <= MAXSIDES)
 	  send_game_checksum_error(master_rid, our_csum, other_csum);
 	/* This would be a warning normally, but being out of sync
 	   isn't always a real problem apparently... */
@@ -3685,7 +4874,7 @@ receive_game_checksum(char *str)
 		other_csum, other_rid, our_csum, 
 		(before_run ? ", before run_game" : ""));
 	if (!dumped_checksums) {
-		sprintf(tmpbuf, 
+		snprintf(tmpbuf, BUFSIZE,
 			"CLIENT (rid %d) checksums at first sync error:", 
 			my_rid);
 		dump_checksums(tmpbuf);
@@ -3760,6 +4949,8 @@ csum_printf(const char *str, ...)
 {
 	va_list ap;
 
+	if (cfp == NULL)
+	  return;
 	va_start(ap, str);
 	vfprintf(cfp, str, ap);
 	va_end(ap);
@@ -3783,10 +4974,14 @@ dump_checksums(char *str)
 	} else {
 		cfp = open_file("Xconq-Client.Csums", "a");
 	}
-	csum_printf("%s\n\n", str);
-	csum_printf("GAME  %s\n\n", mainmodule->name);
+	if (cfp == NULL)
+	  return;
+	csum_printf("%s\n\n", (str != NULL ? str : ""));
+	csum_printf("GAME  %s\n\n",
+		    (mainmodule != NULL && mainmodule->name != NULL
+		     ? mainmodule->name : ""));
 	csum_printf("TURN %d  RUN #%d\n\n", g_turn(), g_run_serial_number());
-	csum_printf("RANDSTATE %d\n\n", randstate);
+	csum_printf("RANDSTATE %ld\n\n", randstate);
 	for_all_sides(side) {
 		csum_printf("SIDE %d %s\n", side->id, 
 			    shortest_side_title(side, tmpbuf));
@@ -3815,7 +5010,9 @@ dump_checksums(char *str)
 		plan = unit->plan;
 		if (unit->plan) {
 		        /* csum_printf("	PLAN %s\n", capitalize(plantypenames[plan->type])); */
-			csum_printf("	PLAN %s\n", plantypenames[plan->type]);
+			if (plan->type >= 0 && plan->type < NUMPLANTYPES)
+			  csum_printf("	PLAN %s\n",
+				      plantypenames[plan->type]);
 			csum_printf("	asleep %d\n", plan->asleep);
 			csum_printf("	reserve %d\n", plan->reserve);
 			csum_printf("	delayed %d\n", plan->delayed);
@@ -3823,7 +5020,10 @@ dump_checksums(char *str)
 			csum_printf("	aicontrol %d\n", plan->aicontrol);
 			for_all_tasks(plan, task) {
 			  /* csum_printf("\t\tTASK %s\n", capitalize(taskdefns[task->type].display_name)); */
-				csum_printf("\t\tTASK %s\n", taskdefns[task->type].display_name);
+				if (task->type >= 0
+				    && task->type < NUMTASKTYPES)
+				  csum_printf("\t\tTASK %s\n",
+					      taskdefns[task->type].display_name);
 				for (i = 0; i < MAXTASKARGS; ++i) {
 					csum_printf("		args %d: %d\n", i, task->args[i]);
 				}
@@ -3834,17 +5034,23 @@ dump_checksums(char *str)
 		csum_printf("\n");
 	}
 	fclose(cfp);
+	cfp = NULL;
 }
 
 static void
 receive_error(int id, char *str)
 {
+    if (!tp_valid_text(str, FALSE)) {
+	run_warning("Malformed E packet, ignoring");
+	return;
+    }
     /* (should decode specific types of errors?) */
     notify_all("Error from #%d, \"%s\"", id, str);
     Dprintf("Error from #%d, \"%s\"\n", id, str);
 
     if (!dumped_checksums) {
-	sprintf(tmpbuf, "MASTER (rid %d) checksums at first sync error:", my_rid);
+	snprintf(tmpbuf, BUFSIZE,
+		"MASTER (rid %d) checksums at first sync error:", my_rid);
 	dump_checksums(tmpbuf);
 	dumped_checksums = TRUE;
 	notify_all("Checksums dumped into Xconq-Master.Csums");
@@ -3855,99 +5061,222 @@ receive_error(int id, char *str)
 static void
 receive_remote_program(char *str)
 {
-    int rid;
-    char *nstr;
+    int rid = 0;
+    const char *p = (str != NULL ? str : "");
+    const char *spec;
 
-    rid = strtol(str, &nstr, 10);
-    str = nstr + 1;
+    if (!tp_scan_int(&p, &rid) || rid < 1 || rid > MAXSIDES
+	|| !tp_take_space(&p)) {
+	run_warning("Malformed p packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
+    spec = p;
+    if (!tp_valid_text(spec, FALSE) || strlen(spec) > BUFSIZE - 8) {
+	run_warning("Malformed p packet spec \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
     numremotes = max(rid, numremotes);
     online[rid] = TRUE;
-    remote_player_specs[rid] = copy_string(str);
+    if (remote_player_specs[rid] != NULL)
+      free(remote_player_specs[rid]);
+    remote_player_specs[rid] = copy_string(spec);
     /* (should do with a function pointer) */
-    add_remote_locally(rid, str);
+    add_remote_locally(rid, spec);
 }
 
 static void
 receive_chat(char *str)
 {
-    int rid;
-    char *nstr;
+    int rid = 0;
+    const char *p = (str != NULL ? str : "");
+    const char *text;
+    char chatbuf[PACKETBUFSIZE + 2];
 
-    rid = strtol(str, &nstr, 10);
-    str = nstr + 1;
+    if (!tp_scan_int(&p, &rid) || rid < 0 || rid > MAXSIDES
+	|| !tp_take_space(&p)) {
+	run_warning("Malformed c packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
+    text = p;
+    if (!tp_valid_chat_text(text, FALSE)) {
+	run_warning("Malformed chat text in c packet, ignoring");
+	return;
+    }
+    if (strlen(text) >= sizeof(chatbuf)) {
+	run_warning("Chat message too long, ignoring");
+	return;
+    }
+    snprintf(chatbuf, sizeof(chatbuf), "%s", text);
     /* (should do with a function pointer) */
-    send_chat(rid, str);
+    send_chat(rid, chatbuf);
+}
+
+static int
+tp_valid_variant(int which)
+{
+    int i;
+
+    if (mainmodule == NULL || mainmodule->variants == NULL || which < 0)
+      return FALSE;
+    for (i = 0; i < 10000; ++i) {
+	if (mainmodule->variants[i].id == lispnil)
+	  break;
+	if (i == which)
+	  return TRUE;
+    }
+    return FALSE;
 }
 
 static void
 receive_variant_setting(char *str)
 {
-    int which, v1, v2, v3;
-    char *nstr;
+    int vals[4] = {0, 0, 0, 0};
+    const char *p;
 
-    ++str;
-    which = strtol(str, &nstr, 10);
-    str = nstr + 1;
-    v1 = strtol(str, &nstr, 10);
-    str = nstr + 1;
-    v2 = strtol(str, &nstr, 10);
-    str = nstr + 1;
-    v3 = strtol(str, &nstr, 10);
-    set_variant_value(which, v1, v2, v3);
+    if (str == NULL || str[0] != ' ') {
+	run_warning("Malformed v packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
+    p = str + 1;
+    if (!tp_parse_bound_ints(&p, vals, 4)
+	|| !tp_valid_variant(vals[0])) {
+	run_warning("Malformed v packet \"%s\", ignoring",
+		    str ? str : "");
+	return;
+    }
+    set_variant_value(vals[0], vals[1], vals[2], vals[3]);
     if (update_variant_callback)
-      (*update_variant_callback)(which);
+      (*update_variant_callback)(vals[0]);
 }
 
 static void
 receive_assignment_setting(char *str)
 {
-    int n, n2, val;
-    char *nstr, *aitype;
+    int n = 0, n2 = 0, val = 0;
+    int vals[2] = {0, 0};
+    const char *p;
+    const char *q;
+    char *spec;
     Player *player;
 
-    n = strtol(str, &nstr, 10);
-    str = nstr;
-    ++str;
-    if (strncmp(str, "add", 3) == 0) {
-	n = add_side_and_player();
-    } else if (strncmp(str, "remove ", 7) == 0) {
-	n = strtol(str + 7, NULL, 10);
-	remove_side_and_player(n);
-  	if (update_assignment_callback) {
-		for (n2 = n; n2 <= numsides + 1; n2++) {
-			(*update_assignment_callback)(n2);
-		}
-	} 
-    } else if (strncmp(str, "advantage ", 10) == 0) {
-	val = strtol(str + 10, NULL, 10);
-	player = assignments[n].player;
-	if (player != NULL) {
-	    player->advantage = val;
+    if (str == NULL)
+      return;
+    /* Handle the legacy form "a remove <n>" (which has no leading
+       assignment index). */
+    q = str;
+    while (*q == ' ')
+      ++q;
+    if (strncmp(q, "remove ", 7) == 0) {
+	p = q + 7;
+	if (!tp_parse_bound_ints(&p, &n, 1)
+	    || n < 0 || n > MAXSIDES || assignments == NULL) {
+	    run_warning("Malformed a remove packet \"%s\", ignoring", str);
+	    return;
 	}
-    } else if (strncmp(str, "ai ", 3) == 0) {
-	aitype = NULL;
-	if (str[3] != '\0')
-	  aitype = copy_string(str + 3);
-	set_ai_for_player(n, aitype);
-    } else if (strncmp(str, "exchange ", 9) == 0) {
-	n2 = strtol(str + 9, NULL, 10);
-	n2 = exchange_players(n, n2);
-	if (update_assignment_callback)
-	  (*update_assignment_callback)(n2);
-    } else if (strncmp(str, "rename ", 7) == 0) {
-	n2 = strtol(str + 7, NULL, 10);
-	rename_side_for_player(n, n2);
-    } else if (strncmp(str, "update ", 7) == 0) {
-	nstr = str + 7;
-	player = find_player(n);
-	if (player == NULL)
-	  player = add_player();
-	parse_player_spec(player, nstr);
-	return; /* a hack, need to handle callback below when windows not up */
-    } else {
-	run_error("assignment packet \"%s\" not recognized", str);
+	remove_side_and_player(n);
+	if (update_assignment_callback) {
+	    for (n2 = n; n2 <= numsides + 1 && n2 <= MAXSIDES; ++n2)
+	      (*update_assignment_callback)(n2);
+	}
+	if (update_assignment_callback && n >= 0 && n <= MAXSIDES)
+	  (*update_assignment_callback)(n);
+	return;
     }
-    if (n >= 0) {
+    p = q;
+    if (!tp_scan_int(&p, &n) || n < 0 || n > MAXSIDES
+	|| !tp_require_space(&p)) {
+	run_warning("Malformed a packet \"%s\", ignoring", str);
+	return;
+    }
+    if (strcmp(p, "add") == 0) {
+	n = add_side_and_player();
+    } else if (strncmp(p, "remove ", 7) == 0) {
+	p += 7;
+	if (!tp_parse_bound_ints(&p, &val, 1) || val < 0 || val > MAXSIDES) {
+	    run_warning("Malformed a remove packet \"%s\", ignoring", str);
+	    return;
+	}
+	if (assignments == NULL) {
+	    run_warning("Invalid assignment table in a remove packet");
+	    return;
+	}
+	remove_side_and_player(val);
+	if (update_assignment_callback) {
+	    for (n2 = val; n2 <= numsides + 1 && n2 <= MAXSIDES; ++n2)
+	      (*update_assignment_callback)(n2);
+	}
+	n = val;
+    } else if (strncmp(p, "advantage ", 10) == 0) {
+	p += 10;
+	if (!tp_parse_bound_ints(&p, &val, 1)
+	    || val < SHRT_MIN || val > SHRT_MAX) {
+	    run_warning("Malformed a advantage packet \"%s\", ignoring", str);
+	    return;
+	}
+	if (assignments != NULL)
+	  set_player_advantage(n, val);
+    } else if (strncmp(p, "ai ", 3) == 0) {
+	const char *aitype = p + 3;
+	if (!tp_valid_text(aitype, TRUE)) {
+	    run_warning("Malformed a ai packet \"%s\", ignoring", str);
+	    return;
+	}
+	if (!empty_string(aitype) && find_ai_type(aitype) == 0) {
+	    run_warning("Unknown AI type in a packet \"%s\", ignoring", str);
+	    return;
+	}
+	if (assignments != NULL)
+	  set_ai_for_player(n, aitype);
+    } else if (strncmp(p, "exchange ", 9) == 0) {
+	int res;
+	p += 9;
+	if (!tp_parse_bound_ints(&p, &val, 1)
+	    || !(val == -1 || (val >= 0 && val <= MAXSIDES))) {
+	    run_warning("Malformed a exchange packet \"%s\", ignoring", str);
+	    return;
+	}
+	if (assignments == NULL) {
+	    run_warning("Invalid assignment table in a exchange packet");
+	    return;
+	}
+	res = exchange_players(n, val);
+	if (update_assignment_callback && res >= 0 && res <= MAXSIDES)
+	  (*update_assignment_callback)(res);
+    } else if (strncmp(p, "rename ", 7) == 0) {
+	p += 7;
+	if (!tp_parse_bound_ints(&p, &val, 1)
+	    || val < -1 || val > MAXSIDES) {
+	    run_warning("Malformed a rename packet \"%s\", ignoring", str);
+	    return;
+	}
+	if (assignments != NULL && n >= 0 && n <= MAXSIDES
+	    && assignments[n].side != NULL)
+	  rename_side_for_player(n, val);
+    } else if (strncmp(p, "update ", 7) == 0) {
+	const char *specstr = p + 7;
+	if (!tp_valid_text(specstr, FALSE)) {
+	    run_warning("Malformed a update packet \"%s\", ignoring", str);
+	    return;
+	}
+	if (assignments != NULL) {
+	    player = find_player(n);
+	    if (player == NULL)
+	      player = add_player();
+	    if (player != NULL) {
+		spec = copy_string(specstr);
+		parse_player_spec(player, spec);
+		free(spec);
+	    }
+	}
+    } else {
+	run_warning("Assignment packet \"%s\" not recognized, ignoring", str);
+	return;
+    }
+    if (n >= 0 && n <= MAXSIDES) {
 	/* Most settings affect the same assignment, so always update it
 	   here. */
 	if (update_assignment_callback)
@@ -4006,13 +5335,13 @@ download_to_player(Player *player)
 void
 send_assignment(int rid, Side *side, Player *player)
 {
-    sprintf(spbuf, "Passign %d %d", side->id, player->id);
+    snprintf(spbuf, BUFSIZE, "Passign %d %d", side->id, player->id);
     send_packet(rid, spbuf);                                               
  }
 
 void
 send_randstate(int rid)
 {
-    sprintf(spbuf, "R%ld", randstate);
+    snprintf(spbuf, BUFSIZE, "R%ld", randstate);
     send_packet(rid, spbuf);                                              
  }

@@ -441,6 +441,8 @@ imfsample_add_imf(Imfsample *imfsample, const char *imfname)
     char tclbuf[100];
     int rslt;
 
+    if (empty_string(imfname))
+      return;
     if (strcmp(imfname, "-all") == 0) {
 	imfsample->numimages = 0;
 	for (i = 0; i < numimages; ++i) {
@@ -501,6 +503,11 @@ imfsample_replace_emblem(Imfsample *imfsample, const char *imfname)
 {
     ImageFamily *imf = NULL;
 
+    if (empty_string(imfname)) {
+	if (imfsample->numimages > 1)
+	  imfsample->imf_list[1] = NULL;
+	return;
+    }
     if (imfsample->numimages == 1) {
 	imfsample_add_imf(imfsample, imfname);
 	return;

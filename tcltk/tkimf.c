@@ -740,6 +740,8 @@ tk_find_imf(const char *name)
     ImageFamily *imf;
     Tk_Window tkwin;
 
+    if (empty_string(name))
+      return NULL;
     for (i = 0; i < numtkimages; ++i)
       if (strcmp(tkimages[i]->name, name) == 0)
 	return tkimages[i];

@@ -155,6 +155,7 @@ extern void net_toggle_user_at(int u, int x, int y);
 
 extern int send_join(const char *str);
 extern void receive_data(int timeout, int lim);
+extern void receive_packet(int id, char *buf);
 extern int host_the_game(char *hostport);
 extern int try_join_game(char *hostport);
 extern void net_save_game(char *fname);
