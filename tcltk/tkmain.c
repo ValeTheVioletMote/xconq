@@ -233,6 +233,11 @@ TclCmdFn imfsample_cmd;
 
 TclCmdFn tk_withdraw_window;
 
+#ifdef UNIX
+TclCmdFn tk_monitor_at;
+TclCmdFn tk_pointer_monitor;
+#endif
+
 void update_mouseover(Map *map, int rawx, int rawy);
 
 /* Declarations of local functions. */
@@ -430,6 +435,10 @@ initial_ui_init(void)
     tcl_cmd("set_want_to_exit", tk_set_want_to_exit);
     tcl_cmd("exit_xconq", tk_exit_xconq);
     tcl_cmd("withdraw_window", tk_withdraw_window);
+#ifdef UNIX
+    tcl_cmd("xconq_monitor_at", tk_monitor_at);
+    tcl_cmd("xconq_pointer_monitor", tk_pointer_monitor);
+#endif
 
     tkwin = Tk_MainWindow(interp);
 

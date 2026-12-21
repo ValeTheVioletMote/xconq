@@ -2,9 +2,9 @@ name: Modern Tcl/Tk CI
 
 on:
   push:
-    branches: [ "modernize" ]
+    branches: [ "remaster" ]
   pull_request:
-    branches: [ "modernize" ]
+    branches: [ "remaster" ]
   workflow_dispatch:
 
 jobs:
@@ -29,8 +29,8 @@ jobs:
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates git \
             tcl-dev tk-dev tcl9.0-dev tk9.0-dev libtommath-dev \
-            libx11-dev libxext-dev libxmu-dev libxaw7-dev \
-            xvfb xauth xdotool x11-utils
+            libx11-dev libxext-dev libxmu-dev libxaw7-dev libxrandr-dev \
+            xvfb xauth xdotool x11-utils x11-xserver-utils
       - uses: actions/checkout@v4
       - name: Configure (${{ matrix.name }})
         run: |

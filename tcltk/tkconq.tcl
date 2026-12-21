@@ -382,7 +382,12 @@ proc create_newgame_window {} {
     bind .newgame <q> { .newgame.bottom.quit flash; exit_xconq }
     bind .newgame <Q> { .newgame.bottom.quit flash; exit_xconq }
 
-     center_on_screen .newgame
+    bind .newgame <Configure> {
+	if { "%W" == ".newgame" } {
+	    remember_window_monitor .newgame
+	}
+    }
+    center_on_screen .newgame
 }
 
 proc add_splash_screen_dialog_items {} {
@@ -1698,6 +1703,7 @@ proc set_players {} {
     if { !"[ winfo exists .newgame ]" } {
 	return
     }
+    remember_window_monitor .newgame
     launch_game
 }
 
@@ -2230,24 +2236,17 @@ proc create_map_window { mapn } {
 
     set_options_from_prefs $map
 
-    # Set the main window to take up most of the screen.
+    # Set the main window to take up most of the active monitor/screen,
+    # and keep it positioned entirely within that monitor.
 
-    set mainwid [ winfo screenwidth . ]
-    set mainhgt [ winfo screenheight . ]
+    set monitor [active_monitor_geometry]
+    lassign $monitor monx mony monw monh
+    set mainwid [expr { max(1, int(0.95 * $monw)) }]
+    set mainhgt [expr { max(1, int(0.90 * $monh)) }]
 
-    set mainwid [ expr int(0.95 * $mainwid) ]
-    set mainhgt [ expr int(0.90 * $mainhgt) ]
-
-    set geomspec ""
-    set geomspec [ append geomspec $mainwid "x" $mainhgt ]
-
-    # Under MacOS and Windows we also need to set the correct offset.
-    if { "$tcl_platform(platform)" == "macintosh" } {
-    	set geomspec [ append geomspec "+0+20" ]
-    }
-    if { "$tcl_platform(platform)" == "windows" } {
-    	set geomspec [ append geomspec "+0+0" ]
-    }
+    set mapx [expr { $monx + ($monw - $mainwid) / 2 }]
+    set mapy [expr { $mony + ($monh - $mainhgt) / 2 }]
+    set geomspec "${mainwid}x${mainhgt}+${mapx}+${mapy}"
     
     wm geometry $map $geomspec
 
@@ -2827,7 +2826,9 @@ proc layout_side_list { map } {
     if { $srw <= 1 } {
 	set srw [winfo width $sidelist]
     }
-    set mainhgt [expr { int(0.90 * [winfo screenheight .]) }]
+    set monitor [active_monitor_geometry]
+    set monh [lindex $monitor 3]
+    set mainhgt [expr { int(0.90 * $monh) }]
     set limith [expr { ($mainhgt * 40) / 100 }]
     if { $sy > $limith } {
 	set actualh $limith
@@ -6243,8 +6244,14 @@ proc layout_help_dialog {} {
     set txt .help.bot.t.txt
     set base_width 60
     set base_height 30
-    set maxw [expr { int(0.95 * [winfo screenwidth .help]) }]
-    set maxh [expr { int(0.90 * [winfo screenheight .help]) }]
+    set monitor [window_monitor_geometry .help]
+    if { $monitor == "" } {
+	set monitor [active_monitor_geometry]
+    }
+    set monw [lindex $monitor 2]
+    set monh [lindex $monitor 3]
+    set maxw [expr { int(0.95 * $monw) }]
+    set maxh [expr { int(0.90 * $monh) }]
 
     $txt config -width $base_width -height $base_height
     update idletasks
@@ -7937,6 +7944,113 @@ proc find_image_filename { name } {
     return ""
 }
 
+# Monitor geometry helpers.  On X11 these query the RandR monitor layout
+# (through C helpers); other platforms and failed queries fall back to the
+# full screen.  Geometry lists are {x y width height} in root coordinates.
+
+set xconq_active_monitor ""
+
+proc valid_monitor_geometry { geom } {
+    if { [llength $geom] != 4 } {
+	return 0
+    }
+    foreach val $geom {
+	if { ![string is integer -strict $val] } {
+	    return 0
+	}
+    }
+    set w [lindex $geom 2]
+    set h [lindex $geom 3]
+    return [expr { $w > 0 && $h > 0 }]
+}
+
+proc fallback_monitor_geometry {} {
+    return [list 0 0 [winfo screenwidth .] [winfo screenheight .]]
+}
+
+proc monitor_at_point { x y } {
+    set geom [fallback_monitor_geometry]
+    if { ![catch { set raw [xconq_monitor_at $x $y] }] } {
+	if { [valid_monitor_geometry $raw] } {
+	    set geom $raw
+	}
+    }
+    return $geom
+}
+
+proc pointer_monitor_geometry {} {
+    set geom [fallback_monitor_geometry]
+    if { ![catch { set raw [xconq_pointer_monitor] }] } {
+	if { [valid_monitor_geometry $raw] } {
+	    set geom $raw
+	}
+    }
+    return $geom
+}
+
+proc window_monitor_geometry { win } {
+    if { ![winfo exists $win] || ![winfo ismapped $win] } {
+	return ""
+    }
+    set w [winfo width $win]
+    set h [winfo height $win]
+    if { $w <= 1 || $h <= 1 } {
+	return ""
+    }
+    set cx [expr { [winfo rootx $win] + $w / 2 }]
+    set cy [expr { [winfo rooty $win] + $h / 2 }]
+    return [monitor_at_point $cx $cy]
+}
+
+proc remember_window_monitor { win } {
+    global xconq_active_monitor
+    set geom [window_monitor_geometry $win]
+    if { $geom != "" } {
+	set xconq_active_monitor $geom
+    }
+}
+
+proc active_monitor_geometry {} {
+    global xconq_active_monitor nummaps map_widget
+
+    # Prefer the monitor of an existing mapped map window.
+    if { [info exists nummaps] && $nummaps > 0 } {
+	for { set i 1 } { $i <= $nummaps } { incr i } {
+	    if { [info exists map_widget($i)] } {
+		set geom [window_monitor_geometry $map_widget($i)]
+		if { $geom != "" } {
+		    set xconq_active_monitor $geom
+		    return $geom
+		}
+	    }
+	}
+    }
+    if { [valid_monitor_geometry $xconq_active_monitor] } {
+	return $xconq_active_monitor
+    }
+    set xconq_active_monitor [pointer_monitor_geometry]
+    return $xconq_active_monitor
+}
+
+proc clamp_to_monitor { x y w h geom } {
+    lassign $geom mx my mw mh
+    if { $x < $mx } {
+	set x $mx
+    }
+    if { $y < $my } {
+	set y $my
+    }
+    set maxx [expr { $mx + $mw - $w }]
+    set maxy [expr { $my + $mh - $h }]
+    if { $maxx >= $mx && $x > $maxx } {
+	set x $maxx
+    }
+    if { $maxy >= $my && $y > $maxy } {
+	set y $maxy
+    }
+    return [list $x $y]
+}
+
 # This procedure will center win above the current map 2/5 from the top. 
 # The window should be withdrawn before calling the procedure to prevent 
 # it from bouncing around when the geometry is updated.
@@ -7954,8 +8068,14 @@ proc center_above_curmap { win } {
     # Update window size before recentering while still invisible.
     update idletasks
     # Center win above the current map.
-    set x [ expr { [ winfo x $map ] + [ winfo width $map ] / 2 - [ winfo reqwidth $win ] / 2 } ]
-    set y [ expr { [ winfo y $map ] + [ winfo height $map ] * 2 / 5 - [ winfo reqheight $win ] * 2 / 5 } ]
+    set x [ expr { [ winfo rootx $map ] + [ winfo width $map ] / 2 - [ winfo reqwidth $win ] / 2 } ]
+    set y [ expr { [ winfo rooty $map ] + [ winfo height $map ] * 2 / 5 - [ winfo reqheight $win ] * 2 / 5 } ]
+    set monitor [window_monitor_geometry $map]
+    if { $monitor == "" } {
+	set monitor [active_monitor_geometry]
+    }
+    foreach { x y } [clamp_to_monitor $x $y \
+	    [winfo reqwidth $win] [winfo reqheight $win] $monitor] break
     wm geometry $win "+$x+$y"
     # Finally make the window visible in its new position.
     wm deiconify $win
@@ -7967,15 +8087,23 @@ proc center_on_screen { win } {
 
     # Update window size before recentering while still invisible.
     update idletasks
-    # Center win on the main screen.
-    set x [ expr { [ winfo screenwidth . ] / 2 - [ winfo reqwidth $win ] / 2 } ]
-    set y [ expr { [ winfo screenheight . ] * 2 / 5 - [ winfo reqheight $win ] * 2 / 5 } ]
+    # Center win on the active monitor rather than the whole X screen.
+    set monitor [window_monitor_geometry $win]
+    if { $monitor == "" } {
+	set monitor [active_monitor_geometry]
+    }
+    lassign $monitor mx my mw mh
+    set reqw [winfo reqwidth $win]
+    set reqh [winfo reqheight $win]
+    set x [ expr { $mx + ($mw - $reqw) / 2 } ]
+    set y [ expr { $my + ($mh - $reqh) * 2 / 5 } ]
+    foreach { x y } [clamp_to_monitor $x $y $reqw $reqh $monitor] break
     wm geometry $win "+$x+$y"
     # Finally make the window visible in its new position.
     wm deiconify $win
     focus -force $win
     update idletasks
-}    
+}
 
 proc bring_to_front { win } {
     
