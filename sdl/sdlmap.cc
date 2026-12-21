@@ -286,7 +286,7 @@ draw_map_overhead(Map *map)
 	    }
 #endif
 	    draw_terrain_row(map, x1, y, len);
-	    if (between(4, map->vp->power, 6) && 1/*mapw->draw_transitions*/) {
+	    if (map->vp->power >= MIN_DETAIL_POWER && 1/*mapw->draw_transitions*/) {
 		draw_terrain_transitions(map, x1, y, len);
 	    }
 	}
@@ -294,7 +294,7 @@ draw_map_overhead(Map *map)
 	   before linear terrains, so they don't get obscured by the
 	   grid. */
 	if (map->vp->draw_grid
-	    && between(4, map->vp->power, 6)) {
+	    && map->vp->power >= MIN_DETAIL_POWER) {
 	    for (y = vyhi; y >= vylo; --y) {
 		if (!compute_x1_len(map->vp, vx, vylo, y, &x1, &len))
 		  continue;
@@ -330,7 +330,7 @@ draw_map_overhead(Map *map)
 	/* Fuzz out the edges of the known area. */
 	if (!map->vp->show_all
 	    && !g_terrain_seen()  /* (should look at count of unseen cells) */
-	    && between(4, map->vp->power, 6))
+	    && map->vp->power >= MIN_DETAIL_POWER)
 	  draw_unseen_fuzz(mapw, vx, vyhi, vylo);
 #endif
     }
@@ -591,7 +591,7 @@ cell_drawing_info(Map *map, int x, int y, int *colorp, int *overp)
 	      *color2p = ui->whitecolor;
 	}
 #endif
-	rslt = (map->vp->power >= 3 ? usepictures : useblocks);
+	rslt = (map->vp->power >= MIN_POLYGON_POWER ? usepictures : useblocks);
     } else {
 	*colorp = -1;
 	*overp = 0;
@@ -733,7 +733,7 @@ draw_borders(Map *map, int vx, int vyhi, int vylo, int b)
 
     timg = (ui->best_timages[power])[b];
     if (1 /*!map->draw_lines*/
-	&& between(4, power, 6)
+	&& power >= MIN_DETAIL_POWER
 	&& timg->isborder
 	&& timg->subimages != NULL) {
 	/* We want to draw individual images for border segments. */
@@ -909,7 +909,7 @@ draw_connections(Map *map, int vx, int vyhi, int vylo, int c)
 		   border drawing, the two algorithms are so similar it's
 		   not worth writing a different loop for each case. */
 		if (1 /*!map->draw_lines*/
-		    && between(4, power, 6)
+		    && power >= MIN_DETAIL_POWER
 		    && timg->isconnection
 		    && timg->subimages != NULL) {
 		    subimg = timg->subimages[bitmask];
@@ -960,7 +960,7 @@ draw_connections_iso(Map *map, int x, int y, int c)
 	timg = best_image(ui->timages[c], hh, hw - hw / 4);
 #if 0
 	if (map->draw_lines
-	    || !between(4, power, 6)
+	    || power < MIN_DETAIL_POWER
 	    || !timg->isconnection
 	    || timg->subimages == NULL) {
 	    wid2 = wid / 2;
@@ -977,7 +977,7 @@ draw_connections_iso(Map *map, int x, int y, int c)
 	   drawing, the two algorithms are so similar it's not worth
 	   writing a different loop for each case. */
 	if (!map->draw_lines
-	    && between(4, power, 6)
+	    && power >= MIN_DETAIL_POWER
 	    && timg->isconnection
 	    && timg->subimages != NULL) {
 	    bitmask2 = 0;

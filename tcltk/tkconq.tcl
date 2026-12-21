@@ -17,6 +17,104 @@ set pathlist [ split [ xconq_library_paths ] ";" ]
 lappend auto_path [file join [file dirname [info script]] BWidget]
 package require BWidget
 
+# Scale the interface to the active monitor.  Tk point fonts follow
+# [tk scaling], but many widget dimensions are explicit pixels, so keep a
+# matching factor for those as well.  The baseline is a 1920x1080 display;
+# an existing desktop DPI scaling setting is never reduced.
+proc init_ui_scale {} {
+    global ui_scale default_zoom_power xconq_active_monitor
+
+    set mw [winfo screenwidth .]
+    set mh [winfo screenheight .]
+    if { ![catch { set raw [xconq_pointer_monitor] }] } {
+	if { [llength $raw] == 4 && \
+		![catch { lassign $raw x y rawmw rawh }] && \
+		[string is integer -strict $rawmw] && \
+		[string is integer -strict $rawh] && \
+		$rawmw > 0 && $rawh > 0 } {
+	    set mw $rawmw
+	    set mh $rawh
+	    set xconq_active_monitor [list $x $y $rawmw $rawh]
+	}
+    }
+
+    # Make Tk apply desktop DPI/window scale configuration when present.
+    catch { ::tk::ScalingPct }
+    set reported [expr { [tk scaling] * 0.75 }]
+    set res_scale [expr { min($mw / 1920.0, $mh / 1080.0) }]
+    if { $res_scale < 1.0 } {
+	set res_scale 1.0
+    }
+    if { $res_scale > 3.0 } {
+	set res_scale 3.0
+    }
+    set scale [expr { max(1.0, $reported, $res_scale) }]
+    if { [info exists ::env(XCONQ_UI_SCALE)] } {
+	set override [string trim $::env(XCONQ_UI_SCALE)]
+	if { [string is double -strict $override] && $override > 0.0 } {
+	    set scale $override
+	}
+    }
+    if { $scale > 3.0 } {
+	set scale 3.0
+    }
+    set ui_scale $scale
+    tk scaling [expr { $scale * 4.0 / 3.0 }]
+    catch { set_ui_scale $scale }
+    if { $scale >= 1.75 } {
+	set default_zoom_power 10
+    } elseif { $scale >= 1.25 } {
+	set default_zoom_power 9
+    } else {
+	set default_zoom_power 8
+    }
+}
+
+proc ui_px { value } {
+    return [expr { int(round($::ui_scale * $value)) }]
+}
+
+proc ui_bitmap { name } {
+    if { $::ui_scale > 1.1 } {
+	return "${name}_ui"
+    }
+    return $name
+}
+
+# Scale a photo image to the current interface factor.  Small rational
+# factors are approximated exactly (for example 4/3 at 2560x1440) so the
+# splash and game previews stay crisp enough without depending on an
+# external image tool.
+proc scale_photo { src dst } {
+    set scale $::ui_scale
+    if { $scale <= 1.05 } {
+	$dst copy $src
+	return
+    }
+    set bestp [expr { int(round($scale)) }]
+    set bestq 1
+    set besterr [expr { abs($bestp - $scale) }]
+    for { set q 2 } { $q <= 4 } { incr q } {
+	set p [expr { int(round($scale * $q)) }]
+	set err [expr { abs(double($p) / $q - $scale) }]
+	if { $err < $besterr } {
+	    set bestp $p
+	    set bestq $q
+	    set besterr $err
+	}
+    }
+    if { $bestq == 1 } {
+	$dst copy $src -zoom $bestp $bestp
+    } else {
+	image create photo _ui_photo_tmp
+	_ui_photo_tmp copy $src -zoom $bestp $bestp
+	$dst copy _ui_photo_tmp -subsample $bestq $bestq
+	image delete _ui_photo_tmp
+    }
+}
+
+init_ui_scale
+
 # The regular background color.
 #set bgcolor LemonChiffon
 set bgcolor LightGray
@@ -50,8 +148,8 @@ set ncolor LightSkyBlue1
 
 set lineheight 5
 
-set utype_icon_size 32
-set mtype_icon_size 16
+set utype_icon_size [ui_px 32]
+set mtype_icon_size [ui_px 16]
 
 # This flag is 1 if map displays are to use double-buffering for drawing.
 
@@ -215,7 +313,8 @@ set imagery_option_names(transitions) "Terrain Transitions"
 
 # Set some defaults that should be nonzero if no preferences found.
 
-set prefs(power) 5
+set max_zoom_power [max_map_power]
+set prefs(power) $default_zoom_power
 set prefs(meridian_interval) 600
 
 # (should handle case of non-availability)
@@ -234,9 +333,9 @@ if { "$tcl_platform(platform)" == "unix" } {
 	set prefs(font_family) helvetica
 	set prefs(font_size) 12
 	set prefs(joinhost) localhost
-	set scrollb 2
-	set listb 2
-	set textb 2
+	set scrollb [ui_px 2]
+	set listb [ui_px 2]
+	set textb [ui_px 2]
 }
 
 if { "$tcl_platform(platform)" == "macintosh" } {
@@ -251,8 +350,8 @@ if { "$tcl_platform(platform)" == "macintosh" } {
 	# MacTCL doesn't understand what "localhost" is.
 	set prefs(joinhost) 127.0.0.1
 	set scrollb 0
-	set listb 2
-	set textb 2
+	set listb [ui_px 2]
+	set textb [ui_px 2]
 }
 
 if { "$tcl_platform(platform)" == "windows" } {
@@ -267,8 +366,8 @@ if { "$tcl_platform(platform)" == "windows" } {
 	# WinTCL doesn't understand what "127.0.0.1" is.
 	set prefs(joinhost) localhost
 	set scrollb 0
-	set listb 2
-	set textb 2
+	set listb [ui_px 2]
+	set textb [ui_px 2]
 }
 
 set prefs(joinport) 3075
@@ -329,7 +428,7 @@ proc create_newgame_window {} {
     # anything, not that scrollbars are a nice solution).  This shows
     # up in the variants dialog if the user has an 18 point font in
     # .Xdefaults, for example.
-    frame .newgame.top -width 500 -height 370
+    frame .newgame.top -width [ui_px 500] -height [ui_px 370]
     if { $debug } {
 	.newgame.top config -bg green
     } else {
@@ -343,9 +442,9 @@ proc create_newgame_window {} {
     frame .newgame.bottom -bg $bgcolor
     pack .newgame.bottom -side bottom -fill both
     frame .newgame.bottom.dummy -bg $bgcolor
-    pack .newgame.bottom.dummy -side left -padx 1
+    pack .newgame.bottom.dummy -side left -padx [ui_px 1]
     frame .newgame.bottom.dummy2 -bg $bgcolor
-    pack .newgame.bottom.dummy2 -side right -padx 1
+    pack .newgame.bottom.dummy2 -side right -padx [ui_px 1]
  
    button .newgame.bottom.b1 -width 10 -height 2 -text "New Game" -font $boldfont \
 	    -command { popup_game_dialog } -default active \
@@ -364,7 +463,7 @@ proc create_newgame_window {} {
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     pack .newgame.bottom.b1 .newgame.bottom.b2 .newgame.bottom.connect \
-	    .newgame.bottom.quit -side left -padx 4 -pady 6
+	    .newgame.bottom.quit -side left -padx [ui_px 4] -pady [ui_px 6]
 
     bind .newgame <Key> {  
     	if {"%K" == "Escape"} { 
@@ -398,20 +497,29 @@ proc add_splash_screen_dialog_items {} {
 
     frame .newgame.top.frame -bg $bgcolor
     pack .newgame.top.frame -side top -fill both
-    canvas .newgame.top.frame.splash -width 500 -height 304 \
-    	-bg $bgcolor -highlightbackground $hbcolor -borderwidth 1 -relief solid
-    pack .newgame.top.frame.splash -side top -anchor nw -padx 4 -pady 4
+    canvas .newgame.top.frame.splash -width [ui_px 500] -height [ui_px 304] \
+        -bg $bgcolor -highlightbackground $hbcolor -borderwidth [ui_px 1] -relief solid
+    pack .newgame.top.frame.splash -side top -anchor nw -padx [ui_px 4] -pady [ui_px 4]
     set splashname [ find_image_filename "splash.gif" ]
     # Only try to create the image if we found the file.
     if { "$splashname" != "" } {
-    	image create photo splash -file $splashname -width 500 -height 320 
-	.newgame.top.frame.splash create image 0 5 -image splash -anchor nw
+	image create photo splash_src -file $splashname
+	image create photo splash
+	scale_photo splash_src splash
+	image delete splash_src
+	set sw [image width splash]
+	set sh [image height splash]
+	.newgame.top.frame.splash config \
+		-width [expr { $sw + [ui_px 2] }] \
+		-height [expr { $sh + [ui_px 2] }]
+	.newgame.top.frame.splash create image 0 0 -image splash -anchor nw
+	.newgame.top config -width [expr { $sw + [ui_px 16] }]
     }
 
     label .newgame.top.version -text "Version [ version_string ]" -font $stdfont -bg $bgcolor -fg $fgcolor
-    pack .newgame.top.version -side top -padx 4 -anchor nw
+    pack .newgame.top.version -side top -padx [ui_px 4] -anchor nw
     label .newgame.top.copyright -text [ copyright_string ] -font $stdfont -bg $bgcolor -fg $fgcolor
-    pack .newgame.top.copyright -side top -padx 4 -anchor nw
+    pack .newgame.top.copyright -side top -padx [ui_px 4] -anchor nw
 }
 
 proc remove_splash_screen_dialog_items {} {
@@ -471,25 +579,25 @@ proc add_new_game_dialog_items {} {
 
     # The right side displays info about the selected game.
 
-    frame .newgame.top.right -bg $bgcolor -width 260
+    frame .newgame.top.right -bg $bgcolor -width [ui_px 260]
     pack .newgame.top.right -side right -fill y
     pack propagate .newgame.top.right false
 
     # (should have a cool gif here instead)
     # label .newgame.top.right.banner -text Xconq -font $titlefont -bg $bgcolor -fg $fgcolor
-    # pack .newgame.top.right.banner -side top -fill x -padx 12 -pady 4
+    # pack .newgame.top.right.banner -side top -fill x -padx [ui_px 12] -pady [ui_px 4]
 
-    canvas .newgame.top.right.preview -width 240 -height 160 \
-	-borderwidth 2 -relief sunken -bg $bgcolor -highlightbackground $hbcolor
-    .newgame.top.right.preview create text 120 85 -tag label -anchor c -fill $fgcolor
-    pack .newgame.top.right.preview -side top -padx 6 -pady 6 -expand false
+    canvas .newgame.top.right.preview -width [ui_px 240] -height [ui_px 160] \
+	-borderwidth [ui_px 2] -relief sunken -bg $bgcolor -highlightbackground $hbcolor
+    .newgame.top.right.preview create text [ui_px 120] [ui_px 85] -tag label -anchor c -fill $fgcolor
+    pack .newgame.top.right.preview -side top -padx [ui_px 6] -pady [ui_px 6] -expand false
     pack propagate .newgame.top.right.preview false
 
     label .newgame.top.right.version -text "??version??" -font $boldfont -bg $bgcolor -fg $fgcolor
-    pack .newgame.top.right.version -side top -fill x -padx 6 -pady 0
+    pack .newgame.top.right.version -side top -fill x -padx [ui_px 6] -pady 0
 
     frame .newgame.top.right.blurb -relief sunken -borderwidth $textb -bg $bgcolor
-    pack .newgame.top.right.blurb -side top -fill x -padx 10 -pady 0
+    pack .newgame.top.right.blurb -side top -fill x -padx [ui_px 10] -pady 0
 
     text .newgame.top.right.blurb.t -width 40 -height 10 -wrap word -font $stdfont \
     	-bg $lcolor -highlightbackground $lcolor -fg $fgcolor -relief flat
@@ -503,16 +611,16 @@ proc add_new_game_dialog_items {} {
 	    -variable list_all_games -command { fill_new_game_list } \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -selectcolor $scolor -fg $fgcolor -activeforeground $afcolor
-    pack .newgame.top.left.listall -side bottom -anchor w -pady 3 -padx 12
+    pack .newgame.top.left.listall -side bottom -anchor w -pady [ui_px 3] -padx [ui_px 12]
 
     frame .newgame.top.left.f -bg $bgcolor
-    pack .newgame.top.left.f -side top -expand true -fill both -padx 8 -pady 8
+    pack .newgame.top.left.f -side top -expand true -fill both -padx [ui_px 8] -pady [ui_px 8]
 
     listbox .newgame.top.left.f.games -selectmode browse -width 30 -font $bigfont \
 	    -yscrollcommand ".newgame.top.left.f.yscroll set" \
 	    -relief sunken -borderwidth $listb -bg $lcolor -fg $fgcolor
     scrollbar .newgame.top.left.f.yscroll -orient vert \
-	    -command ".newgame.top.left.f.games yview" -width 16 -borderwidth $scrollb \
+	    -command ".newgame.top.left.f.games yview" -width [ui_px 16] -borderwidth $scrollb \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     pack .newgame.top.left.f.yscroll -side right -fill y
     pack .newgame.top.left.f.games -side left -expand true -fill y
@@ -577,13 +685,13 @@ proc layout_new_game_dialog {} {
     }
     update idletasks
     set right .newgame.top.right
-    set needw [expr { max(260, [winfo reqwidth $right.version] + 12) }]
+    set needw [expr { max([ui_px 260], [winfo reqwidth $right.version] + [ui_px 12]) }]
     if { [winfo width $right] == $needw } {
 	return
     }
     set leftw [winfo width .newgame.top.left]
     $right config -width $needw
-    set topw [expr { max(500, $leftw + $needw) }]
+    set topw [expr { max([ui_px 500], $leftw + $needw) }]
     .newgame.top config -width $topw
     update idletasks
 }
@@ -635,19 +743,24 @@ proc select_game {} {
     if { "$picname" != "" } {
     	if { [ lsearch $names "preview" ] != -1 } {
     		image delete preview
-    		.newgame.top.right.preview config -width 0 -height 0
+            .newgame.top.right.preview config -width [ui_px 0] -height [ui_px 0]
     	}
-    	image create photo preview -file $picname
+	image create photo preview_src -file $picname
+	image create photo preview
+	scale_photo preview_src preview
+	image delete preview_src
     	set w [ image width preview ]
-    	if { $w > 240 } { set w 240 }
+        set maxw [ui_px 240]
+        set maxh [ui_px 160]
+        if { $w > $maxw } { set w $maxw }
     	set h [ image height preview ]
-    	if { $h > 160 } { set h 160 }
+        if { $h > $maxh } { set h $maxh }
     	.newgame.top.right.preview config -width $w -height $h
-	.newgame.top.right.preview create image 5 5 -image preview -anchor nw
+	.newgame.top.right.preview create image [ui_px 5] [ui_px 5] -image preview -anchor nw
     	.newgame.top.right.preview itemconfig label -text ""
     } elseif { [ lsearch $names "preview" ] != -1 } {
     	image delete preview
-    	.newgame.top.right.preview config -width 240 -height 160
+        .newgame.top.right.preview config -width [ui_px 240] -height [ui_px 160]
     	.newgame.top.right.preview itemconfig label -text "No picture available"
     }
     set version "$game_title($i) $game_version($i)"
@@ -718,7 +831,7 @@ proc popup_variants_dialog {} {
     
     #Make more room already here which is needed in the player list.
     # (this is for players thast bypassed the New Game dialog).
-    .newgame.top config -width 500 -height 500
+    .newgame.top config -width [ui_px 500] -height [ui_px 500]
 
     add_variants_dialog_items
     .newgame.bottom.b1 config -text "OK" -command { set_variants }
@@ -762,17 +875,17 @@ proc add_variants_dialog_items {} {
 	    -text "Setup Variants for $selected_game_title" \
 	    -font $titlefont -bg $bgcolor -fg $fgcolor
     }
-    pack .newgame.top.header -side top -pady 6
+    pack .newgame.top.header -side top -pady [ui_px 6]
 
     if { !"[ winfo exists .newgame.top.vhelp ]" } {
-	frame .newgame.top.vhelp -height 50 -relief sunken -borderwidth $textb \
+	frame .newgame.top.vhelp -height [ui_px 50] -relief sunken -borderwidth $textb \
 	-bg $bgcolor
 	pack propagate .newgame.top.vhelp false
 	text .newgame.top.vhelp.text -wrap word -font $stdfont -state disabled \
 	-bg $lcolor -highlightbackground $lcolor -fg $fgcolor -relief flat
 	pack .newgame.top.vhelp.text -side top -fill both
     }
-    pack .newgame.top.vhelp -side bottom -fill x -padx 10 -pady 10
+    pack .newgame.top.vhelp -side bottom -fill x -padx [ui_px 10] -pady [ui_px 10]
 
     if { !"[ winfo exists .newgame.top.checks ]" } {
 	frame .newgame.top.checks -bg $bgcolor
@@ -793,7 +906,7 @@ proc add_variants_dialog_items {} {
 		    -bg $bgcolor -highlightbackground $bgcolor \
 		    -activebackground $abcolor -selectcolor $scolor \
 		    -fg $fgcolor -activeforeground $afcolor 
-		grid .newgame.top.checks.v$v -sticky w -padx 10 -pady 2 \
+		grid .newgame.top.checks.v$v -sticky w -padx [ui_px 10] -pady [ui_px 2] \
 		    -column $col -row $row
 		bind .newgame.top.checks.v$v <Enter> \
 			[ list show_variant_help $v ]
@@ -811,12 +924,12 @@ proc add_variants_dialog_items {} {
 		 -command { popup_world_size_dialog } -font $boldfont \
 		 -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		 -fg $fgcolor -activeforeground $afcolor
-	pack .newgame.top.buttons.worldsize -side top -anchor c -padx 20 -pady 10
+	pack .newgame.top.buttons.worldsize -side top -anchor c -padx [ui_px 20] -pady [ui_px 10]
 	button .newgame.top.buttons.realtime -width 11 -text "Real Time..." \
 		-command { popup_real_time_dialog } -font $boldfont \
 	    	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    	-fg $fgcolor -activeforeground $afcolor
-	pack .newgame.top.buttons.realtime -side top -anchor c -padx 20 -pady 10
+	pack .newgame.top.buttons.realtime -side top -anchor c -padx [ui_px 20] -pady [ui_px 10]
 	if { !$vary_world_size } {
 	    .newgame.top.buttons.worldsize config -state disabled
 	}
@@ -883,7 +996,7 @@ proc popup_world_size_dialog {} {
     add_world_size_dialog_items
     .newgame.bottom.b1 config -text "OK" \
 	    -command { world_size_ok_cmd }
-    .newgame.bottom.b2 config -text "Cancel" -state normal -borderwidth 2 \
+    .newgame.bottom.b2 config -text "Cancel" -state normal -borderwidth [ui_px 2] \
 	    -command { world_size_cancel_cmd }
 
     bind .newgame <Key> {  
@@ -902,7 +1015,7 @@ proc add_world_size_dialog_items {} {
     global bgcolor hbcolor fgcolor afcolor stdfont boldfont
 
     if { !"[ winfo exists .newgame.top.world ]" } {
-	canvas .newgame.top.world -width 370 -height 240 -bg gray \
+	canvas .newgame.top.world -width [ui_px 370] -height [ui_px 240] -bg gray \
 	-bg $bgcolor -highlightbackground $hbcolor
 	set wtop [ expr 120 - 60 ]
 	set wbot [ expr 120 + 60 ]
@@ -910,7 +1023,7 @@ proc add_world_size_dialog_items {} {
 	set wright [ expr 190 + $new_circumference / 2 ]
 	.newgame.top.world create rect $wleft $wtop $wright $wbot -fill white \
 	    -outline $fgcolor
-	.newgame.top.world create line $wleft 120 $wright 120 -fill $fgcolor
+	.newgame.top.world create line $wleft [ui_px 120] $wright [ui_px 120] -fill $fgcolor
 	set atop [ expr 120 - $new_height / 2 ]
 	set abot [ expr 120 + $new_height / 2 ]
 	set aleft [ expr 190 - $new_width / 2 ]
@@ -921,7 +1034,7 @@ proc add_world_size_dialog_items {} {
 	    # (should draw hexagon)
 	}
     }
-    pack .newgame.top.world -side top -padx 10 -pady 10
+    pack .newgame.top.world -side top -padx [ui_px 10] -pady [ui_px 10]
 
     if { !"[ winfo exists .newgame.top.sizes ]" } {
 	frame .newgame.top.sizes
@@ -980,7 +1093,7 @@ proc popup_real_time_dialog {} {
     add_real_time_dialog_items
     .newgame.bottom.b1 config -text "OK" \
 	    -command { real_time_ok_cmd }
-    .newgame.bottom.b2 config -text "Cancel" -state normal -borderwidth 2 \
+    .newgame.bottom.b2 config -text "Cancel" -state normal -borderwidth [ui_px 2] \
 	    -command { real_time_cancel_cmd }
 
     bind .newgame <Key> {  
@@ -1020,11 +1133,11 @@ proc add_real_time_dialog_items {} {
 	$base.fperturn_m insert end [ expr $new_time_per_turn / 60 ]
 	$base.fperturn_s insert end [ expr $new_time_per_turn % 60 ]
 	grid $base.lforgame $base.fforgame_m $base.lforgame2 $base.fforgame_s \
-		-sticky news -pady 10
+		-sticky news -pady [ui_px 10]
 	grid $base.lperside $base.fperside_m $base.lperside2 $base.fperside_s \
-		-sticky news -pady 10
+		-sticky news -pady [ui_px 10]
 	grid $base.lperturn $base.fperturn_m $base.lperturn2 $base.fperturn_s \
-		-sticky news -pady 10
+		-sticky news -pady [ui_px 10]
     }
     pack .newgame.top.times -side top -fill both -expand true
 }
@@ -1106,8 +1219,8 @@ proc layout_player_list {} {
     # reflect the widgets that were just configured.
     update idletasks
 
-    set side_x 40
-    set gap 8
+    set side_x [ui_px 40]
+    set gap [ui_px 8]
     array set colw [list \
 	    side [font measure $titlefont "Side"] \
 	    player [font measure $titlefont "Player"] \
@@ -1140,31 +1253,36 @@ proc layout_player_list {} {
     # become unnecessarily narrow with the default font, but expand any
     # column whose actual contents need more room.
     set side_step [expr { $colw(side) + $gap }]
-    if { $side_step < 136 } {
-	set side_step 136
+    set min_side_step [ui_px 136]
+    if { $side_step < $min_side_step } {
+	set side_step $min_side_step
     }
     set player_x [expr { $side_x + $side_step }]
     set player_step [expr { $colw(player) + $gap }]
-    if { $player_step < 94 } {
-	set player_step 94
+    set min_player_step [ui_px 94]
+    if { $player_step < $min_player_step } {
+	set player_step $min_player_step
     }
     set ai_x [expr { $player_x + $player_step }]
     set ai_step [expr { $colw(aitype) + $gap }]
-    if { $ai_step < 76 } {
-	set ai_step 76
+    set min_ai_step [ui_px 76]
+    if { $ai_step < $min_ai_step } {
+	set ai_step $min_ai_step
     }
     set adv_x [expr { $ai_x + $ai_step }]
-    set innerwidth [expr { $adv_x + $colw(advantage) + 6 }]
-    set maxwidth [expr { $innerwidth + 10 }]
+    set innerwidth [expr { $adv_x + $colw(advantage) + [ui_px 6] }]
+    set maxwidth [expr { $innerwidth + [ui_px 10] }]
 
     # Leave enough vertical room for the row font; larger fonts
     # otherwise draw through the row outline and get clipped.
     set bf_ascent [font metrics $bigfont -ascent]
     set bf_descent [font metrics $bigfont -descent]
     set bf_height [expr { $bf_ascent + $bf_descent }]
-    set setuplineheight [expr { max(30, $bf_height + 6) }]
-    set innerheight [expr { $setuplineheight - 1 }]
-    set emblem_y [expr { max(4, 4 + ($bf_height - 16) / 2) }]
+    set minrowheight [ui_px 30]
+    set setuplineheight [expr { max($minrowheight, $bf_height + [ui_px 6]) }]
+    set innerheight [expr { $setuplineheight - [ui_px 1] }]
+    set emblemh [ui_px 16]
+    set emblem_y [expr { max([ui_px 4], [ui_px 4] + ($bf_height - $emblemh) / 2) }]
 
     # Size the scrollable area to the rows that are actually packed
     # (indepside is only shown on demand).
@@ -1174,11 +1292,11 @@ proc layout_player_list {} {
 	    incr packed_rows
 	}
     }
-    set maxheight [expr { $packed_rows * ($setuplineheight + 2) + 2 }]
+    set maxheight [expr { $packed_rows * ($setuplineheight + [ui_px 2]) + [ui_px 2] }]
 
     # Align the headings with the corresponding row text.
     grid columnconfig .newgame.top.listheadings 0 \
-	    -minsize [expr { $side_x - 2 }] -weight 0
+	    -minsize [expr { $side_x - [ui_px 2] }] -weight 0
     grid columnconfig .newgame.top.listheadings 1 \
 	    -minsize $side_step -weight 0
     grid columnconfig .newgame.top.listheadings 2 \
@@ -1201,12 +1319,12 @@ proc layout_player_list {} {
 	    continue
 	}
 	$sp_entry config -width $maxwidth -height $setuplineheight
-	$sp_entry coords outline 32 3 $innerwidth $innerheight
-	$sp_entry coords side $side_x 4
-	$sp_entry coords player $player_x 4
-	$sp_entry coords aitype $ai_x 4
-	$sp_entry coords advantage $adv_x 4
-	if { ![catch { $sp_entry coords emblem 6 $emblem_y }] } {
+	$sp_entry coords outline [ui_px 32] [ui_px 3] $innerwidth $innerheight
+	$sp_entry coords side $side_x [ui_px 4]
+	$sp_entry coords player $player_x [ui_px 4]
+	$sp_entry coords aitype $ai_x [ui_px 4]
+	$sp_entry coords advantage $adv_x [ui_px 4]
+	if { ![catch { $sp_entry coords emblem [ui_px 6] $emblem_y }] } {
 	    # (older windows have no tagged emblem item)
 	}
     }
@@ -1215,24 +1333,25 @@ proc layout_player_list {} {
     # long side/player name makes the player list wider.
     set plbuttons_w [winfo reqwidth .newgame.top.plbuttons]
     if { $plbuttons_w <= 1 } {
-	set plbuttons_w 160
+	set plbuttons_w [ui_px 160]
     }
-    set need [expr { $maxwidth + 26 + 16 + $plbuttons_w + 8 + 16 }]
-    if { $need < 500 } {
-	set need 500
+    set need [expr { $maxwidth + [ui_px 26] + [ui_px 16] + $plbuttons_w + [ui_px 8] + [ui_px 16] }]
+    if { $need < [ui_px 500] } {
+	set need [ui_px 500]
     }
     # Let the dialog grow vertically when larger fonts make the button
     # column or the player list taller than the original fixed height.
     set plbuttons_h [winfo reqheight .newgame.top.plbuttons]
-    set needheight [expr { $plbuttons_h + 10 }]
-    set left_need [expr { [winfo reqheight .newgame.top.dummy] + 6 + \
-	    [winfo reqheight .newgame.top.listheadings] + 4 + \
-	    $maxheight + 10 }]
+    set needheight [expr { $plbuttons_h + [ui_px 10] }]
+    set left_need [expr { [winfo reqheight .newgame.top.dummy] + [ui_px 6] + \
+	    [winfo reqheight .newgame.top.listheadings] + [ui_px 4] + \
+	    $maxheight + [ui_px 10] }]
     if { $left_need > $needheight } {
 	set needheight $left_need
     }
-    if { $needheight < 370 } {
-	set needheight 370
+    set minheight [ui_px 370]
+    if { $needheight < $minheight } {
+	set needheight $minheight
     }
     .newgame.top config -width $need -height $needheight
 }
@@ -1304,12 +1423,12 @@ proc add_player_dialog_items {} {
 	set maxs [ expr $maxs + 1 ]
     }
     frame .newgame.top.plbuttons -bg $bgcolor
-    pack .newgame.top.plbuttons -side right -padx 4 -pady 3 -fill y -expand true
+    pack .newgame.top.plbuttons -side right -padx [ui_px 4] -pady [ui_px 3] -fill y -expand true
     
     frame .newgame.top.dummy -bg $bgcolor
-    pack .newgame.top.dummy -side top -anchor nw -padx 10 -pady 3
+    pack .newgame.top.dummy -side top -anchor nw -padx [ui_px 10] -pady [ui_px 3]
     frame .newgame.top.listheadings -bg $bgcolor
-    pack .newgame.top.listheadings -side top -anchor nw -padx 10 -pady 2
+    pack .newgame.top.listheadings -side top -anchor nw -padx [ui_px 10] -pady [ui_px 2]
 
     label .newgame.top.listheadings.dummy -bg $bgcolor -fg $fgcolor
     label .newgame.top.listheadings.side -text "Side" -font $titlefont -bg $bgcolor -fg $fgcolor
@@ -1326,28 +1445,28 @@ proc add_player_dialog_items {} {
     # The column positions are computed from the actual font metrics in
     # layout_player_list below; initialize the grid columns to the old
     # defaults so the dialog has a sensible size before the first layout.
-    grid columnconfig .newgame.top.listheadings 0 -minsize 38 -weight 0
-    grid columnconfig .newgame.top.listheadings 1 -minsize 136 -weight 0
-    grid columnconfig .newgame.top.listheadings 2 -minsize 94 -weight 0
-    grid columnconfig .newgame.top.listheadings 3 -minsize 76 -weight 0
+    grid columnconfig .newgame.top.listheadings 0 -minsize [ui_px 38] -weight 0
+    grid columnconfig .newgame.top.listheadings 1 -minsize [ui_px 136] -weight 0
+    grid columnconfig .newgame.top.listheadings 2 -minsize [ui_px 94] -weight 0
+    grid columnconfig .newgame.top.listheadings 3 -minsize [ui_px 76] -weight 0
     grid columnconfig .newgame.top.listheadings 4 -minsize [font measure $titlefont "Adv"] -weight 0
 
-    set bufwidth 10
-    set setuplineheight 30
-    set innersetuplineheight [ expr $setuplineheight - 1 ]
-    set maxheight [ expr $maxs * ($setuplineheight + 2) + 2 ]
-    set maxwidth 370
+    set bufwidth [ui_px 10]
+    set setuplineheight [ui_px 30]
+    set innersetuplineheight [ expr $setuplineheight - [ui_px 1] ]
+    set maxheight [ expr $maxs * ($setuplineheight + [ui_px 2]) + [ui_px 2] ]
+    set maxwidth [ui_px 370]
     set innerwidth [ expr $maxwidth - $bufwidth ]
 
     frame .newgame.top.f1 -bg $bgcolor
-    pack .newgame.top.f1 -side left -fill both -anchor nw -padx 8
+    pack .newgame.top.f1 -side left -fill both -anchor nw -padx [ui_px 8]
 
     scrollbar .newgame.top.f1.yscroll -orient vert \
-	    -command { .newgame.top.f1.f11.c yview } -width 16 -borderwidth $scrollb \
+	    -command { .newgame.top.f1.f11.c yview } -width [ui_px 16] -borderwidth $scrollb \
    	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     pack .newgame.top.f1.yscroll -side right -fill y
 
-    frame .newgame.top.f1.f11 -borderwidth 2 -relief sunken -bg $lcolor
+    frame .newgame.top.f1.f11 -borderwidth [ui_px 2] -relief sunken -bg $lcolor
     pack .newgame.top.f1.f11 -side left -fill both -expand false
 
     canvas .newgame.top.f1.f11.c -width $maxwidth -height $maxheight \
@@ -1367,7 +1486,7 @@ proc add_player_dialog_items {} {
     # We make entries for all sides including the indepside, but we
     # choose whether to pack the indepside based on whether it is
     # active in the game or not.
-    canvas .newgame.top.f1.f11.c.f2.dummy -width $maxwidth -height 1 -borderwidth 0 \
+    canvas .newgame.top.f1.f11.c.f2.dummy -width $maxwidth -height [ui_px 1] -borderwidth 0 \
 	     -bg $lcolor -highlightbackground $lcolor
     pack .newgame.top.f1.f11.c.f2.dummy -side top -fill x
     for { set i 0 } { $i <= $maxs } { incr i } {
@@ -1377,15 +1496,15 @@ proc add_player_dialog_items {} {
 	# Although indicating the current side/player by raising and
 	# sinking relief seems good, it's visually confusing in practice;
 	# so use a surrounding rect and make it thicker for selected side.
-	$sp_entry create rect 32 3 $innerwidth $innersetuplineheight -tag outline -outline gray
-	$sp_entry create text 40 4 -tag side -anchor nw -text "" -font $bigfont -fill $fgcolor
-	$sp_entry create text 176 4 -tag player -anchor nw -text "" -font $bigfont -fill $fgcolor
-	$sp_entry create text 270 4 -tag aitype -anchor nw -text "" -font $bigfont -fill $fgcolor
-	$sp_entry create text 346 4 -tag advantage -anchor nw -text "" -font $bigfont -fill $fgcolor
-	imfsample $sp_entry.emblem -width 16 -height 16 -iwidth 16 -iheight 16 -bg $lcolor
-	$sp_entry create window 6 6 -tag emblem -window $sp_entry.emblem -anchor nw
+	$sp_entry create rect [ui_px 32] [ui_px 3] $innerwidth $innersetuplineheight -tag outline -outline gray
+	$sp_entry create text [ui_px 40] [ui_px 4] -tag side -anchor nw -text "" -font $bigfont -fill $fgcolor
+	$sp_entry create text [ui_px 176] [ui_px 4] -tag player -anchor nw -text "" -font $bigfont -fill $fgcolor
+	$sp_entry create text [ui_px 270] [ui_px 4] -tag aitype -anchor nw -text "" -font $bigfont -fill $fgcolor
+	$sp_entry create text [ui_px 346] [ui_px 4] -tag advantage -anchor nw -text "" -font $bigfont -fill $fgcolor
+	imfsample $sp_entry.emblem -width [ui_px 16] -height [ui_px 16] -iwidth [ui_px 16] -iheight [ui_px 16] -bg $lcolor
+	$sp_entry create window [ui_px 6] [ui_px 6] -tag emblem -window $sp_entry.emblem -anchor nw
 	if { $i <= $nums } {
-	    $sp_entry itemconfig outline -width 1 -outline $fgcolor
+	    $sp_entry itemconfig outline -width [ui_px 1] -outline $fgcolor
 	    update_player_entry $i
 	}
 	if { $i > 0 } {
@@ -1401,7 +1520,7 @@ proc add_player_dialog_items {} {
     }
     
     label .newgame.top.plbuttons.advlabel -text "Advantage" -bg $bgcolor -fg $fgcolor -font $boldfont
-    grid .newgame.top.plbuttons.advlabel -columnspan 2 -sticky ew -padx 4
+    grid .newgame.top.plbuttons.advlabel -columnspan 2 -sticky ew -padx [ui_px 4]
     button .newgame.top.plbuttons.aplus -text "+" -state disabled \
 	    -command { adjust_advantage_cmd 1 } -width 2 \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
@@ -1410,69 +1529,69 @@ proc add_player_dialog_items {} {
 	    -command { adjust_advantage_cmd -1 } -width 2 \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.aplus .newgame.top.plbuttons.aminus -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.aplus .newgame.top.plbuttons.aminus -sticky ew -padx [ui_px 4] -pady [ui_px 2]
 
     label .newgame.top.plbuttons.sideslabel -text "Sides" -bg $bgcolor -fg $fgcolor -font $boldfont
-    grid .newgame.top.plbuttons.sideslabel -columnspan 2 -sticky ew -padx 4
+    grid .newgame.top.plbuttons.sideslabel -columnspan 2 -sticky ew -padx [ui_px 4]
     button .newgame.top.plbuttons.add -text "Add Side" \
 	    -command { add_player_cmd } -width 8 \
  	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
  	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.add -columnspan 2 -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.add -columnspan 2 -sticky ew -padx [ui_px 4] -pady [ui_px 2]
     button .newgame.top.plbuttons.remove -text "Remove" \
 	    -command { remove_side_and_player_cmd } -width 8 \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.remove -columnspan 2 -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.remove -columnspan 2 -sticky ew -padx [ui_px 4] -pady [ui_px 2]
     menubutton .newgame.top.plbuttons.sidelib -text "Rename" \
 	    -menu .newgame.top.plbuttons.sidelib.menu \
-	    -borderwidth 2 -relief raised -width 8 \
+	    -borderwidth [ui_px 2] -relief raised -width 8 \
 	    -bg $bgcolor -highlightbackground $hbcolor \
 	    -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
     menu .newgame.top.plbuttons.sidelib.menu -tearoff 0 \
  	    -bg $bgcolor -activebackground $abcolor -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.sidelib -columnspan 2 -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.sidelib -columnspan 2 -sticky ew -padx [ui_px 4] -pady [ui_px 2]
     button .newgame.top.plbuttons.rename -text "Random" \
 	    -command { rename_side_for_player_cmd -1 } -width 8 \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.rename -columnspan 2 -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.rename -columnspan 2 -sticky ew -padx [ui_px 4] -pady [ui_px 2]
 
     label .newgame.top.plbuttons.playerslabel -text "Players" -bg $bgcolor -fg $fgcolor -font $boldfont
-    grid .newgame.top.plbuttons.playerslabel -columnspan 2 -sticky ew -padx 4
+    grid .newgame.top.plbuttons.playerslabel -columnspan 2 -sticky ew -padx [ui_px 4]
     button .newgame.top.plbuttons.computer -text "Switch AI" \
 	    -command { cycle_ai_cmd } -width 8 -state normal \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.computer -columnspan 2 -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.computer -columnspan 2 -sticky ew -padx [ui_px 4] -pady [ui_px 2]
     menubutton .newgame.top.plbuttons.select -text "Select" \
 	    -menu .newgame.top.plbuttons.select.menu \
-	    -borderwidth 2 -relief raised -width 8 \
+	    -borderwidth [ui_px 2] -relief raised -width 8 \
 	    -bg $bgcolor -highlightbackground $hbcolor \
 	    -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
     menu .newgame.top.plbuttons.select.menu -tearoff 0 \
 	    -bg $bgcolor -activebackground $abcolor -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.select -columnspan 2 -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.select -columnspan 2 -sticky ew -padx [ui_px 4] -pady [ui_px 2]
     button .newgame.top.plbuttons.exchange -text "Exchange" \
 	    -command { exchange_players_cmd } -width 8 -state normal \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.exchange -columnspan 2 -sticky ew -padx 4 -pady 2
+    grid .newgame.top.plbuttons.exchange -columnspan 2 -sticky ew -padx [ui_px 4] -pady [ui_px 2]
 
     label .newgame.top.plbuttons.indeplabel -text "Indep Side" -bg $bgcolor -fg $fgcolor -font $boldfont
-    grid .newgame.top.plbuttons.indeplabel -columnspan 2 -sticky ew -padx 4
+    grid .newgame.top.plbuttons.indeplabel -columnspan 2 -sticky ew -padx [ui_px 4]
     button .newgame.top.plbuttons.indepside -text "Activate" \
 	    -command { set_indepside toggle } -width 8 \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.indepside -columnspan 2 -padx 4 -pady 2 -sticky ew
+    grid .newgame.top.plbuttons.indepside -columnspan 2 -padx [ui_px 4] -pady [ui_px 2] -sticky ew
     button .newgame.top.plbuttons.indepconfig -text "Configure" \
 	    -command { popup_indepside_config } -width 8 \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .newgame.top.plbuttons.indepconfig -columnspan 2 -padx 4 -pady 2 -sticky ew
+    grid .newgame.top.plbuttons.indepconfig -columnspan 2 -padx [ui_px 4] -pady [ui_px 2] -sticky ew
 
     # Add names to the side library menu, disabling already-used names.
     set numsidelib [ side_lib_size ]
@@ -1640,13 +1759,13 @@ proc select_player { newsel } {
     # De-highlight any previous selection.
     if { $selected_player != -1 } {
 	set sp_entry .newgame.top.f1.f11.c.f2.s$selected_player
-	$sp_entry itemconfig outline -width 1 -outline $fgcolor
+	$sp_entry itemconfig outline -width [ui_px 1] -outline $fgcolor
     }
     if { $newsel <= $nums } {
 	set emptysel 0
 	set selected_player $newsel
 	set sp_entry .newgame.top.f1.f11.c.f2.s$selected_player
-	$sp_entry itemconfig outline -width 2 -outline $fgcolor
+	$sp_entry itemconfig outline -width [ui_px 2] -outline $fgcolor
 	set side [ assigned_side $selected_player ]
 	set player [ assigned_player $selected_player ]
     } else {
@@ -1888,52 +2007,52 @@ proc popup_indepside_config {} {
 	return
     }
 
-    toplevel .indepside -bg $bgcolor -width 300 -height 200
+    toplevel .indepside -bg $bgcolor -width [ui_px 300] -height [ui_px 200]
     pack propagate .indepside true
     wm title .indepside "Independent Units Setup"
     wm withdraw .indepside
 
     label .indepside.lab1 -text "Choose what independent units may do:" \
     -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack .indepside.lab1 -side top -pady 8 -padx 6
+    pack .indepside.lab1 -side top -pady [ui_px 8] -padx [ui_px 6]
     checkbutton .indepside.act -text " Act with any units" \
 	    -variable new_indepside_act -offvalue 0 -onvalue 1 \
 	    -bg $bgcolor -highlightbackground $bgcolor \
 	    -activebackground $abcolor \
 	    -selectcolor $scolor -fg $fgcolor -activeforeground $afcolor \
 	    -font $boldfont
-    pack .indepside.act -side top -anchor nw -padx 30 -pady 4
+    pack .indepside.act -side top -anchor nw -padx [ui_px 30] -pady [ui_px 4]
     checkbutton .indepside.build -text " Build new units if possible" \
 	    -variable new_indepside_build -offvalue 0 -onvalue 1 \
 	    -bg $bgcolor -highlightbackground $bgcolor \
 	    -activebackground $abcolor \
 	    -selectcolor $scolor -fg $fgcolor -activeforeground $afcolor \
 	    -font $boldfont
-    pack .indepside.build -side top -anchor nw -padx 30 -pady 4
+    pack .indepside.build -side top -anchor nw -padx [ui_px 30] -pady [ui_px 4]
     checkbutton .indepside.research -text " Research new advances" \
 	    -variable new_indepside_research -offvalue 0 -onvalue 1 \
 	    -bg $bgcolor -highlightbackground $bgcolor \
 	    -activebackground $abcolor \
 	    -selectcolor $scolor -fg $fgcolor -activeforeground $afcolor \
 	    -font $boldfont
-    pack .indepside.research -side top -anchor nw -padx 30 -pady 4
+    pack .indepside.research -side top -anchor nw -padx [ui_px 30] -pady [ui_px 4]
     checkbutton .indepside.economy -text " Produce and consume materials" \
 	    -variable new_indepside_economy -offvalue 0 -onvalue 1 \
 	    -bg $bgcolor -highlightbackground $bgcolor \
 	    -activebackground $abcolor \
 	    -selectcolor $scolor -fg $fgcolor -activeforeground $afcolor \
 	    -font $boldfont
-    pack .indepside.economy -side top -anchor nw -padx 30 -pady 4
+    pack .indepside.economy -side top -anchor nw -padx [ui_px 30] -pady [ui_px 4]
     checkbutton .indepside.treasury -text " Use treasuries if available" \
 	    -variable new_indepside_treasury -offvalue 0 -onvalue 1 \
 	    -bg $bgcolor -highlightbackground $bgcolor \
 	    -activebackground $abcolor \
 	    -selectcolor $scolor -fg $fgcolor -activeforeground $afcolor \
 	    -font $boldfont
-    pack .indepside.treasury -side top -anchor nw -padx 30 -pady 4
+    pack .indepside.treasury -side top -anchor nw -padx [ui_px 30] -pady [ui_px 4]
 
     frame .indepside.bottom -bg $bgcolor
-    pack .indepside.bottom -side bottom -anchor e -padx 20 -pady 4
+    pack .indepside.bottom -side bottom -anchor e -padx [ui_px 20] -pady [ui_px 4]
     button .indepside.bottom.ok -text "OK" -width 8 \
 	    -command { ok_indepside } -default active \
 	    -bg $bgcolor -highlightbackground $hbcolor \
@@ -1945,7 +2064,7 @@ proc popup_indepside_config {} {
 	    -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -font $boldfont
     grid .indepside.bottom.cancel .indepside.bottom.ok -sticky ew \
-	    -padx 6 -pady 4
+	    -padx [ui_px 6] -pady [ui_px 4]
     
     if { [ numatypes ] == 0 } {
     	.indepside.research config -state disabled
@@ -2071,7 +2190,7 @@ proc popup_chat {} {
     pack .chat.top -side top -fill x
 
     frame .chat.top.parms -bg $bgcolor
-    pack .chat.top.parms -side left -pady 4 -padx 4
+    pack .chat.top.parms -side left -pady [ui_px 4] -padx [ui_px 4]
 
     label .chat.top.parms.namelabel -text "Your Name :" -font $boldfont -bg $bgcolor -fg $fgcolor
     label .chat.top.parms.hostlabel -text "Game Host :" -font $boldfont -bg $bgcolor -fg $fgcolor
@@ -2093,43 +2212,43 @@ proc popup_chat {} {
     grid .chat.top.parms.portentry -sticky w -column 1 -row 2
 
     frame .chat.top.buttons -bg $bgcolor
-    pack .chat.top.buttons -side bottom -padx 12 -pady 6 -anchor w
+    pack .chat.top.buttons -side bottom -padx [ui_px 12] -pady [ui_px 6] -anchor w
 
     button .chat.top.buttons.host -text "Host Game" -bg $bgcolor \
-    	-command { host_game } -font $boldfont -pady 8 -width 10 \
+        -command { host_game } -font $boldfont -pady [ui_px 8] -width 10 \
     	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
     	-fg $fgcolor -activeforeground $afcolor
-    pack .chat.top.buttons.host -side left -padx 3
+    pack .chat.top.buttons.host -side left -padx [ui_px 3]
     button .chat.top.buttons.join -text "Join Game" -bg $bgcolor \
-    	 -command { join_game } -font $boldfont -pady 8 -width 10 \
+         -command { join_game } -font $boldfont -pady [ui_px 8] -width 10 \
     	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
     	-fg $fgcolor -activeforeground $afcolor
-    pack .chat.top.buttons.join -side left -padx 3
+    pack .chat.top.buttons.join -side left -padx [ui_px 3]
     button .chat.top.buttons.close -text "Close" -bg $bgcolor \
-    	-command { withdraw_window ".chat" } -font $boldfont -pady 8 -width 10 \
+        -command { withdraw_window ".chat" } -font $boldfont -pady [ui_px 8] -width 10 \
     	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
     	-fg $fgcolor -activeforeground $afcolor
-    pack .chat.top.buttons.close -side left -padx 3
+    pack .chat.top.buttons.close -side left -padx [ui_px 3]
     
     label .chat.top.status -text "Status : Not Connected" -bg $bgcolor -font $boldfont -fg $fgcolor
-    pack .chat.top.status -side left -padx 12 -pady 3
+    pack .chat.top.status -side left -padx [ui_px 12] -pady [ui_px 3]
 
     frame .chat.bottom -bg $bgcolor
     pack .chat.bottom -side bottom -fill x
 
     label .chat.bottom.label -text "Message :" -bg $bgcolor -width 14 -anchor e -font $boldfont -fg $fgcolor
-    pack .chat.bottom.label -side left -padx 0 -pady 4 
+    pack .chat.bottom.label -side left -padx 0 -pady [ui_px 4]
     entry .chat.bottom.input -width 50 -state disabled -fg $fgcolor -font $stdfont
-    pack .chat.bottom.input -side left -padx 22 -pady 4 -fill x -expand true
+    pack .chat.bottom.input -side left -padx [ui_px 22] -pady [ui_px 4] -fill x -expand true
 
-    frame .chat.mid -width 500 -height 330 -bg $bgcolor
+    frame .chat.mid -width [ui_px 500] -height [ui_px 330] -bg $bgcolor
     if { $debug } {
 	.chat.mid config -bg green
     }
     pack .chat.mid -side top -fill both -expand true
     pack propagate .chat.mid false
 
-    frame .chat.mid.left -borderwidth 2 -relief sunken -bg $bgcolor
+    frame .chat.mid.left -borderwidth [ui_px 2] -relief sunken -bg $bgcolor
     pack .chat.mid.left -side left -fill y
 
     label .chat.mid.left.label -text "Players" -bg $bgcolor -anchor w -font $boldfont -fg $fgcolor
@@ -2139,7 +2258,7 @@ proc popup_chat {} {
     pack .chat.mid.left.persons -side left -fill y -expand true
 
     scrollbar .chat.mid.yscroll -orient vert \
-	    -command ".chat.mid.right.t yview" -width 16 -borderwidth $scrollb \
+	    -command ".chat.mid.right.t yview" -width [ui_px 16] -borderwidth $scrollb \
     	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
    pack .chat.mid.yscroll -side right -fill y
 
@@ -2377,7 +2496,7 @@ proc create_map_window { mapn } {
     set rightpix $minrightpix
     if { [ nummtypes ] > 0 } {
 	set needcanvas [ material_list_required_width ]
-	set needpane [expr { $needcanvas + 26 }]
+	set needpane [expr { $needcanvas + [ui_px 26] }]
 	if { $needpane > $rightpix } {
 	    set rightpix $needpane
 	}
@@ -2396,10 +2515,10 @@ proc create_map_window { mapn } {
     # Notices window.  We don't want tcl to allow user input into this
     # window (thing get confused that way).  Thus, we keep it in
     # -state disabled except when adding text to it.
-    frame $map.leftside.topside.notices -borderwidth 1 -bg $bgcolor
+    frame $map.leftside.topside.notices -borderwidth [ui_px 1] -bg $bgcolor
     pack $map.leftside.topside.notices -side top -expand true -fill both
 
-    text $map.leftside.topside.notices.t -borderwidth 1 -height 1000 \
+    text $map.leftside.topside.notices.t -borderwidth [ui_px 1] -height 1000 \
 	    -font $stdfont \
 	    -yscrollcommand "$map.leftside.topside.notices.yscroll set" \
 	    -bg $ncolor -highlightbackground $ncolor -fg $fgcolor
@@ -2420,7 +2539,7 @@ proc create_map_window { mapn } {
 
     fill_in_button_box $mapn $map.leftside.botside.buttons
 
-    text $map.leftside.botside.mouseover -borderwidth 1 -height 1 \
+    text $map.leftside.botside.mouseover -borderwidth [ui_px 1] -height 1 \
 	    -font $stdfont -bg $bgcolor -highlightbackground $hbcolor \
 		-fg $fgcolor
     whelp $map.leftside.botside.mouseover \
@@ -2431,8 +2550,8 @@ proc create_map_window { mapn } {
     pack $map.leftside.botside.uf -side top -fill x
     
     canvas $map.leftside.botside.uf.unitinfo \
-	    -height [ expr 5 * $lineheight + $lineheight / 2 ] -width 2000 \
-	    -borderwidth 1 -relief sunken \
+	    -height [ expr 5 * $lineheight + $lineheight / 2 ] -width [ui_px 2000] \
+	    -borderwidth [ui_px 1] -relief sunken \
 	    -bg $bgcolor -highlightbackground $hbcolor	    
     whelp $map.leftside.botside.uf.unitinfo "Details about the current unit"
     pack $map.leftside.botside.uf.unitinfo -side left -fill y -expand true
@@ -2442,20 +2561,20 @@ proc create_map_window { mapn } {
 
     # Ask for a frame larger than the window, so that it's guaranteed to
     # fill up its grid position.
-    frame $map.leftside.botside.mapf.mapf2 -width 4000 -height 4000 -bg $mbcolor
+    frame $map.leftside.botside.mapf.mapf2 -width [ui_px 4000] -height [ui_px 4000] -bg $mbcolor
     if { $debug } {
 	$map.leftside.botside.mapf.mapf2 config -bg green
     }
     pack propagate $map.leftside.botside.mapf.mapf2 false
 #    scrollbar $map.leftside.botside.mapf.xscroll -orient horiz \
-#	    -command "$map.leftside.botside.mapf.mapf2.map xview" -width 16 -borderwidth $scrollb \
+#	    -command "$map.leftside.botside.mapf.mapf2.map xview" -width [ui_px 16] -borderwidth $scrollb \
 #	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor	    
 #    scrollbar $map.leftside.botside.mapf.yscroll -orient vert \
-#	    -command "$map.leftside.botside.mapf.mapf2.map yview" -width 16 -borderwidth $scrollb \
+#	    -command "$map.leftside.botside.mapf.mapf2.map yview" -width [ui_px 16] -borderwidth $scrollb \
 #	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor	    
 #    grid $map.leftside.botside.mapf.mapf2 $map.leftside.botside.mapf.yscroll -sticky news
 #    grid $map.leftside.botside.mapf.xscroll -sticky ew
-    grid $map.leftside.botside.mapf.mapf2 -sticky news -padx 1 -pady 1
+    grid $map.leftside.botside.mapf.mapf2 -sticky news -padx [ui_px 1] -pady [ui_px 1]
     grid rowconfigure $map.leftside.botside.mapf 0 -weight 1
     grid columnconfigure $map.leftside.botside.mapf 0 -weight 1
 
@@ -2491,11 +2610,11 @@ proc create_map_window { mapn } {
 
     # Account for the border and scrollbar thickness in the pane
     # width so that the canvas scroll regions match the visible area.
-    set rightwid [expr { $rightpix - 26 }]
+    set rightwid [expr { $rightpix - [ui_px 26] }]
 
     # Create the turn/date pane.
 
-    frame $map.rightside.turnf -borderwidth 1 -relief sunken -bg $bgcolor
+    frame $map.rightside.turnf -borderwidth [ui_px 1] -relief sunken -bg $bgcolor
     pack $map.rightside.turnf -side top -fill x -expand true
 
     canvas $map.rightside.turnf.turn -height [ expr $lineheight + 4 ] \
@@ -2505,7 +2624,7 @@ proc create_map_window { mapn } {
 
     # Create the side list pane.
 
-    frame $map.rightside.gamef -borderwidth 1 -relief sunken -bg $bgcolor
+    frame $map.rightside.gamef -borderwidth [ui_px 1] -relief sunken -bg $bgcolor
     pack $map.rightside.gamef -side top -fill x -expand true
 
     # (should be sized later, when actual side elements filled in)
@@ -2523,7 +2642,7 @@ proc create_map_window { mapn } {
     } else {
 	set indepside_player ""
     }
-    set game_entry_height [ expr ( 2 + $numscores ) * $lineheight + 20 ]
+    set game_entry_height [ expr ( 2 + $numscores ) * $lineheight + [ui_px 20] ]
     set game_win_height [ expr $nums * $game_entry_height ]
     # Add the indepside if necessary.
     if { "$indepside_player" != "" } {
@@ -2543,7 +2662,7 @@ proc create_map_window { mapn } {
     	-bg $bgcolor -highlightbackground $hbcolor
     whelp $map.rightside.gamef.game "List of sides in game"
     scrollbar $map.rightside.gamef.yscroll -orient vert \
-	-command "$map.rightside.gamef.game yview" -width 16 -borderwidth $scrollb \
+	-command "$map.rightside.gamef.game yview" -width [ui_px 16] -borderwidth $scrollb \
         -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     whelp $map.rightside.gamef.yscroll "List of sides in game"
     pack $map.rightside.gamef.yscroll -side right -fill y
@@ -2559,7 +2678,7 @@ proc create_map_window { mapn } {
 
     # A border of 1 is more consistent, but not a good idea until the
     # grip has been changed from a box to a stripe between panes.
-    frame $map.rightside.worldf -borderwidth 2 -relief sunken -bg $bgcolor
+    frame $map.rightside.worldf -borderwidth [ui_px 2] -relief sunken -bg $bgcolor
     pack $map.rightside.worldf -side bottom -fill both -expand true
     frame $map.rightside.worldf.2 -bg $mbcolor
     pack $map.rightside.worldf.2 -side bottom -fill both -expand true
@@ -2574,7 +2693,7 @@ proc create_map_window { mapn } {
     # first, to keep the grip from "leaking" into the world map when
     # scrolling, and second, to distinguish white terrain (such as ice)
     # from the sunken border of the frame.
-    pack $map.rightside.worldf.2.world -padx 1 -pady 1
+    pack $map.rightside.worldf.2.world -padx [ui_px 1] -pady [ui_px 1]
 
     global last_world_width last_world_power
     set last_world_width $rightwid
@@ -2584,7 +2703,7 @@ proc create_map_window { mapn } {
     # since it will usually need to scroll, so it's not so important
     # to give it all the space it would like.
 
-    frame $map.rightside.listf -borderwidth 1 -relief sunken -bg $bgcolor
+    frame $map.rightside.listf -borderwidth [ui_px 1] -relief sunken -bg $bgcolor
     pack $map.rightside.listf -side top -expand true -fill x
 
     set numu [ numutypes_available $dside ]
@@ -2596,7 +2715,7 @@ proc create_map_window { mapn } {
 	    -bg $bgcolor -highlightbackground $hbcolor
     whelp $map.rightside.listf.unitlist "List of unit types"
     scrollbar $map.rightside.listf.yscroll -orient vert \
-	    -command "$map.rightside.listf.unitlist yview" -width 16 -borderwidth $scrollb \
+	    -command "$map.rightside.listf.unitlist yview" -width [ui_px 16] -borderwidth $scrollb \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor	    
     whelp $map.rightside.listf.yscroll "List of unit types"
     pack $map.rightside.listf.yscroll -side right -fill y
@@ -2622,11 +2741,11 @@ proc create_map_window { mapn } {
     set unitinfo $map.leftside.botside.uf.unitinfo
 #    imfsample $unitinfo.pic -width 44 -height 48 -iwidth 44 -iheight 48 \
 #	-bg $bgcolor
-    imfsample $unitinfo.pic -width 32 -height 32 -iwidth 32 -iheight 32 \
+    imfsample $unitinfo.pic -width [ui_px 32] -height [ui_px 32] -iwidth [ui_px 32] -iheight [ui_px 32] \
 	-bg $bgcolor
-    $unitinfo create window 4 6 -window $unitinfo.pic -anchor nw
-    set col1 [ expr 6 + 44 ]
-    set col2 250
+    $unitinfo create window [ui_px 4] [ui_px 6] -window $unitinfo.pic -anchor nw
+    set col1 [ expr [ui_px 6] + [ui_px 44] ]
+    set col2 [ui_px 250]
     set ypos [ expr $lineheight + $lineheight / 2 ]
     $unitinfo create text $col1 $ypos -tag { handle textual } -fill $fgcolor
     $unitinfo create text $col2 $ypos -tag { hp textual col2 } -fill $fgcolor
@@ -2651,7 +2770,7 @@ proc create_map_window { mapn } {
     $unitinfo itemconfig textual -anchor sw -font $stdfont
 
     set turnpane $map.rightside.turnf.turn
-    $turnpane create text 4 4 -tag the_date -anchor nw -font $boldfont -fill $fgcolor
+    $turnpane create text [ui_px 4] [ui_px 4] -tag the_date -anchor nw -font $boldfont -fill $fgcolor
 
     fill_in_side_list $map
 
@@ -2663,82 +2782,82 @@ proc create_map_window { mapn } {
 proc fill_in_button_box { mapn buttonbox } {
     global bgcolor hbcolor abcolor fgcolor afcolor
 
-    button $buttonbox.move -bitmap shoot_cursor \
-	    -width 24 -height 24 \
+    button $buttonbox.move -bitmap [ui_bitmap shoot_cursor] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "survey" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.move "Switch between move and survey modes"
     pack $buttonbox.move -side top
-    frame $buttonbox.divider1 -width 24 -height 8 -bg $bgcolor
+    frame $buttonbox.divider1 -width [ui_px 24] -height [ui_px 8] -bg $bgcolor
     pack $buttonbox.divider1 -side top
-    button $buttonbox.build -bitmap build \
-	    -width 24 -height 24 \
+    button $buttonbox.build -bitmap [ui_bitmap build] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "produce-unit" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.build "Build a type of unit"
     pack $buttonbox.build -side top
-    button $buttonbox.return -bitmap return \
-	    -width 24 -height 24 \
+    button $buttonbox.return -bitmap [ui_bitmap return] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "return" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.return "Return for more supplies"
     pack $buttonbox.return -side top
-    button $buttonbox.sleep -bitmap sleep \
-	    -width 24 -height 24 \
+    button $buttonbox.sleep -bitmap [ui_bitmap sleep] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "sleep" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.sleep "Sleep indefinitely"
     pack $buttonbox.sleep -side top
-    button $buttonbox.reserve -bitmap reserve \
-	    -width 24 -height 24 \
+    button $buttonbox.reserve -bitmap [ui_bitmap reserve] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "reserve" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.reserve "Reserve unit for next turn"
     pack $buttonbox.reserve -side top
-    button $buttonbox.delay -bitmap delay \
-	    -width 24 -height 24 \
+    button $buttonbox.delay -bitmap [ui_bitmap delay] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "delay" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.delay "Delay moving unit until others moved this turn"
     pack $buttonbox.delay -side top
-    frame $buttonbox.divider2 -width 24 -height 8 -bg $bgcolor
+    frame $buttonbox.divider2 -width [ui_px 24] -height [ui_px 8] -bg $bgcolor
     pack $buttonbox.divider2 -side top
-    button $buttonbox.zoomin -bitmap closer \
-	    -width 24 -height 24 \
+    button $buttonbox.zoomin -bitmap [ui_bitmap closer] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "zoom-in" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.zoomin "Zoom in"
     pack $buttonbox.zoomin -side top
-    button $buttonbox.zoomout -bitmap farther \
-	    -width 24 -height 24 \
+    button $buttonbox.zoomout -bitmap [ui_bitmap farther] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "zoom-out" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.zoomout "Zoom out"
     pack $buttonbox.zoomout -side top
-    button $buttonbox.iso -bitmap iso \
-	    -width 24 -height 24 \
+    button $buttonbox.iso -bitmap [ui_bitmap iso] \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "map iso" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.iso "Switch between isometric and overhead"
     pack $buttonbox.iso -side top
-    button $buttonbox.rotl -bitmap rotl -state disabled \
-	    -width 24 -height 24 \
+    button $buttonbox.rotl -bitmap [ui_bitmap rotl] -state disabled \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "map rotl" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
     whelp $buttonbox.rotl "Rotate view left"
     pack $buttonbox.rotl -side top
-    button $buttonbox.rotr -bitmap rotr -state disabled \
-	    -width 24 -height 24 \
+    button $buttonbox.rotr -bitmap [ui_bitmap rotr] -state disabled \
+	    -width [ui_px 24] -height [ui_px 24] \
 	    -command [ list execute_long_command $mapn "map rotr" ] \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
@@ -2781,12 +2900,12 @@ proc treasury_column_positions { sidelist } {
 	    if { $nw > $name2_w } { set name2_w $nw }
 	}
     }
-    set amt1_x [expr { max(40, 4 + $amt1_w) }]
-    set name1_x [expr { $amt1_x + 5 }]
+    set amt1_x [expr { max([ui_px 40], [ui_px 4] + $amt1_w) }]
+    set name1_x [expr { $amt1_x + [ui_px 5] }]
     set col1_right [expr { $name1_x + $name1_w }]
-    set amt2_x [expr { max(120, $col1_right + 5 + $amt2_w) }]
-    set name2_x [expr { $amt2_x + 5 }]
-    set right [expr { max(125, $name2_x + $name2_w) }]
+    set amt2_x [expr { max([ui_px 120], $col1_right + [ui_px 5] + $amt2_w) }]
+    set name2_x [expr { $amt2_x + [ui_px 5] }]
+    set right [expr { max([ui_px 125], $name2_x + $name2_w) }]
     return [list $amt1_x $name1_x $amt2_x $name2_x $right]
 }
 
@@ -2817,7 +2936,7 @@ proc side_list_required_width { map } {
 	    if { [catch { set fnt [ $sidelist itemcget $tag -font ] }] } {
 		set fnt $::stdfont
 	    }
-	    set right [expr { 24 + [font measure $fnt $txt] }]
+	    set right [expr { [ui_px 24] + [font measure $fnt $txt] }]
 	    if { $right > $maxright } {
 		set maxright $right
 	    }
@@ -2834,13 +2953,13 @@ proc side_list_required_width { map } {
 	    if { [catch { set fnt [ $sidelist itemcget $tag -font ] }] } {
 		set fnt $::stdfont
 	    }
-	    set right [expr { 24 + [font measure $fnt $txt] }]
+	    set right [expr { [ui_px 24] + [font measure $fnt $txt] }]
 	    if { $right > $maxright } {
 		set maxright $right
 	    }
 	}
     }
-    return [expr { $maxright + 6 }]
+    return [expr { $maxright + [ui_px 6] }]
 }
 
 proc _side_canvas_move { c tag x y } {
@@ -2870,36 +2989,38 @@ proc layout_side_list { map } {
     set name1_x [lindex $tcols 1]
     set amt2_x [lindex $tcols 2]
     set name2_x [lindex $tcols 3]
-    set game_entry_height [expr { (2 + $numscores) * $lineheight + 20 }]
+    set game_entry_height [expr { (2 + $numscores) * $lineheight + [ui_px 20] }]
 
     set sy 0
     for { set i $firstside } { $i <= $nums } { incr i } {
 	set tsy [expr { $sy + $lineheight }]
 	set tpy [expr { $sy + 2 * $lineheight }]
 	set msy [expr { $sy + floor($lineheight * 0.60) }]
-	set rtop [expr { $sy + 2 * $lineheight + 4 }]
-	set rbot [expr { $sy + 2 * $lineheight + 12 }]
-	_side_canvas_move $sidelist eicon$i 4 $sy
-	_side_canvas_move $sidelist s$i 24 $tsy
+	set rtop [expr { $sy + 2 * $lineheight + [ui_px 4] }]
+	set rbot [expr { $sy + 2 * $lineheight + [ui_px 12] }]
+	_side_canvas_move $sidelist eicon$i [ui_px 4] $sy
+	_side_canvas_move $sidelist s$i [ui_px 24] $tsy
 	if { [llength [ $sidelist find withtag sep$i ]] > 0 } {
-	    $sidelist coords sep$i 0 [expr { $sy - 4 }] 2000 [expr { $sy - 4 }]
+	    $sidelist coords sep$i 0 [expr { $sy - [ui_px 4] }] 2000 [expr { $sy - [ui_px 4] }]
 	}
-	_side_canvas_move $sidelist player$i 24 $tpy
+	_side_canvas_move $sidelist player$i [ui_px 24] $tpy
+	if { [llength [ $sidelist find withtag frame$i ]] > 0 } {
+	    $sidelist coords frame$i [ui_px 23] $rtop [ui_px 125] $rbot
+	}
+	set barpad [ui_px 1]
 	foreach tag [list left$i resv$i] {
 	    if { [llength [ $sidelist find withtag $tag ]] > 0 } {
 		set old [ $sidelist coords $tag ]
 		if { [llength $old] >= 4 } {
-		    $sidelist coords $tag [lindex $old 0] [expr { $rtop + 1 }] \
-			    [lindex $old 2] $rbot
+		    $sidelist coords $tag [lindex $old 0] \
+			    [expr { $rtop + $barpad }] \
+			    [lindex $old 2] [expr { $rbot - $barpad }]
 		}
 	    }
 	}
-	if { [llength [ $sidelist find withtag frame$i ]] > 0 } {
-	    $sidelist coords frame$i 23 $rtop 125 $rbot
-	}
 	for { set j 1 } { $j <= $numscores } { incr j } {
-	    set scy [expr { $sy + (2 + $j) * $lineheight + 15 }]
-	    _side_canvas_move $sidelist score$j$i 24 $scy
+	    set scy [expr { $sy + (2 + $j) * $lineheight + [ui_px 15] }]
+	    _side_canvas_move $sidelist score$j$i [ui_px 24] $scy
 	}
 	if { [llength [ $sidelist find withtag lost$i ]] > 0 } {
 	    set old [ $sidelist coords lost$i ]
@@ -2912,7 +3033,7 @@ proc layout_side_list { map } {
 	    set old [ $sidelist coords won$i ]
 	    if { [llength $old] >= 2 } {
 		$sidelist coords won$i [lindex $old 0] \
-			[expr { $sy + 22 }]
+			[expr { $sy + [ui_px 22] }]
 	    }
 	}
 	incr sy $game_entry_height
@@ -2920,7 +3041,7 @@ proc layout_side_list { map } {
 	    set rows [expr { ($numtreas + 1) / 2 }]
 	    set j 0
 	    for { set row 0 } { $row < $rows } { incr row } {
-		set ty [expr { $sy - 4 }]
+		set ty [expr { $sy - [ui_px 4] }]
 		_side_canvas_move $sidelist m$i,$j $amt1_x $ty
 		_side_canvas_move $sidelist mt$i,$j $name1_x $ty
 		incr j
@@ -2982,7 +3103,7 @@ proc fill_in_side_list { map } {
 	set firstside 0
     }
     set sidelist $map.rightside.gamef.game
-    set game_entry_height [ expr (2 + $numscores ) * $lineheight + 20 ]
+    set game_entry_height [ expr (2 + $numscores ) * $lineheight + [ui_px 20] ]
     set tcols [ treasury_column_positions "" ]
     set amt1_x [lindex $tcols 0]
     set name1_x [lindex $tcols 1]
@@ -2994,31 +3115,36 @@ proc fill_in_side_list { map } {
 	set tsy [ expr $sy + $lineheight ]
 	set tpy [ expr $sy + (2 * $lineheight) ]
 	set msy [ expr $sy + floor($lineheight * .60) ]
-	set rtop [ expr $sy + (2 * $lineheight) + 4 ]
-	set rbot [ expr $sy + (2 * $lineheight) + 12 ]
+	set rtop [ expr $sy + (2 * $lineheight) + [ui_px 4] ]
+	set rbot [ expr $sy + (2 * $lineheight) + [ui_px 12] ]
 	if { $i > $firstside } {
-	    $sidelist create line 0 [ expr $sy - 4 ] 2000 [ expr $sy - 4 ] \
+	    $sidelist create line 0 [ expr $sy - [ui_px 4] ] 2000 [ expr $sy - [ui_px 4] ] \
 		-tag sep$i -fill gray
 	}
-	imfsample $sidelist.e$i -width 16 -height 16 -bg $bgcolor
+	imfsample $sidelist.e$i -width [ui_px 16] -height [ui_px 16] -bg $bgcolor
 	$sidelist.e$i add imf [ side_emblem $i ]
-	$sidelist create window 4 [ expr $sy + 0 ] -tag eicon$i \
+	$sidelist create window [ui_px 4] [ expr $sy + 0 ] -tag eicon$i \
 		-window $sidelist.e$i -anchor nw
-	$sidelist create text 24 $tsy -tag s$i -anchor sw -font $stdfont -fill $fgcolor
-	$sidelist create text 24 $tpy -tag player$i -anchor sw -font $stdfont -fill $fgcolor
+	$sidelist create text [ui_px 24] $tsy -tag s$i -anchor sw -font $stdfont -fill $fgcolor
+	$sidelist create text [ui_px 24] $tpy -tag player$i -anchor sw -font $stdfont -fill $fgcolor
 	# (should make conditional on liveness of side)
-	$sidelist create rect 23 [ expr $rtop + 1 ] 23 $rbot -tag left$i \
+	set barpad [ui_px 1]
+	set barx [expr {[ui_px 23] + $barpad}]
+	set bartop [expr {$rtop + $barpad}]
+	set barbot [expr {$rbot - $barpad}]
+	$sidelist create rect $barx $bartop $barx $barbot -tag left$i \
 		-fill LawnGreen -outline ""
-	$sidelist create rect 23 [ expr $rtop + 1 ] 23 $rbot -tag resv$i \
+	$sidelist create rect $barx $bartop $barx $barbot -tag resv$i \
 		-fill magenta -outline ""
-	$sidelist create rect 23 $rtop 125 $rbot -tag frame$i -outline $fgcolor
+	$sidelist create rect [ui_px 23] $rtop [ui_px 125] $rbot -tag frame$i \
+		-outline $fgcolor -width [ui_px 1]
 	for { set j 1 } { $j <= $numscores } { incr j } {
-		set scy [ expr $sy + (2 + $j ) * $lineheight + 15 ]
-		$sidelist create text 24 $scy -tag score$j$i -text "" -anchor sw -font $stdfont -fill $fgcolor
+		set scy [ expr $sy + (2 + $j ) * $lineheight + [ui_px 15] ]
+		$sidelist create text [ui_px 24] $scy -tag score$j$i -text "" -anchor sw -font $stdfont -fill $fgcolor
 	}
 	# Start the loss line and victory laurels offscreen. 
 	$sidelist create line 4000 $msy 5000 $msy -tag lost$i -fill $fgcolor
-	$sidelist create bitmap 4000 [ expr $sy + 22 ] -bitmap laurels -tag won$i -anchor nw
+	$sidelist create bitmap 4000 [ expr $sy + [ui_px 22] ] -bitmap [ui_bitmap laurels] -tag won$i -anchor nw
 	incr sy $game_entry_height
 	# Possibly add treasury materials.
 	if { $numtreas > 0 && $i == $dside } {
@@ -3026,14 +3152,14 @@ proc fill_in_side_list { map } {
 	    set rows [ expr ($numtreas + 1) / 2 ]
 	    set j 0
 	    for { set row 0 } { $row < $rows } { incr row } {
-		$sidelist create text $amt1_x [ expr $sy - 4 ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
-		$sidelist create text $name1_x [ expr $sy - 4 ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
+		$sidelist create text $amt1_x [ expr $sy - [ui_px 4] ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
+		$sidelist create text $name1_x [ expr $sy - [ui_px 4] ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
 			-anchor nw -font $stdfont -fill $fgcolor
 		incr j
 		# Only do second column if sufficient treasury materials.
 		if { $j < $numtreas } {
-		    $sidelist create text $amt2_x [ expr $sy - 4 ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
-		    $sidelist create text $name2_x [ expr $sy - 4 ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
+		    $sidelist create text $amt2_x [ expr $sy - [ui_px 4] ] -text m$i,$j -tag m$i,$j -anchor ne -font $stdfont -fill $fgcolor
+		    $sidelist create text $name2_x [ expr $sy - [ui_px 4] ] -text [ mtype_name [ mtype_actual $j ] ] -tag mt$i,$j \
 		    	-anchor nw -font $stdfont -fill $fgcolor
 		    incr j
 		}
@@ -3052,7 +3178,7 @@ proc fill_in_side_list { map } {
 proc material_column_positions { {unitlist ""} } {
     global stdfont boldfont
 
-    set mat_right [expr { 10 + [font measure $boldfont "Material:"] }]
+    set mat_right [expr { [ui_px 10] + [font measure $boldfont "Material:"] }]
     set supply_w [font measure $stdfont "supply"]
     set prod_w [font measure $stdfont "prod"]
     set capac_w [font measure $stdfont "capac"]
@@ -3070,7 +3196,7 @@ proc material_column_positions { {unitlist ""} } {
 		set w [font measure $stdfont $txt]
 		switch -- $kind {
 		    material {
-			set right [expr { 30 + $w }]
+			set right [expr { [ui_px 30] + $w }]
 			if { $right > $mat_right } {
 			    set mat_right $right
 			}
@@ -3096,13 +3222,13 @@ proc material_column_positions { {unitlist ""} } {
     } else {
 	for { set i 0 } { $i < $numm } { incr i } {
 	    set w [font measure $stdfont [ mtype_name [ mtype_actual $i ] ]]
-	    set right [expr { 30 + $w }]
+	    set right [expr { [ui_px 30] + $w }]
 	    if { $right > $mat_right } {
 		set mat_right $right
 	    }
 	}
     }
-    set gap 6
+    set gap [ui_px 6]
     set supply_x [expr { $mat_right + $gap + $supply_w }]
     set prod_x [expr { $supply_x + $gap + $prod_w }]
     set capac_x [expr { $prod_x + $gap + $capac_w }]
@@ -3115,7 +3241,7 @@ proc material_list_required_width { {unitlist ""} } {
     set capac_x [lindex $pos 3]
     # Leave right padding plus a little slack for numeric values that
     # change during the game.
-    return [expr { $capac_x + 14 }]
+    return [expr { $capac_x + [ui_px 14] }]
 }
 
 # Move the material column headers and values to the computed x
@@ -3162,9 +3288,9 @@ proc unitlist_layout_metrics {} {
     set line_h [expr { $text_h + 1 }]
     set bold_h [expr { [font metrics $boldfont -ascent] + \
 	    [font metrics $boldfont -descent] }]
-    set utype_row_h [expr { max($utype_icon_size + 4, $text_h + $line_h + 2) }]
-    set mtype_row_h [expr { max($mtype_icon_size + 4, $text_h + 2) }]
-    set header_gap [expr { max($bold_h, $text_h) + 4 }]
+    set utype_row_h [expr { max($utype_icon_size + [ui_px 4], $text_h + $line_h + [ui_px 2]) }]
+    set mtype_row_h [expr { max($mtype_icon_size + [ui_px 4], $text_h + [ui_px 2]) }]
+    set header_gap [expr { max($bold_h, $text_h) + [ui_px 4] }]
     return [list $utype_row_h $mtype_row_h $header_gap $text_h $line_h $bold_h]
 }
 
@@ -3173,12 +3299,12 @@ proc unitlist_content_height { numu numm } {
     set uh [lindex $metrics 0]
     set mh [lindex $metrics 1]
     set hg [lindex $metrics 2]
-    set h [expr { 1 + $numu * $uh }]
+    set h [expr { [ui_px 1] + $numu * $uh }]
     if { $numm > 0 } {
 	incr h $hg
 	incr h [expr { $numm * $mh }]
     }
-    return [expr { $h + 2 }]
+    return [expr { $h + [ui_px 2] }]
 }
 
 # Widen an existing map's right sidebar if a font preference change makes
@@ -3210,19 +3336,19 @@ proc update_map_sidebar_width { map } {
     if { $mainwid <= 1 } {
 	return
     }
-    set needpane [expr { $needcanvas + 26 }]
+    set needpane [expr { $needcanvas + [ui_px 26] }]
     set maxrightpix [expr { int(0.50 * $mainwid) }]
     if { $needpane > $maxrightpix } {
 	set needpane $maxrightpix
     }
-    if { $needpane <= $curwidth + 26 } {
+    if { $needpane <= $curwidth + [ui_px 26] } {
 	return
     }
     set leftratio [expr { 1.0 - (double($needpane) / $mainwid) }]
     place $map.leftside -relwidth $leftratio
     place $map.rightside -relwidth [expr { 1.0 - $leftratio }]
     place $map.grip -relx $leftratio
-    set newwid [expr { $needpane - 26 }]
+    set newwid [expr { $needpane - [ui_px 26] }]
     foreach c [list $map.rightside.gamef.game $canvas] {
 	if { [winfo exists $c] } {
 	    set sr [ $c cget -scrollregion ]
@@ -3264,23 +3390,23 @@ proc layout_unit_type_list { map } {
 	set text_pad [expr { ($utype_row_h - ($text_h + $line_h)) / 2 }]
 	set tsy [expr { $sy + $text_pad + $text_h }]
 	set tsy2 [expr { $tsy + $line_h }]
-	_side_canvas_move $unitlist uicon$i 4 $icon_y
-	_side_canvas_move $unitlist u$i [expr { $utype_icon_size + 12 }] $tsy
-	_side_canvas_move $unitlist name$i [expr { $utype_icon_size + 24 }] $tsy
-	_side_canvas_move $unitlist n$i [expr { $utype_icon_size + 42 }] $tsy2
-	_side_canvas_move $unitlist i$i [expr { $utype_icon_size + 44 }] $tsy2
-	set rtop [expr { $icon_y - 1 }]
-	set rbot [expr { $icon_y + $utype_icon_size + 1 }]
+	_side_canvas_move $unitlist uicon$i [ui_px 4] $icon_y
+	_side_canvas_move $unitlist u$i [expr { $utype_icon_size + [ui_px 12] }] $tsy
+	_side_canvas_move $unitlist name$i [expr { $utype_icon_size + [ui_px 24] }] $tsy
+	_side_canvas_move $unitlist n$i [expr { $utype_icon_size + [ui_px 42] }] $tsy2
+	_side_canvas_move $unitlist i$i [expr { $utype_icon_size + [ui_px 44] }] $tsy2
+	set rtop [expr { $icon_y - [ui_px 1] }]
+	set rbot [expr { $icon_y + $utype_icon_size + [ui_px 1] }]
 	if { [llength [ $unitlist find withtag rect$i ]] > 0 } {
-	    $unitlist coords rect$i 3 $rtop [expr { $utype_icon_size + 5 }] $rbot
+	    $unitlist coords rect$i [ui_px 3] $rtop [expr { $utype_icon_size + [ui_px 5] }] $rbot
 	}
 	incr sy $utype_row_h
     }
     set numm [ nummtypes ]
     if { $numm > 0 } {
-	set hdr_top [expr { $sy + 2 }]
+	set hdr_top [expr { $sy + [ui_px 2] }]
 	set hdr_bottom [expr { $hdr_top + max($bold_h, $text_h) }]
-	_side_canvas_move $unitlist material 10 $hdr_bottom
+	_side_canvas_move $unitlist material [ui_px 10] $hdr_bottom
 	_side_canvas_move $unitlist supply $supply_x $hdr_bottom
 	_side_canvas_move $unitlist production $prod_x $hdr_bottom
 	_side_canvas_move $unitlist capacity $capac_x $hdr_bottom
@@ -3288,8 +3414,8 @@ proc layout_unit_type_list { map } {
 	for { set i 0 } { $i < $numm } { incr i } {
 	    set icon_y [expr { $sy + ($mtype_row_h - $mtype_icon_size) / 2 }]
 	    set tsy [expr { $sy + ($mtype_row_h + $text_h) / 2 }]
-	    _side_canvas_move $unitlist micon$i 10 $icon_y
-	    _side_canvas_move $unitlist material$i 30 $tsy
+	    _side_canvas_move $unitlist micon$i [ui_px 10] $icon_y
+	    _side_canvas_move $unitlist material$i [ui_px 30] $tsy
 	    _side_canvas_move $unitlist supply$i $supply_x $tsy
 	    _side_canvas_move $unitlist production$i $prod_x $tsy
 	    _side_canvas_move $unitlist capacity$i $capac_x $tsy
@@ -3319,7 +3445,7 @@ proc fill_in_unit_type_list { map } {
     set sy 1
     set numu [ numutypes_available $dside ]
     for { set i 0 } { $i < $numu } { incr i } {
-	imfsample $unitlist.u$i -width 32 -iwidth 32 -height 32 -iheight 32 \
+	imfsample $unitlist.u$i -width [ui_px 32] -iwidth [ui_px 32] -height [ui_px 32] -iheight [ui_px 32] \
 		-bg $bgcolor
 #	whelp $unitlist.u$i "name$i"
 	$unitlist.u$i add imf [ u_image_name [ utype_actual $i ] ]
@@ -3346,8 +3472,8 @@ proc fill_in_unit_type_list { map } {
 	$unitlist create text 0 0 -tag production -anchor se -font $stdfont -fill $fgcolor -text "prod"
 	$unitlist create text 0 0 -tag capacity -anchor se -font $stdfont -fill $fgcolor -text "capac"
 	for { set i 0 } { $i < $numm } { incr i } {
-	    imfsample $unitlist.m$i -width 16 -iwidth 16 \
-		-height 16 -iheight 16 -bg $bgcolor
+	    imfsample $unitlist.m$i -width [ui_px 16] -iwidth [ui_px 16] \
+		-height [ui_px 16] -iheight [ui_px 16] -bg $bgcolor
 	    $unitlist.m$i add imf [ m_image_name $i ]
 	    $unitlist create window 0 0 \
 		-tag micon$i -window $unitlist.m$i -anchor nw
@@ -4037,21 +4163,21 @@ proc popup_contour_interval_dialog { map } {
 
     # Create and then immediately withdraw the window 
     # so that it does not bounce around later.
-    toplevel .contour -bg $bgcolor -width 240 -height 160
+    toplevel .contour -bg $bgcolor -width [ui_px 240] -height [ui_px 160]
     pack propagate .contour true
     wm withdraw .contour
     wm title .contour "Xconq Contour Interval"
 
     frame .contour.dummy
-    pack .contour.dummy -pady 6
+    pack .contour.dummy -pady [ui_px 6]
     label .contour.label -text "Spacing in meters:" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack .contour.label -side top -pady 6
+    pack .contour.label -side top -pady [ui_px 6]
     entry .contour.interval -textvariable contour_interval -fg $fgcolor \
     	-relief sunken -width 15 -font $stdfont
-    pack .contour.interval -side top -pady 6
+    pack .contour.interval -side top -pady [ui_px 6]
     
     frame .contour.bottom -bg $bgcolor
-    pack .contour.bottom -side bottom -anchor center -padx 20 -pady 4
+    pack .contour.bottom -side bottom -anchor center -padx [ui_px 20] -pady [ui_px 4]
     button .contour.bottom.ok -text "OK" \
 	    -command { ok_contour_interval } -default active \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
@@ -4060,7 +4186,7 @@ proc popup_contour_interval_dialog { map } {
 	    -command { withdraw_window ".contour" } \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -width 8 -font $boldfont	    
-    grid .contour.bottom.cancel .contour.bottom.ok -sticky ew -padx 8 -pady 4
+    grid .contour.bottom.cancel .contour.bottom.ok -sticky ew -padx [ui_px 8] -pady [ui_px 4]
    
     bind .contour <Key> {  
     	if {"%K" == "Escape"} { 
@@ -4103,21 +4229,21 @@ proc popup_meridian_interval_dialog { mapn } {
 
     # Create and then immediately withdraw the window 
     # so that it does not bounce around later.
-    toplevel .meridian -bg $bgcolor -width 240 -height 160
+    toplevel .meridian -bg $bgcolor -width [ui_px 240] -height [ui_px 160]
     pack propagate .meridian true
     wm withdraw .meridian
     wm title .meridian "Xconq Meridian Interval"
 
     frame .meridian.dummy
-    pack .meridian.dummy -pady 6
+    pack .meridian.dummy -pady [ui_px 6]
     label .meridian.label -text "Spacing in arc minutes:" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack .meridian.label -side top -pady 6
+    pack .meridian.label -side top -pady [ui_px 6]
     entry .meridian.interval -textvariable new_meridian_interval \
 	    -fg $fgcolor -relief sunken -width 15 -font $stdfont
-    pack .meridian.interval -side top -pady 6
+    pack .meridian.interval -side top -pady [ui_px 6]
 
     frame .meridian.bottom -bg $bgcolor
-    pack .meridian.bottom -side bottom -anchor center -padx 20 -pady 4
+    pack .meridian.bottom -side bottom -anchor center -padx [ui_px 20] -pady [ui_px 4]
     button .meridian.bottom.ok -text "OK" \
 	    -command [ list ok_meridian_interval $meridian_map_number ] -default active \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
@@ -4126,7 +4252,7 @@ proc popup_meridian_interval_dialog { mapn } {
 	    -command { .meridian.bottom.cancel flash;  destroy .meridian } \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor -width 8 -font $boldfont	    
-     grid .meridian.bottom.cancel .meridian.bottom.ok -sticky ew -padx 8 -pady 4
+     grid .meridian.bottom.cancel .meridian.bottom.ok -sticky ew -padx [ui_px 8] -pady [ui_px 4]
    
     bind .meridian <Key> {  
     	if {"%K" == "Escape"} { 
@@ -4263,10 +4389,10 @@ proc run_game_idle_cmd {} {
 # Map zoom command.
 
 proc zoom_in_out { mapn incr } {
-    global map_widget
+    global map_widget max_zoom_power
 
     set map $map_widget($mapn)
-    set maxpower 6
+    set maxpower $max_zoom_power
 
     set power [ $map.leftside.botside.mapf.mapf2.map cget -power ]
     set newpower [ expr $power + $incr ]
@@ -4298,64 +4424,56 @@ proc zoom_in_out { mapn incr } {
     }
 }
 
+proc strip_font_size { fontspec } {
+    set result {}
+    set skip 0
+    foreach item $fontspec {
+	if { $skip } {
+	    set skip 0
+	    continue
+	}
+	if { $item eq "-size" } {
+	    set skip 1
+	    continue
+	}
+	lappend result $item
+    }
+    return $result
+}
+
 proc adjust_map_font_sizes { map } {
-    global boldfont mapfont
+    global mapfont
     global tcl_platform
 
     set power [ $map.leftside.botside.mapf.mapf2.map cget -power ]
-    
-    # Pick sizes that look good on each platform
+
+    # Map labels follow the map zoom, not the surrounding Tk widgets, so
+    # use pixel-sized fonts here rather than point sizes scaled by
+    # [tk scaling].  The size tables preserve the old sizes at the
+    # original magnification anchors and interpolate the added steps.
     if { "$tcl_platform(platform)" == "unix" } {
-	if { $power < 4 } {
-		set mainsize 10
-		set featuresize 12
-	} elseif { $power == 4 } {
-		set mainsize 12
-		set featuresize 16
-	} elseif { $power == 5 } {
-		set mainsize 14
-		set featuresize 20
-	} elseif { $power == 6 } {
-		set mainsize 18
-		set featuresize 32
-	}
+	set mainpoints { 7 8 9 9 10 11 12 13 14 15 18 20 22 }
+	set featpoints { 8 9 10 11 12 14 16 18 20 24 32 40 48 }
+    } elseif { "$tcl_platform(platform)" == "macintosh" } {
+	set mainpoints { 8 8 9 9 9 9 10 11 12 14 18 20 22 }
+	set featpoints { 10 10 11 11 12 13 14 16 20 26 36 40 44 }
+    } else {
+	set mainpoints { 6 6 7 7 7 7 8 9 10 12 16 18 20 }
+	set featpoints { 7 7 8 8 8 9 11 13 16 20 24 28 32 }
     }
-    if { "$tcl_platform(platform)" == "macintosh" } {
-	if { $power < 4 } {
-		set mainsize 9
-		set featuresize 12
-	} elseif { $power == 4 } {
-		set mainsize 10
-		set featuresize 14
-	} elseif { $power == 5 } {
-		set mainsize 12
-		set featuresize 20
-	} elseif { $power == 6 } {
-		set mainsize 18
-		set featuresize 36
-	}
+    if { $power < 0 } {
+	set power 0
     }
-    if { "$tcl_platform(platform)" == "windows" } {
-	if { $power < 4 } {
-		set mainsize 7
-		set featuresize 8
-	} elseif { $power == 4 } {
-		set mainsize 8
-		set featuresize 11
-	} elseif { $power == 5 } {
-		set mainsize 10
-		set featuresize 16
-	} elseif { $power == 6 } {
-		set mainsize 16
-		set featuresize 24
-	}
+    if { $power >= [llength $mainpoints] } {
+	set power [expr { [llength $mainpoints] - 1 }]
     }
-    set tmpfont $mapfont
-    append tmpfont [ list "-size" $mainsize ]
-    $map.leftside.botside.mapf.mapf2.map config -mainfont $tmpfont
-    set tmpfont $mapfont
-    append tmpfont [ list "-size" $featuresize ]
-    $map.leftside.botside.mapf.mapf2.map config -featurefont $tmpfont
+    set mainsize [lindex $mainpoints $power]
+    set featuresize [lindex $featpoints $power]
+    set basefont [strip_font_size $mapfont]
+    set mainfont [concat $basefont [list "-size" [expr { -int(round($mainsize * 100.0 / 72.0)) }]]]
+    set featurefont [concat $basefont [list "-size" [expr { -int(round($featuresize * 100.0 / 72.0)) }]]]
+    $map.leftside.botside.mapf.mapf2.map config -mainfont $mainfont \
+	    -featurefont $featurefont
 }
 
 # Turn isometric display on and off.
@@ -4467,32 +4585,42 @@ proc update_game_side_score { which str } {
 # only once)
 
 proc update_side_progress { s acting left resv finished } {
-    global lineheight
     global nummaps map_widget
     global fgcolor
 
     # puts stdout "progress $s $acting $left $resv $finished"
     for { set i 1 } { $i <= $nummaps } { incr i } {
 	set game $map_widget($i).rightside.gamef.game
-	set old [ $game coords left$s ]
-	set rtop [ lindex $old 1 ]
-	set rbot [ lindex $old 3 ]
+	set frame [$game coords frame$s]
+	if { [llength $frame] < 4 } {
+	    continue
+	}
+	lassign $frame fx1 fy1 fx2 fy2
+	set pad [ui_px 1]
+	set x1 [expr { $fx1 + $pad }]
+	set y1 [expr { $fy1 + $pad }]
+	set y2 [expr { $fy2 - $pad }]
+	set track [expr { max(1, $fx2 - $fx1 - 2 * $pad) }]
 	if { $acting } {
+	    set left [expr { max(0, min(100, $left)) }]
+	    set resv [expr { max(0, min($left, $resv)) }]
+	    set lx2 [expr { $x1 + int(round($track * $left / 100.0)) }]
+	    set rx2 [expr { $x1 + int(round($track * $resv / 100.0)) }]
 	    $game itemconfig frame$s -outline $fgcolor
-	    $game coords left$s 23 $rtop [ expr 23 + $left  + 1 ] $rbot
-	    $game coords resv$s 23 $rtop [ expr 23 + $resv ] $rbot
-	    if { !$finished } {
-		$game itemconfig left$s -fill LawnGreen
-		$game itemconfig resv$s -fill magenta
-		
-	    } else {
+	    $game itemconfig left$s -fill LawnGreen
+	    $game itemconfig resv$s -fill magenta
+	    if { $finished } {
 		$game itemconfig left$s -fill violet
 		$game itemconfig resv$s -fill violet
 	    }
+	    $game coords left$s $x1 $y1 $lx2 $y2
+	    $game coords resv$s $x1 $y1 $rx2 $y2
 	} else {
 	    $game itemconfig frame$s -outline gray
-	    $game coords left$s 23 $rtop 23 $rbot
-	    $game coords resv$s 23 $rtop 23 $rbot
+	    $game itemconfig left$s -fill LawnGreen
+	    $game itemconfig resv$s -fill magenta
+	    $game coords left$s $x1 $y1 $x1 $y2
+	    $game coords resv$s $x1 $y1 $x1 $y2
 	}
     }
 }
@@ -4852,7 +4980,7 @@ proc ask_bool_mode { mapn str dflt } {
 
     # Create and then immediately withdraw the window 
     # so that it does not bounce around later.
-    toplevel .bool -bg $color -width 340 -height 160
+    toplevel .bool -bg $color -width [ui_px 340] -height [ui_px 160]
     wm withdraw .bool
     wm title .bool "Xconq Query"
     pack propagate .bool false
@@ -4860,8 +4988,8 @@ proc ask_bool_mode { mapn str dflt } {
     message .bool.msg -text "$str" -bg $color -fg $fgcolor -font $titlefont \
 	-aspect 500
     frame .bool.buttons -bg $color
-    pack .bool.buttons -side bottom -padx 0 -pady 8
-    pack .bool.msg -side top -padx 4 -expand true
+    pack .bool.buttons -side bottom -padx 0 -pady [ui_px 8]
+    pack .bool.msg -side top -padx [ui_px 4] -expand true
 
     button .bool.buttons.no -text No -command [ list bool_no $mapn ] \
 	-bg $color -highlightbackground $color -activebackground $color \
@@ -4869,7 +4997,7 @@ proc ask_bool_mode { mapn str dflt } {
     button .bool.buttons.yes -text Yes -command [ list bool_yes $mapn ] \
 	-bg $color -highlightbackground $color -activebackground $color \
 	-fg $fgcolor -activeforeground $afcolor -width 6 -default active -font $titlefont
-    grid .bool.buttons.no .bool.buttons.yes -sticky e -padx 12 -pady 4
+    grid .bool.buttons.no .bool.buttons.yes -sticky e -padx [ui_px 12] -pady [ui_px 4]
 
     bind .bool <Key> { 
     		if {"%K" == "Return"} {
@@ -5066,22 +5194,22 @@ proc popup_find_dialog { mapn } {
 
     # Create and then immediately withdraw the window 
     # so that it does not bounce around later.
-    toplevel .find -bg $bgcolor -width 240 -height 160
+    toplevel .find -bg $bgcolor -width [ui_px 240] -height [ui_px 160]
     pack propagate .find true
     wm withdraw .find
     wm title .find "Xconq Find"
 
     frame .find.dummy
-    pack .find.dummy -pady 6
+    pack .find.dummy -pady [ui_px 6]
     label .find.label -text "Name of unit to find:" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack .find.label -side top -pady 6
+    pack .find.label -side top -pady [ui_px 6]
     entry .find.name -textvariable new_find_name -fg $fgcolor -relief sunken -width 15 -font $stdfont
-    pack .find.name -side top -pady 6
+    pack .find.name -side top -pady [ui_px 6]
     label .find.matches -text "" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack .find.matches -side top -pady 6
+    pack .find.matches -side top -pady [ui_px 6]
 
     frame .find.bottom -bg $bgcolor
-    pack .find.bottom -side bottom -anchor center -padx 20 -pady 4
+    pack .find.bottom -side bottom -anchor center -padx [ui_px 20] -pady [ui_px 4]
     button .find.bottom.find -text "Find" -command ok_find -default active \
     	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
     	-fg $fgcolor -activeforeground $afcolor -width 8 -font $boldfont   
@@ -5089,7 +5217,7 @@ proc popup_find_dialog { mapn } {
         -command { withdraw_window ".find" } \
     	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor	\
     	-fg $fgcolor -activeforeground $afcolor -width 8 -font $boldfont
-    grid .find.bottom.cancel .find.bottom.find -sticky ew -padx 8 -pady 4
+    grid .find.bottom.cancel .find.bottom.find -sticky ew -padx [ui_px 8] -pady [ui_px 4]
     
     bind .find <Key> {  
     	if {"%K" == "Escape"} { 
@@ -5155,20 +5283,20 @@ proc popup_research_dialog {} {
     pack .research.current -side top
     
     frame .research.bottom -bg $bgcolor
-    pack .research.bottom -side bottom -fill x -padx 15
+    pack .research.bottom -side bottom -fill x -padx [ui_px 15]
     button .research.bottom.ok -text "Research" -command ok_research \
         -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
         -fg $fgcolor -activeforeground $afcolor -font $boldfont   
-    pack .research.bottom.ok -side left -padx 5 -pady 5
+    pack .research.bottom.ok -side left -padx [ui_px 5] -pady [ui_px 5]
     button .research.bottom.rest -text "Rest" -command rest_research \
         -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
         -fg $fgcolor -activeforeground $afcolor -font $boldfont 
-    pack .research.bottom.rest -side left -padx 5 -pady 5
+    pack .research.bottom.rest -side left -padx [ui_px 5] -pady [ui_px 5]
     button .research.bottom.cancel -text "Close" \
         -command { close_research } \
         -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
         -fg $fgcolor -activeforeground $afcolor -font $boldfont    
-    pack .research.bottom.cancel -side left -padx 5 -pady 5
+    pack .research.bottom.cancel -side left -padx [ui_px 5] -pady [ui_px 5]
 
     listbox .research.topics -selectmode browse -width 25 \
 	-yscrollcommand ".research.yscroll set" -relief sunken -borderwidth $listb \
@@ -5178,7 +5306,7 @@ proc popup_research_dialog {} {
     # seem wise to make assumptions as the former is GDL and the latter
     # is a user preference.
     scrollbar .research.yscroll -orient vert \
-	-command ".research.topics yview" -width 16 -borderwidth $scrollb \
+	-command ".research.topics yview" -width [ui_px 16] -borderwidth $scrollb \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-troughcolor $tcolor    
     pack .research.yscroll -side right -fill y
@@ -5295,11 +5423,11 @@ proc create_agreements_window {} {
     label .agreements.top.sideslabel -text "Sides:" -bg $bgcolor -fg $fgcolor
     pack .agreements.top.sideslabel -side top -anchor nw
 
-    frame .agreements.top.sidesf -height 100 -bg $bgcolor
+    frame .agreements.top.sidesf -height [ui_px 100] -bg $bgcolor
     pack .agreements.top.sidesf -side top -fill both
 
-    canvas .agreements.top.sidesf.sides -width 300 -height 100 \
-	-borderwidth 2 -relief sunken \
+    canvas .agreements.top.sidesf.sides -width [ui_px 300] -height [ui_px 100] \
+	-borderwidth [ui_px 2] -relief sunken \
 	-bg $bgcolor -highlightbackground $hbcolor
     pack .agreements.top.sidesf.sides -side top -fill both
 
@@ -5398,13 +5526,13 @@ proc popup_scores {} {
     button .scores.bottom.close -text "Close" -command { dismiss_scores } -default active \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -width 8 -font $boldfont	
-    pack .scores.bottom.close -side right -pady 6 -padx 25
+    pack .scores.bottom.close -side right -pady [ui_px 6] -padx [ui_px 25]
     
-    frame .scores.main -width 400 -height 300 -relief sunken -borderwidth $textb -bg $lcolor
+    frame .scores.main -width [ui_px 400] -height [ui_px 300] -relief sunken -borderwidth $textb -bg $lcolor
     text .scores.main.text -yscrollcommand ".scores.yscroll set" -font $stdfont \
 	-bg $lcolor -highlightbackground $lcolor -wrap word -fg $fgcolor -relief flat
     scrollbar .scores.yscroll -orient vert \
-	-command ".scores.main.text yview" -width 16 -borderwidth $scrollb \
+	-command ".scores.main.text yview" -width [ui_px 16] -borderwidth $scrollb \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     pack .scores.yscroll -side right -fill y
     pack .scores.main -side top -fill both -expand true
@@ -5455,7 +5583,7 @@ proc popup_preferences_dialog {} {
     pack .prefs.main -side top -fill both -expand true
 
     frame .prefs.main.topics -bg $bgcolor 
-    pack .prefs.main.topics -side left -padx 6 -pady 6 -anchor nw
+    pack .prefs.main.topics -side left -padx [ui_px 6] -pady [ui_px 6] -anchor nw
     listbox .prefs.main.topics.list -selectmode browse -font $stdfont \
     	-height 5 -width 10 -relief sunken -borderwidth $listb -bg $lcolor -fg $fgcolor
     pack .prefs.main.topics.list -side left
@@ -5465,8 +5593,8 @@ proc popup_preferences_dialog {} {
     .prefs.main.topics.list insert end " Imagery"
     .prefs.main.topics.list insert end " Network"
 
-    frame .prefs.main.v -width 300 -height 220 -bg $bgcolor
-    pack .prefs.main.v -side left -padx 8 -pady 6
+    frame .prefs.main.v -width [ui_px 300] -height [ui_px 220] -bg $bgcolor
+    pack .prefs.main.v -side left -padx [ui_px 8] -pady [ui_px 6]
     pack propagate .prefs.main.v true
 
     add_map_prefs_items
@@ -5475,7 +5603,7 @@ proc popup_preferences_dialog {} {
     bind .prefs.main.topics.list <ButtonRelease-1> { select_prefs_topic }
 
     frame .prefs.bot -bg $bgcolor
-    pack .prefs.bot -side bottom -anchor e -padx 20 -pady 4
+    pack .prefs.bot -side bottom -anchor e -padx [ui_px 20] -pady [ui_px 4]
 
     button .prefs.bot.ok -text OK -width 8 -font $boldfont \
 	    -command { ok_preferences } -default active \
@@ -5485,7 +5613,7 @@ proc popup_preferences_dialog {} {
 	    -command { dismiss_preferences_dialog } \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
-    grid .prefs.bot.cancel .prefs.bot.ok -sticky ew -padx 6 -pady 4
+    grid .prefs.bot.cancel .prefs.bot.ok -sticky ew -padx [ui_px 6] -pady [ui_px 4]
 
     init_newprefs
     # Select "Map View" by default.
@@ -5534,7 +5662,7 @@ proc add_map_prefs_items {} {
 	frame $mapvf -bg $bgcolor
 
 	menubutton $mapvf.power -text $view_option_names(power) \
-		-borderwidth 2 -relief raised \
+		-borderwidth [ui_px 2] -relief raised \
 		-menu $mapvf.power.menu \
 		-bg $bgcolor -highlightbackground $hbcolor \
 		-activebackground $abcolor \
@@ -5543,7 +5671,7 @@ proc add_map_prefs_items {} {
 	menu $mapvf.power.menu -tearoff 0 -font $boldfont \
 		-bg $bgcolor -activebackground $abcolor -fg $fgcolor \
 		-activeforeground $afcolor
-	for { set i 0 } { $i <= 6 } { incr i } {
+	for { set i 0 } { $i <= $::max_zoom_power } { incr i } {
 	    $mapvf.power.menu add command -label "$i" \
 		    -command [ list set_power_pref $i ]
 	}
@@ -5579,9 +5707,9 @@ proc add_map_prefs_items {} {
 			-font $boldfont \
 			-activebackground $abcolor -selectcolor $scolor \
 			-fg $fgcolor -activeforeground $afcolor
-		grid $mapvf.checks.$opt1 $mapvf.checks.$opt2 -sticky w -pady 2
+		grid $mapvf.checks.$opt1 $mapvf.checks.$opt2 -sticky w -pady [ui_px 2]
 	    } else {
-		grid $mapvf.checks.$opt1 -pady 2
+		grid $mapvf.checks.$opt1 -pady [ui_px 2]
 	    }
 	}
 	button $mapvf.minterval -text $view_option_names(meridian_interval) \
@@ -5591,7 +5719,7 @@ proc add_map_prefs_items {} {
 	    -activebackground $abcolor \
 	    -fg $fgcolor -activeforeground $afcolor
 	pack $mapvf.power -side top -anchor nw
-	pack $mapvf.minterval -side bottom -anchor nw -pady 5
+	pack $mapvf.minterval -side bottom -anchor nw -pady [ui_px 5]
     }
     pack $mapvf -side left -anchor nw
 }
@@ -5609,14 +5737,14 @@ proc add_fonts_prefs_items {} {
 	frame .prefs.main.v.fonts -bg $bgcolor
 	
 	frame .prefs.main.v.fonts.name -bg $bgcolor
-	pack .prefs.main.v.fonts.name -side top -anchor w -pady 4
+	pack .prefs.main.v.fonts.name -side top -anchor w -pady [ui_px 4]
 
 	label .prefs.main.v.fonts.name.label -text "Font:" -bg $bgcolor \
 	    -fg $fgcolor -font $boldfont
 	grid .prefs.main.v.fonts.name.label -row 0 -column 0
 	
 	menubutton .prefs.main.v.fonts.name.family -text "$prefs(font_family)" \
-		-borderwidth 2 -relief raised \
+		-borderwidth [ui_px 2] -relief raised \
 		-menu .prefs.main.v.fonts.name.family.menu \
 		-bg $bgcolor -highlightbackground $hbcolor \
 		-activebackground $abcolor \
@@ -5632,14 +5760,14 @@ proc add_fonts_prefs_items {} {
 	}
 
 	frame .prefs.main.v.fonts.size -bg $bgcolor
-	pack .prefs.main.v.fonts.size -side top -anchor w -pady 4
+	pack .prefs.main.v.fonts.size -side top -anchor w -pady [ui_px 4]
 
 	label .prefs.main.v.fonts.size.label -text "Size:" -bg $bgcolor \
 	    -fg $fgcolor -font $boldfont
 	grid .prefs.main.v.fonts.size.label -row 0 -column 0
 
 	menubutton .prefs.main.v.fonts.size.size -text "$prefs(font_size)" \
-		-borderwidth 2 -relief raised \
+		-borderwidth [ui_px 2] -relief raised \
 		-menu .prefs.main.v.fonts.size.size.menu \
 		-bg $bgcolor -highlightbackground $hbcolor \
 		-activebackground $abcolor \
@@ -5655,9 +5783,9 @@ proc add_fonts_prefs_items {} {
 	}
 	# The size of the text widget will change as the font sizes;
 	# so keep it inside a fixed-size box.
-	frame .prefs.main.v.fonts.sampf -width 160 -height 80 \
+	frame .prefs.main.v.fonts.sampf -width [ui_px 160] -height [ui_px 80] \
 			-relief sunken -borderwidth $textb -bg $bgcolor
-	pack .prefs.main.v.fonts.sampf -side top -pady 4
+	pack .prefs.main.v.fonts.sampf -side top -pady [ui_px 4]
 	pack propagate .prefs.main.v.fonts.sampf false
 
 	set tmpfont [ list "-family" $prefs(font_family) "-size" $prefs(font_size) ]
@@ -5687,7 +5815,7 @@ proc add_files_prefs_items {} {
 		-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 		-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 		-activeforeground $afcolor
-	pack $filesf.listallgames -side bottom -anchor w -pady 4
+	pack $filesf.listallgames -side bottom -anchor w -pady [ui_px 4]
 
 	checkbutton $filesf.checkpoint -text " Save game" \
 		-variable newprefs(want_checkpoints) \
@@ -5714,7 +5842,7 @@ proc add_files_prefs_items {} {
 		.prefs.main.v.files.cpf.interval config -state disabled
 	}
     }
-    pack $filesf -side left -anchor nw -pady 14
+    pack $filesf -side left -anchor nw -pady [ui_px 14]
 }
 
 proc toggle_checkpoints {} {
@@ -5748,9 +5876,9 @@ proc add_network_prefs_items {} {
 	label $netf.portlabel -text "Port :" -font $boldfont -bg $bgcolor \
 	    -fg $fgcolor
 
-	grid $netf.namelabel -sticky w -column 0 -pady 2
-	grid $netf.hostlabel -sticky w -column 0 -pady 2
-	grid $netf.portlabel -sticky w -column 0 -pady 2
+	grid $netf.namelabel -sticky w -column 0 -pady [ui_px 2]
+	grid $netf.hostlabel -sticky w -column 0 -pady [ui_px 2]
+	grid $netf.portlabel -sticky w -column 0 -pady [ui_px 2]
 
 	entry $netf.nameentry -textvariable newprefs(myname) \
 	    -relief sunken -width 15 -fg $fgcolor -font $stdfont
@@ -5759,9 +5887,9 @@ proc add_network_prefs_items {} {
 	entry $netf.portentry -textvariable newprefs(joinport) \
 	    -relief sunken -width 4 -fg $fgcolor -font $stdfont
 
-	grid $netf.nameentry -sticky w -column 1 -row 0 -pady 2
-	grid $netf.hostentry -sticky w -column 1 -row 1 -pady 2
-	grid $netf.portentry -sticky w -column 1 -row 2 -pady 2
+	grid $netf.nameentry -sticky w -column 1 -row 0 -pady [ui_px 2]
+	grid $netf.hostentry -sticky w -column 1 -row 1 -pady [ui_px 2]
+	grid $netf.portentry -sticky w -column 1 -row 2 -pady [ui_px 2]
     }
     pack $netf -side left -anchor nw
 }
@@ -5785,21 +5913,21 @@ proc add_imagery_prefs_items {} {
 		-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 		-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 		-activeforeground $afcolor
-	pack $imageryf.terrain_images -side top -anchor w -pady 2
+	pack $imageryf.terrain_images -side top -anchor w -pady [ui_px 2]
 	checkbutton $imageryf.terrain_patterns \
 		-text " $imagery_option_names(terrain_patterns)" \
 		-variable newprefs(terrain_patterns) \
 		-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 		-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 		-activeforeground $afcolor
-	pack $imageryf.terrain_patterns -side top -anchor w -pady 2
+	pack $imageryf.terrain_patterns -side top -anchor w -pady [ui_px 2]
 	checkbutton $imageryf.transitions \
 		-text " $imagery_option_names(transitions)" \
 		-variable newprefs(transitions) \
 		-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 		-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 		-activeforeground $afcolor
-	pack $imageryf.transitions -side top -anchor w -pady 2
+	pack $imageryf.transitions -side top -anchor w -pady [ui_px 2]
     }
     pack $imageryf -side left -anchor nw
 }
@@ -6267,7 +6395,7 @@ proc popup_help_dialog {} {
     wm title .help "Xconq Help"
 
     frame .help.top -bg $bgcolor
-    pack .help.top -side top -fill x -padx 2
+    pack .help.top -side top -fill x -padx [ui_px 2]
 
     button .help.top.help -text "Help" \
 	-command { help_goto help } \
@@ -6289,8 +6417,8 @@ proc popup_help_dialog {} {
 	-command { dismiss_help_dialog } \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
-    pack .help.top.help .help.top.prev .help.top.next -side left -padx 2 -pady 4
-    pack .help.top.back .help.top.close -side left -padx 2 -pady 4
+    pack .help.top.help .help.top.prev .help.top.next -side left -padx [ui_px 2] -pady [ui_px 4]
+    pack .help.top.back .help.top.close -side left -padx [ui_px 2] -pady [ui_px 4]
 
     frame .help.bot -bg $bgcolor
     pack .help.bot -side bottom -fill both -expand true
@@ -6300,7 +6428,7 @@ proc popup_help_dialog {} {
     listbox .help.bot.topics.list -yscrollcommand [ list .help.bot.topics.yscroll set ]  \
     	-selectmode browse -font $stdfont -relief sunken -borderwidth $listb -bg $lcolor -fg $fgcolor
     scrollbar .help.bot.topics.yscroll -orient vert \
-	-command [ list .help.bot.topics.list yview ] -width 16 -borderwidth $scrollb \
+	-command [ list .help.bot.topics.list yview ] -width [ui_px 16] -borderwidth $scrollb \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     pack .help.bot.topics.yscroll -side right -fill y
     pack .help.bot.topics.list -side left -fill both -expand true
@@ -6311,21 +6439,21 @@ proc popup_help_dialog {} {
     text .help.bot.t.txt -width 60 -height 30 -font $stdfont -wrap word -relief flat \
 	-yscrollcommand { .help.bot.scroll set } \
 	-bg $lcolor -highlightbackground $lcolor -fg $fgcolor -highlightthickness 0 -cursor arrow
-    scrollbar .help.bot.scroll -command { .help.bot.t.txt yview } -width 16 -borderwidth $scrollb \
+    scrollbar .help.bot.scroll -command { .help.bot.t.txt yview } -width [ui_px 16] -borderwidth $scrollb \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     pack .help.bot.scroll -side right -fill y
     pack .help.bot.t -side right -fill both -expand true
-    pack .help.bot.t.txt -side left -fill both -expand true -padx 10
+    pack .help.bot.t.txt -side left -fill both -expand true -padx [ui_px 10]
 
-    Tree .help.bot.t.txt.tree -padx 4 -relief ridge -borderwidth 1 \
+    Tree .help.bot.t.txt.tree -padx [ui_px 4] -relief ridge -borderwidth [ui_px 1] \
 	-bg $bgcolor -deltax 30 -deltay 20 -highlightbackground $lcolor \
 	-height 0 -width 0 -highlightcolor $lcolor
-    canvas .help.bot.t.txt.img -width 44 -height 48 \
+    canvas .help.bot.t.txt.img -width [ui_px 44] -height [ui_px 48] \
 	-bg $lcolor -highlightbackground $lcolor
 #    imfsample .help.bot.t.txt.img.samp -width 44 -height 48 \
 #	-iwidth 44 -iheight 48 -bg $lcolor
-    imfsample .help.bot.t.txt.img.samp -width 32 -height 32 \
-	-iwidth 32 -iheight 32 -bg $lcolor
+    imfsample .help.bot.t.txt.img.samp -width [ui_px 32] -height [ui_px 32] \
+	-iwidth [ui_px 32] -iheight [ui_px 32] -bg $lcolor
     .help.bot.t.txt.img create window 2 2 -anchor nw \
 	    -window .help.bot.t.txt.img.samp
     .help.bot.t.txt window create end -window .help.bot.t.txt.img
@@ -6446,7 +6574,7 @@ proc update_help { key contents nclass arg } {
                  set te [.help.bot.t.txt search , $xy $le]
                  if { $te == "" } { set te $le }
                  .help.bot.t.txt tag add tag$cnt $xy $te
-                 .help.bot.t.txt tag configure tag$cnt -relief raised -borderwidth 1 \
+                 .help.bot.t.txt tag configure tag$cnt -relief raised -borderwidth [ui_px 1] \
                  		-background $bgcolor
                  set moji [.help.bot.t.txt get $xy $te]
                  .help.bot.t.txt tag bind tag$cnt <Button-1> "help_goto \"$moji\""
@@ -6468,7 +6596,7 @@ proc update_help { key contents nclass arg } {
                      set te [.help.bot.t.txt search , $xy $le]
                      if { $te == "" } { set te $le }
                      .help.bot.t.txt tag add tagg$cnt $xy $te
-                     .help.bot.t.txt tag configure tagg$cnt -relief raised -borderwidth 1 \
+                     .help.bot.t.txt tag configure tagg$cnt -relief raised -borderwidth [ui_px 1] \
                      	-background $bgcolor
                      set moji [.help.bot.t.txt get $xy $te]
                      .help.bot.t.txt tag bind tagg$cnt <Button-1> "help_goto \"$moji\""
@@ -6481,7 +6609,7 @@ proc update_help { key contents nclass arg } {
 
     .help.bot.t.txt yview moveto 0
     .help.bot.t.txt configure -state disabled
-    .help.bot.t.txt window create end -window .help.bot.t.txt.tree -pady 10
+    .help.bot.t.txt window create end -window .help.bot.t.txt.tree -pady [ui_px 10]
     .help.bot.t.txt.tree configure -height 0 -width 0
     .help.bot.t.txt.tree delete [.help.bot.t.txt.tree nodes root]
     # This update is essential for correct redrawing of the tree in MacTCL. 	
@@ -6540,7 +6668,7 @@ proc scrolled_listbox { f args } {
     	-relief sunken -borderwidth $listb -bg $lcolor -fg $fgcolor
     eval { $f.list config } $args
     scrollbar $f.yscroll -orient vert \
-	    -command [ list $f.list yview ] -width 16 -borderwidth $scrollb \
+	    -command [ list $f.list yview ] -width [ui_px 16] -borderwidth $scrollb \
 	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     pack $f.yscroll -side right -fill y
     pack $f.list -side left -fill both -expand true
@@ -6555,7 +6683,7 @@ proc scrolled_textbox { f args } {
  	    -bg $lcolor -highlightbackground $lcolor -fg $fgcolor
     eval { $f.text config } $args
     scrollbar $f.yscroll -orient vert \
-	    -command [ list $f.text yview ] -width 16 -borderwidth $scrollb \
+	    -command [ list $f.text yview ] -width [ui_px 16] -borderwidth $scrollb \
  	    -bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor -troughcolor $tcolor
     pack $f.yscroll -side right -fill y
     pack $f.text -side top -fill both -expand true
@@ -6639,21 +6767,21 @@ proc popup_game_over_dialog { fate } {
     wm withdraw .gameover
     wm title .gameover "Xconq Game Over"
 
-    frame .gameover.top -width 280 -height 210 -bg $color
+    frame .gameover.top -width [ui_px 280] -height [ui_px 210] -bg $color
     pack .gameover.top -side top -fill x
 
     label .gameover.top.fate -text $msg -font $hugefont -bg $color -fg $fgcolor
-    pack .gameover.top.fate -padx 4 -pady 4
+    pack .gameover.top.fate -padx [ui_px 4] -pady [ui_px 4]
 
     button .gameover.quitnow -text "Quit Now" \
 	-command { .gameover.quitnow flash
 			  dismiss_game_over_dialog
 			  set_want_to_exit 1
 	} \
-	-padx 20 -pady 8 -default active \
+	-padx [ui_px 20] -pady [ui_px 8] -default active \
 	-bg $color -highlightbackground $color -activebackground $color \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
-    pack .gameover.quitnow -side top -padx 4 -pady 4
+    pack .gameover.quitnow -side top -padx [ui_px 4] -pady [ui_px 4]
 
     bind .gameover <Key> { 
     	if {"%K" == "Return"} { 
@@ -6666,15 +6794,15 @@ proc popup_game_over_dialog { fate } {
     label .gameover.hint -width 36 -font $stdfont -bg $color \
     	-text "If you continue, you can look around\n and see how the game ended." \
     	-fg $fgcolor
-    pack .gameover.hint -side top -padx 4 -pady 4
+    pack .gameover.hint -side top -padx [ui_px 4] -pady [ui_px 4]
 
     button .gameover.continue -text "Continue" \
 	-command { .gameover.continue flash
 			  dismiss_game_over_dialog 
-	} -padx 20 -pady 8 \
+	} -padx [ui_px 20] -pady [ui_px 8] \
 	-bg $color -highlightbackground $color -activebackground $color \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
-    pack .gameover.continue -side top -padx 4 -pady 16
+    pack .gameover.continue -side top -padx [ui_px 4] -pady [ui_px 16]
 
     center_above_curmap .gameover
 }
@@ -6808,70 +6936,70 @@ proc popup_design_palette {} {
 	frame .design.dbuttons -bg $bgcolor
 
 	# First column of buttons.
-	button .design.dbuttons.normal -bitmap looking_glass \
-		-width 24 -height 24 \
+	button .design.dbuttons.normal -bitmap [ui_bitmap looking_glass] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint normal make_normal_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.terrain -bitmap paint_cell \
-		-width 24 -height 24 \
+	button .design.dbuttons.terrain -bitmap [ui_bitmap paint_cell] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint terrain make_terrain_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.unit -bitmap paint_unit \
-		-width 24 -height 24 \
+	button .design.dbuttons.unit -bitmap [ui_bitmap paint_unit] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint unit make_unit_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.people -bitmap paint_people \
-		-width 24 -height 24 \
+	button .design.dbuttons.people -bitmap [ui_bitmap paint_people] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint people make_people_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.control -bitmap paint_control \
-		-width 24 -height 24 \
+	button .design.dbuttons.control -bitmap [ui_bitmap paint_control] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint control make_control_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.feature -bitmap paint_feature \
-		-width 24 -height 24 \
+	button .design.dbuttons.feature -bitmap [ui_bitmap paint_feature] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint feature make_feature_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
 
 	# Second column.
-	button .design.dbuttons.material -bitmap paint_material \
-		-width 24 -height 24 -state disabled \
+	button .design.dbuttons.material -bitmap [ui_bitmap paint_material] \
+		-width [ui_px 24] -height [ui_px 24] -state disabled \
 		-command { select_paint material make_material_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.elevation -bitmap paint_elev \
-		-width 24 -height 24 \
+	button .design.dbuttons.elevation -bitmap [ui_bitmap paint_elev] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint elevation make_elev_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.temperature -bitmap paint_temp \
-		-width 24 -height 24 \
+	button .design.dbuttons.temperature -bitmap [ui_bitmap paint_temp] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint temperature make_temp_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.clouds -bitmap paint_clouds \
-		-width 24 -height 24 \
+	button .design.dbuttons.clouds -bitmap [ui_bitmap paint_clouds] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint clouds make_clouds_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.winds -bitmap paint_winds \
-		-width 24 -height 24 \
+	button .design.dbuttons.winds -bitmap [ui_bitmap paint_winds] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint winds make_winds_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
-	button .design.dbuttons.view -bitmap paint_view \
-		-width 24 -height 24 \
+	button .design.dbuttons.view -bitmap [ui_bitmap paint_view] \
+		-width [ui_px 24] -height [ui_px 24] \
 		-command { select_paint view make_view_paint_frame } \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
 	menubutton .design.dbuttons.brush -text "0" -width 1 -height 1 \
-		-background white -borderwidth 2 -relief raised \
+		-background white -borderwidth [ui_px 2] -relief raised \
 		-menu .design.dbuttons.brush.menu \
 		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 		-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -6891,15 +7019,15 @@ proc popup_design_palette {} {
 	grid .design.dbuttons.brush -columnspan 2 -sticky news
 
 	# Create the frame that will enclose info about painting.
-	frame .design.design -width 200 -height 150 \
-		-borderwidth 2 -relief sunken -bg $bgcolor
+	frame .design.design -width [ui_px 200] -height [ui_px 150] \
+		-borderwidth [ui_px 2] -relief sunken -bg $bgcolor
 	pack propagate .design.design true
 
 #	button .design.design.done -text "Done" \
 #		-command { close_design_palette } \
 #		-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 #		-fg $fgcolor -activeforeground $afcolor -default active -font $boldfont 
-#	pack .design.design.done -side bottom -pady 6 -padx 15
+#	pack .design.design.done -side bottom -pady [ui_px 6] -padx [ui_px 15]
 
 #	bind .design <Key> { if {"%K" == "Return"} { 
 #				.design.design.done flash
@@ -6973,7 +7101,7 @@ proc make_normal_frame { fnormal } {
     global bgcolor hbcolor fgcolor
 
     label $fnormal.label -text "Normal" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fnormal.label -side top -fill x -pady 4
+    pack $fnormal.label -side top -fill x -pady [ui_px 4]
 }
 
 proc make_terrain_paint_frame { fterrain } {
@@ -6983,24 +7111,24 @@ proc make_terrain_paint_frame { fterrain } {
     set numt [ numttypes ]
 
     label $fterrain.label -text "Paint Terrain" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fterrain.label -side top -fill x -pady 4
+    pack $fterrain.label -side top -fill x -pady [ui_px 4]
 
-    canvas $fterrain.canvas -width 100 -height 100 \
+    canvas $fterrain.canvas -width [ui_px 100] -height [ui_px 100] \
 	-bg $bgcolor -highlightbackground $hbcolor
-    pack $fterrain.canvas -side left -pady 4 -pady 4
+    pack $fterrain.canvas -side left -pady [ui_px 4] -pady [ui_px 4]
 
     # Place the foreground terrain second, so that it overlaps the
     # background terrain.
-    imfsample $fterrain.canvas.bg -width 44 -height 48 -bg $bgcolor
+    imfsample $fterrain.canvas.bg -width [ui_px 44] -height [ui_px 48] -bg $bgcolor
     $fterrain.canvas.bg add imf [ t_image_name 0 ]
     $fterrain.canvas create window 30 50 -anchor nw -window $fterrain.canvas.bg
 
-    imfsample $fterrain.canvas.fg -width 44 -height 48 -bg $bgcolor
+    imfsample $fterrain.canvas.fg -width [ui_px 44] -height [ui_px 48] -bg $bgcolor
     $fterrain.canvas.fg add imf [ t_image_name 0 ]
     $fterrain.canvas create window 4 4 -anchor nw -window $fterrain.canvas.fg
 
     menubutton $fterrain.fg -text [ ttype_name 0 ] \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $fterrain.fg.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7013,7 +7141,7 @@ proc make_terrain_paint_frame { fterrain } {
     }
 
     menubutton $fterrain.bg -text [ ttype_name 0 ] \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $fterrain.bg.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7047,21 +7175,21 @@ proc make_unit_paint_frame { funit } {
     set nums [ numsides ]
 
     label $funit.label -text "Place Unit" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $funit.label -side top -fill x -pady 4
+    pack $funit.label -side top -fill x -pady [ui_px 4]
 
-    canvas $funit.canvas -width 34 -height 34 \
+    canvas $funit.canvas -width [ui_px 34] -height [ui_px 34] \
 	-bg $bgcolor -highlightbackground $hbcolor
-    pack $funit.canvas -side left -padx 6 -pady 6
-    imfsample $funit.canvas.samp -width 32 -height 32 -bg $bgcolor
+    pack $funit.canvas -side left -padx [ui_px 6] -pady [ui_px 6]
+    imfsample $funit.canvas.samp -width [ui_px 32] -height [ui_px 32] -bg $bgcolor
     $funit.canvas.samp add imf [ u_image_name 0 ]
     $funit.canvas create window 1 1 -anchor nw -window $funit.canvas.samp
 
     menubutton $funit.type -text [ utype_name 0 ] \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $funit.type.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
-    pack $funit.type -expand true -pady 4
+    pack $funit.type -expand true -pady [ui_px 4]
     menu $funit.type.menu -tearoff 0 -font $boldfont \
 	-bg $bgcolor -activebackground $abcolor -fg $fgcolor -activeforeground $afcolor
     for { set i 0 } { $i < $numu } { incr i } {
@@ -7070,11 +7198,11 @@ proc make_unit_paint_frame { funit } {
     }
 
     menubutton $funit.side -text [ side_adjective 0 ] \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $funit.side.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
-    pack $funit.side -expand true -pady 4
+    pack $funit.side -expand true -pady [ui_px 4]
     menu $funit.side.menu -tearoff 0 -font $boldfont \
 	-bg $bgcolor -activebackground $abcolor -fg $fgcolor -activeforeground $afcolor
     for { set i 0 } { $i <= $nums } { incr i } {
@@ -7104,18 +7232,18 @@ proc make_people_paint_frame { fpeople } {
     set nums [ numsides ]
 
     label $fpeople.label -text "Paint People" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fpeople.label -side top -fill x -pady 4
+    pack $fpeople.label -side top -fill x -pady [ui_px 4]
 
-    canvas $fpeople.canvas -width 32 -height 32 \
+    canvas $fpeople.canvas -width [ui_px 32] -height [ui_px 32] \
 	-bg $bgcolor -highlightbackground $hbcolor
-    pack $fpeople.canvas -side left -pady 4 -pady 4
-    imfsample $fpeople.canvas.people -width 16 -height 16 -bg $bgcolor
+    pack $fpeople.canvas -side left -pady [ui_px 4] -pady [ui_px 4]
+    imfsample $fpeople.canvas.people -width [ui_px 16] -height [ui_px 16] -bg $bgcolor
     $fpeople.canvas.people add imf [ side_emblem 0 ]
     $fpeople.canvas create window 16 16 -anchor c \
 	    -window $fpeople.canvas.people
 
     menubutton $fpeople.people -text [ side_name 0 ] \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $fpeople.people.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7151,18 +7279,18 @@ proc make_control_paint_frame { fcontrol } {
     set nums [ numsides ]
 
     label $fcontrol.label -text "Paint Control" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fcontrol.label -side top -fill x -pady 4
+    pack $fcontrol.label -side top -fill x -pady [ui_px 4]
 
-    canvas $fcontrol.canvas -width 32 -height 32 \
+    canvas $fcontrol.canvas -width [ui_px 32] -height [ui_px 32] \
 	-bg $bgcolor -highlightbackground $hbcolor
-    pack $fcontrol.canvas -side left -pady 4 -pady 4
-    imfsample $fcontrol.canvas.control -width 16 -height 16 -bg $bgcolor -fg $fgcolor
+    pack $fcontrol.canvas -side left -pady [ui_px 4] -pady [ui_px 4]
+    imfsample $fcontrol.canvas.control -width [ui_px 16] -height [ui_px 16] -bg $bgcolor -fg $fgcolor
     $fcontrol.canvas.control add imf [ side_emblem 0 ]
     $fcontrol.canvas create window 16 16 -anchor c \
 	    -window $fcontrol.canvas.control
 
     menubutton $fcontrol.control -text [ side_name 0 ] \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $fcontrol.control.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7202,10 +7330,10 @@ proc make_feature_paint_frame { ffeature } {
     set numf [ numfeatures ]
 
     label $ffeature.label -text "Paint Feature" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $ffeature.label -side top -fill x -pady 4
+    pack $ffeature.label -side top -fill x -pady [ui_px 4]
 
     menubutton $ffeature.name -text "[ feature_desc 0 ]" \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $ffeature.name.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7225,7 +7353,7 @@ proc make_feature_paint_frame { ffeature } {
     }
 
     frame $ffeature.buttons -bg $bgcolor
-    pack $ffeature.buttons -side top -pady 4 -padx 4
+    pack $ffeature.buttons -side top -pady [ui_px 4] -padx [ui_px 4]
 
     button $ffeature.buttons.new -text New \
 	-command { new_feature } \
@@ -7240,10 +7368,10 @@ proc make_feature_paint_frame { ffeature } {
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
     pack $ffeature.buttons.new $ffeature.buttons.rename $ffeature.buttons.delete \
-    	-side left -anchor nw -padx 4 -pady 4
+        -side left -anchor nw -padx [ui_px 4] -pady [ui_px 4]
 
     frame $ffeature.fields -bg $bgcolor
-    pack $ffeature.fields -side left -pady 4 -padx 4
+    pack $ffeature.fields -side left -pady [ui_px 4] -padx [ui_px 4]
 
     label $ffeature.fields.namelabel -text "Name :" -bg $bgcolor -fg $fgcolor -font $boldfont
     label $ffeature.fields.hostlabel -text "Type :" -bg $bgcolor -fg $fgcolor -font $boldfont
@@ -7323,7 +7451,7 @@ proc make_material_paint_frame { fmaterial } {
     global bgcolor fgcolor
 
     label $fmaterial.label -text "Paint Material" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fmaterial.label -side top -fill x -pady 4
+    pack $fmaterial.label -side top -fill x -pady [ui_px 4]
 }
 
 set elev_var 0
@@ -7335,10 +7463,10 @@ proc make_elev_paint_frame { felev } {
     global bgcolor hbcolor abcolor fgcolor afcolor
 
     label $felev.label -text "Paint Elevation" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $felev.label -side top -fill x -pady 4
+    pack $felev.label -side top -fill x -pady [ui_px 4]
 
     frame $felev.entries -bg $bgcolor
-    pack $felev.entries -side top -anchor nw -padx 4
+    pack $felev.entries -side top -anchor nw -padx [ui_px 4]
 
     label $felev.entries.lab1 -text "Elevation :" -bg $bgcolor -fg $fgcolor -font $boldfont
     label $felev.entries.lab2 -text "+/- :" -bg $bgcolor -fg $fgcolor -font $boldfont
@@ -7378,12 +7506,12 @@ proc make_elev_paint_frame { felev } {
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
     pack $felev.buttons.set $felev.buttons.raise $felev.buttons.lower $felev.buttons.fix \
-    	-side left -anchor nw -padx 4 -pady 8
+        -side left -anchor nw -padx [ui_px 4] -pady [ui_px 8]
 
     label $felev.state1 -text "Set to elevation 0" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $felev.state1 -side top -anchor nw -padx 4
+    pack $felev.state1 -side top -anchor nw -padx [ui_px 4]
     label $felev.state2 -text "Randomly vary +/- 0" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $felev.state2 -side top -anchor nw -padx 4
+    pack $felev.state2 -side top -anchor nw -padx [ui_px 4]
 
     # Automatically turn on display of elevations.
     # (should indicate better what is happening)
@@ -7426,20 +7554,20 @@ proc make_temp_paint_frame { ftemp } {
     global bgcolor hbcolor abcolor fgcolor afcolor
 
     label $ftemp.label1 -text "Paint Temperature" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $ftemp.label1 -side top -fill x -pady 4
+    pack $ftemp.label1 -side top -fill x -pady [ui_px 4]
 
     button $ftemp.set -text Set \
 	-command { set_temperature } \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
-    pack $ftemp.set -side left -anchor nw -padx 8 -pady 4
+    pack $ftemp.set -side left -anchor nw -padx [ui_px 8] -pady [ui_px 4]
 
     entry $ftemp.entry -textvariable tempvar \
     	-relief sunken -width 6 -fg $fgcolor -font $stdfont
-    pack $ftemp.entry -side left -padx 4 -pady 4
+    pack $ftemp.entry -side left -padx [ui_px 4] -pady [ui_px 4]
 
     label $ftemp.label2 -text "degrees" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $ftemp.label2 -side left -padx 4 -pady 4
+    pack $ftemp.label2 -side left -padx [ui_px 4] -pady [ui_px 4]
 }
 
 proc set_temperature {} {
@@ -7458,10 +7586,10 @@ proc make_clouds_paint_frame { fclouds } {
     global bgcolor hbcolor abcolor fgcolor afcolor
 
     label $fclouds.label -text "Paint Clouds" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fclouds.label -side top -fill x -pady 4
+    pack $fclouds.label -side top -fill x -pady [ui_px 4]
 
     frame $fclouds.entries -bg $bgcolor
-    pack $fclouds.entries -side top -anchor nw -padx 4
+    pack $fclouds.entries -side top -anchor nw -padx [ui_px 4]
 
     label $fclouds.entries.dlab -text "Type :" -bg $bgcolor -fg $fgcolor -font $boldfont
     label $fclouds.entries.blab -text "Bottom :" -bg $bgcolor -fg $fgcolor -font $boldfont
@@ -7472,7 +7600,7 @@ proc make_clouds_paint_frame { fclouds } {
     grid $fclouds.entries.hlab -sticky e -column 0 
 
     menubutton $fclouds.entries.dentry -text "0" \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $fclouds.entries.dentry.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7497,7 +7625,7 @@ proc make_clouds_paint_frame { fclouds } {
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
 	
-    grid $fclouds.entries.set -sticky e -padx 4 -column 2 -row 2 
+    grid $fclouds.entries.set -sticky e -padx [ui_px 4] -column 2 -row 2
 }
 
 proc set_clouds {} {
@@ -7512,10 +7640,10 @@ proc make_winds_paint_frame { fwinds } {
     global bgcolor hbcolor abcolor fgcolor afcolor
 
     label $fwinds.label -text "Paint Winds" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fwinds.label -side top -fill x -pady 4
+    pack $fwinds.label -side top -fill x -pady [ui_px 4]
 
     frame $fwinds.entries -bg $bgcolor
-    pack $fwinds.entries -side top -anchor nw -padx 4
+    pack $fwinds.entries -side top -anchor nw -padx [ui_px 4]
 
     label $fwinds.entries.dlab -text "Direction :" -bg $bgcolor -fg $fgcolor -font $boldfont
     label $fwinds.entries.flab -text "Force :" -bg $bgcolor -fg $fgcolor -font $boldfont
@@ -7524,7 +7652,7 @@ proc make_winds_paint_frame { fwinds } {
     grid $fwinds.entries.flab -sticky e -column 0 
 
     menubutton $fwinds.entries.dir -text "0" \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $fwinds.entries.dir.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7535,7 +7663,7 @@ proc make_winds_paint_frame { fwinds } {
 		-command [ list dbg_set_design_data curwinddir $dir 0 ]
     }
     menubutton $fwinds.entries.force -text "0" \
-	-borderwidth 2 -relief raised \
+	-borderwidth [ui_px 2] -relief raised \
 	-menu $fwinds.entries.force.menu \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
@@ -7555,7 +7683,7 @@ proc make_view_paint_frame { fview } {
     global bgcolor fgcolor
 
     label $fview.label -text "Paint View" -bg $bgcolor -fg $fgcolor -font $boldfont
-    pack $fview.label -side top -fill x -pady 4
+    pack $fview.label -side top -fill x -pady [ui_px 4]
 
 }
 
@@ -7723,7 +7851,7 @@ proc popup_designer_save {} {
     set dsave_done 0
 
     frame .dsave.top -bg $bgcolor
-    pack .dsave.top -side top -anchor w -padx 8 -pady 12
+    pack .dsave.top -side top -anchor w -padx [ui_px 8] -pady [ui_px 12]
 
     label .dsave.top.modulelabel -text "Module Name : " -bg $bgcolor -fg $fgcolor -font $boldfont
     entry .dsave.top.modulename -relief sunken -width 20 -fg $fgcolor -font $stdfont
@@ -7731,13 +7859,13 @@ proc popup_designer_save {} {
     pack .dsave.top.modulelabel .dsave.top.modulename -side left
 
     frame .dsave.f1 -bg $bgcolor
-    pack .dsave.f1 -side top -padx 8
+    pack .dsave.f1 -side top -padx [ui_px 8]
 
     checkbutton .dsave.f1.all -text " Save All" -variable dsave(all) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
-    grid .dsave.f1.all -sticky w -pady 4
+    grid .dsave.f1.all -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.types -text " Types" -variable dsave(types) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
@@ -7747,25 +7875,25 @@ proc popup_designer_save {} {
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
-    grid .dsave.f1.types .dsave.f1.tables -sticky w -pady 4
+    grid .dsave.f1.types .dsave.f1.tables -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.globals -text " Globals" -variable dsave(globals) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
-    grid .dsave.f1.globals -sticky w -pady 4
+    grid .dsave.f1.globals -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.scoring -text " Scoring" -variable dsave(scoring) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
-    grid .dsave.f1.scoring -sticky w -pady 4
+    grid .dsave.f1.scoring -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.world -text " World" -variable dsave(world) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
-    grid .dsave.f1.world -sticky w -pady 4
+    grid .dsave.f1.world -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.area -text " Area" -variable dsave(area) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
@@ -7789,7 +7917,7 @@ proc popup_designer_save {} {
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
     grid .dsave.f1.area .dsave.f1.areamisc .dsave.f1.terrain \
-	    .dsave.f1.weather .dsave.f1.material -sticky w -pady 4
+	    .dsave.f1.weather .dsave.f1.material -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.sides -text " Sides" -variable dsave(sides) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
@@ -7805,20 +7933,20 @@ proc popup_designer_save {} {
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
     grid .dsave.f1.sides .dsave.f1.sideviews .dsave.f1.sidedocts -sticky w \
-	-pady 4
+	-pady [ui_px 4]
 
     checkbutton .dsave.f1.players -text " Players" -variable dsave(players) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
-    grid .dsave.f1.players -sticky w -pady 4
+    grid .dsave.f1.players -sticky w -pady [ui_px 4]
 
 #    checkbutton .dsave.f1.agreements -text " Agreements" \
 #	-variable dsave(agreements) \
 #	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 #	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 #	-activeforeground $afcolor
-#    grid .dsave.f1.agreements -sticky w -pady 4
+#    grid .dsave.f1.agreements -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.units -text " Units" -variable dsave(units) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
@@ -7844,16 +7972,16 @@ proc popup_designer_save {} {
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
     grid .dsave.f1.units .dsave.f1.unitids .dsave.f1.unitprops \
-	.dsave.f1.unitactions .dsave.f1.unitplans -sticky w -pady 4
+	.dsave.f1.unitactions .dsave.f1.unitplans -sticky w -pady [ui_px 4]
 
     checkbutton .dsave.f1.history -text " History" -variable dsave(history) \
 	-bg $bgcolor -highlightbackground $bgcolor -font $boldfont \
 	-activebackground $abcolor -selectcolor $scolor -fg $fgcolor \
 	-activeforeground $afcolor
-    grid .dsave.f1.history -sticky w -pady 4
+    grid .dsave.f1.history -sticky w -pady [ui_px 4]
 
     frame .dsave.bottom -bg $bgcolor
-    pack .dsave.bottom -side bottom -anchor e -padx 20 -pady 4
+    pack .dsave.bottom -side bottom -anchor e -padx [ui_px 20] -pady [ui_px 4]
 
     button .dsave.bottom.save -text "Save" -width 8 \
 	    -command { save_design } -default active \
@@ -7863,7 +7991,7 @@ proc popup_designer_save {} {
 	    -command { set dsave_done 1 } \
 	-bg $bgcolor -highlightbackground $hbcolor -activebackground $abcolor \
 	-fg $fgcolor -activeforeground $afcolor -font $boldfont
-    grid .dsave.bottom.cancel .dsave.bottom.save -sticky ew -padx 6 -pady 4
+    grid .dsave.bottom.cancel .dsave.bottom.save -sticky ew -padx [ui_px 6] -pady [ui_px 4]
 
     center_above_curmap .dsave
     focus .dsave
@@ -7912,17 +8040,17 @@ proc save_design {} {
 proc create_left_right_panes { win leftratio } {
     global bgcolor
 
-    frame $win.leftside -borderwidth 2 -relief sunken -bg $bgcolor
+    frame $win.leftside -borderwidth [ui_px 2] -relief sunken -bg $bgcolor
     place $win.leftside -in $win -relx 0 -rely 1.0 \
 	    -relwidth $leftratio -relheight 1 -anchor sw
 
     set rightratio [ expr 1.0 - $leftratio ]
 
-    frame $win.rightside -borderwidth 2 -relief sunken -bg $bgcolor
+    frame $win.rightside -borderwidth [ui_px 2] -relief sunken -bg $bgcolor
     place $win.rightside -in $win -relx 1.0 -rely 1.0 \
 	    -relwidth $rightratio -relheight 1 -anchor se
 
-    frame $win.grip -width 9 -height 9 -borderwidth 2 -relief raised -bg $bgcolor
+    frame $win.grip -width [ui_px 9] -height [ui_px 9] -borderwidth [ui_px 2] -relief raised -bg $bgcolor
     place $win.grip -relx $leftratio -rely 0.95 -anchor c
 
     bind $win.grip <ButtonPress-1>	"lr_panedwindow_grab $win"
@@ -7959,17 +8087,17 @@ proc lr_panedwindow_drop { win x } {
 proc create_top_bottom_panes { win topratio } {
     global bgcolor
 
-    frame $win.topside -borderwidth 1 -relief sunken -bg $bgcolor
+    frame $win.topside -borderwidth [ui_px 1] -relief sunken -bg $bgcolor
     place $win.topside -in $win -relx 0 -rely 0 \
 	    -relwidth 1 -relheight $topratio -anchor nw
 
     set bottomratio [ expr 1.0 - $topratio ]
 
-    frame $win.botside -borderwidth 1 -relief sunken -bg $bgcolor
+    frame $win.botside -borderwidth [ui_px 1] -relief sunken -bg $bgcolor
     place $win.botside -in $win -relx 0 -rely 1.0 \
 	    -relwidth 1 -relheight $bottomratio -anchor sw
 
-    frame $win.grip -width 9 -height 9 -borderwidth 2 -relief raised -bg $bgcolor
+    frame $win.grip -width [ui_px 9] -height [ui_px 9] -borderwidth [ui_px 2] -relief raised -bg $bgcolor
     place $win.grip -relx 0.95 -rely $topratio -anchor c
 
     bind $win.grip <ButtonPress-1>	"tb_panedwindow_grab $win"
@@ -8004,7 +8132,7 @@ proc tb_panedwindow_drop { win y } {
 }
 
 proc fit_map { wid } {
-    for { set i 6 } { $i >= 0 } { incr i -1 } {
+    for { set i $::max_zoom_power } { $i >= 0 } { incr i -1 } {
 	set siz [ map_size_at_power $i ]
 	if { [ lindex $siz 0 ] <= $wid } {
 	    return $i
@@ -8060,7 +8188,9 @@ proc find_image_filename { name } {
 # (through C helpers); other platforms and failed queries fall back to the
 # full screen.  Geometry lists are {x y width height} in root coordinates.
 
-set xconq_active_monitor ""
+if { ![info exists xconq_active_monitor] } {
+    set xconq_active_monitor ""
+}
 
 proc valid_monitor_geometry { geom } {
     if { [llength $geom] != 4 } {

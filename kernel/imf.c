@@ -1499,9 +1499,14 @@ best_image_in_range(ImageFamily *imf, int w, int h, int wmin, int hmin,
         return exact_match;
 
     /* If we have a tile, and we're low on memory, we can't scale, or
-       the best scaling candidate isn't as good as the tile, use tile. */
+       the best scaling candidate isn't as good as the tile, use tile.
+       For normal-sized terrain, prefer scaling a detailed image over a
+       near-matching tile (for example the 64x64 tile at the 64x70 zoom
+       step); otherwise intermediate zoom levels turn into flat color. */
     if (best_tile != NULL && (poor_memory || best_nonsynth == NULL ||
-			      best_tile_score < best_nonsynth_score))
+			      (best_tile->w == w && best_tile->h == h) ||
+			      (w < 8 && h < 8
+			       && best_tile_score < best_nonsynth_score)))
         return best_tile;
    
     /* Now we know we want to scale, so there had better exist a candidate.

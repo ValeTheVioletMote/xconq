@@ -51,6 +51,11 @@ startup smoke test. The portable AppImage packaging path uses Ubuntu
 - `AppRun` bundles Tcl/Tk 9's `tcl9.0`/`tk9.0` script libraries,
   non-glibc runtime libraries, DejaVu fonts, and a relocatable fontconfig
   configuration, and keeps scores under `$XCONQ_SCORES`.
+- The Tk interface scales its fonts, icons, padding, and controls with the
+  active monitor resolution (reference 1920x1080, never below the desktop's
+  own DPI scale). Set `XCONQ_UI_SCALE` to a numeric factor to override it.
+  Map zoom now has 13 steps from 1 to 174 pixels per cell, interpolating
+  intermediate magnifications instead of jumping in coarse powers of two.
 - The packaging build fails if any bundled ELF or the AppImage runtime
   requires GLIBC symbols newer than 2.27, or if a non-glibc dependency is
   missing from the AppDir. Both the staged AppDir and the packed AppImage

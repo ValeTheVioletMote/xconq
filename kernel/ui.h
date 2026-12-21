@@ -8,7 +8,14 @@ the Free Software Foundation; either version 2, or (at your option)
 any later version.  See the file COPYING.  */
 
 #define BMAP_BYTE unsigned char
-#define NUMPOWERS 8
+#define NUMPOWERS 13
+
+/* Power thresholds used by the drawing code.  Powers 0-2 use blocks,
+   powers 3 and up use polygon drawing.  Detail such as transitions,
+   emblems, and named borders starts at 24 pixels per cell. */
+#define MIN_POLYGON_POWER 3
+#define MIN_DETAIL_POWER 6
+#define MIN_PRECISE_UNIT_POWER 8
 
 /* Xform flags for unit views. */
 #define XFORM_UVIEW_LEGACY	    0   /*! Xform uview the old way. */
@@ -122,7 +129,7 @@ typedef struct a_line_segment {
 
 #define cell_style(vp, x, y)  \
   ((m_terrain_visible(vp, x, y) || unseen_image != NULL || !in_area(x, y))  \
-   ? (vp->power >= 3 ? usepolygons : useblocks)  \
+   ? (vp->power >= MIN_POLYGON_POWER ? usepolygons : useblocks)  \
    : dontdraw);
 
 #define cell_overlay(vp, x, y)  \

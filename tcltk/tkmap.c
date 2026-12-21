@@ -167,7 +167,7 @@ static Tk_ConfigSpec config_specs[] = {
     {TK_CONFIG_INT, (char *) "-people", "people", "People",
 	"0", Tk_Offset(MapW, draw_people), 0},
     {TK_CONFIG_INT, (char *) "-power", "power", "Power",
-	"5", Tk_Offset(MapW, power), 0},
+	"8", Tk_Offset(MapW, power), 0},
     {TK_CONFIG_INT, (char *) "-temperature", "temperature", "Temperature",
 	"0", Tk_Offset(MapW, draw_temperature), 0},
     {TK_CONFIG_INT, (char *) "-terrainimages", "terrain_images", "TerrainImages",
@@ -233,6 +233,7 @@ static Unit *x_find_unit_or_occ(MapW *mapw, Unit *unit, int usx, int usy,
 				int usw, int ush, int sx, int sy);
 static Unit *x_find_unit_at(MapW *mapw, int x, int y, int sx, int sy);
 static int x_nearest_unit(MapW *mapw, int sx, int sy, Unit **unitp);
+static int name_cells_for_power(int power);
 
 static void draw_rectangle(MapW *mapw, int sx, int sy, int sw, int sh);
 static void draw_feature_name(MapW *mapw, int f);
@@ -1117,7 +1118,7 @@ draw_map_overhead(MapW *mapw)
 			  tmpsx1, tmpsy1, tmpsx2, tmpsy2);
 	    }
 	    draw_terrain_row(mapw, x1, y, len, FALSE);
-	    if (between(4, mapw->vp->power, 6) 
+	    if (mapw->vp->power >= MIN_DETAIL_POWER
 	    	&& mapw->draw_transitions
 	    	&& !poor_memory) {
 		draw_terrain_transitions(mapw, x1, y, len, FALSE);
@@ -1129,7 +1130,7 @@ draw_map_overhead(MapW *mapw)
 	   obscured by the grid. */
 	if (mapw->draw_grid
 	    && !grid_matches_unseen
-	    && between(4, mapw->vp->power, 6)) {
+	    && mapw->vp->power >= MIN_DETAIL_POWER) {
 	    for (y = vyhi; y >= vylo; --y) {
 		if (!compute_x1_len(mapw->vp, vx, vylo, y, &x1, &len))
 		  continue;
@@ -1166,7 +1167,8 @@ draw_map_overhead(MapW *mapw)
 	/* Fuzz out the edges of the known area. */
 	if (!mapw->vp->show_all
 	    && !g_terrain_seen()  /* (should look at count of unseen cells) */
-	    && between(4, mapw->vp->power, 6)
+	    && mapw->vp->power >= MIN_DETAIL_POWER
+	    && fuzzpics[mapw->vp->power] != None
 	    && !poor_memory) {
 		draw_unseen_fuzz(mapw, vx, vyhi, vylo);
     	}
@@ -1604,15 +1606,8 @@ draw_row(MapW *mapw, int x0, int y0, int len)
     if (mapw->vp->draw_units) {
 	/* First redraw named units W of (x0, y0) to ensure that the
 	names are not erased during scrolling. */
-	if (mapw->vp->draw_names && mapw->vp->power > 2) {
-	    if (mapw->vp->power == 3)
-		namelength = 11;
-	    if (mapw->vp->power == 4)
-		namelength = 6;
-	    if (mapw->vp->power == 5)
-		namelength = 4;
-	    if (mapw->vp->power == 6)
-		namelength = 3;
+	if (mapw->vp->draw_names && mapw->vp->power >= MIN_POLYGON_POWER) {
+	    namelength = name_cells_for_power(mapw->vp->power);
 	    for (i = x0 - namelength; i < x0; i++) {
 		if (!inside_area(i, y0)) {
 		    continue;
@@ -1643,6 +1638,29 @@ draw_row(MapW *mapw, int x0, int y0, int len)
 	    draw_ai_region(mapw, x, y0);
 	}
     }
+}
+
+static int
+name_cells_for_power(int power)
+{
+    int w;
+
+    if (power < MIN_POLYGON_POWER)
+      return 1;
+    w = hws[power];
+    if (w >= 128)
+      return 2;
+    if (w >= 64)
+      return 3;
+    if (w >= 32)
+      return 4;
+    if (w >= 18)
+      return 6;
+    if (w >= 12)
+      return 11;
+    if (w >= 8)
+      return 16;
+    return 1;
 }
 
 char buffer[BUFSIZE];
@@ -1677,15 +1695,8 @@ draw_feature_name(MapW *mapw, int f)
     syc  = sy0 + mapw->vp->hh * 3 / 8;					
 
     /* Find max length of a feature's name. */
-    if (mapw->vp->draw_names && mapw->vp->power > 2) {
-	if (mapw->vp->power == 3)
-	    namelength = 11;
-	if (mapw->vp->power == 4)
-	    namelength = 6;
-	if (mapw->vp->power == 5)
-	    namelength = 4;
-	if (mapw->vp->power == 6)
-	    namelength = 3;
+    if (mapw->vp->draw_names && mapw->vp->power >= MIN_POLYGON_POWER) {
+	namelength = name_cells_for_power(mapw->vp->power);
     }
     /* A hack - should do real centering like in the MacPPC interface. */
     if (find_feature(f +1)->size > 1) {
@@ -2246,6 +2257,8 @@ draw_unseen_fuzz(MapW *mapw, int vx, int vyhi, int vylo)
     TkImage *tkimg;
     
     if (use_clip_mask) {
+	if (fuzzpics[power] == None)
+	  return;
 	XSetFillStyle(dpy, gc, FillSolid);
 	XSetForeground(dpy, gc, dside->ui->unseen_color->pixel);
 	XSetClipMask(dpy, gc, fuzzpics[power]);	    
@@ -2826,7 +2839,7 @@ draw_people(MapW *mapw, int x, int y)
 	    }
 	}
 	/* Don't draw emblems at small magnifications. */
-	if (mapw->vp->power > 3) {
+	if (mapw->vp->power >= MIN_DETAIL_POWER) {
 	    /* Draw an emblem for the people in the cell. */
 	    if (mapw->vp->draw_people && pop != NOBODY) {
 		/* (should make generic) */
@@ -2876,7 +2889,7 @@ draw_borders(MapW *mapw, int vx, int vyhi, int vylo, int b)
 
     timg = (dside->ui->best_timages[power])[b];
     if (!mapw->draw_lines
-	&& between(4, power, 6)
+	&& power >= MIN_DETAIL_POWER
 	&& timg->isborder
 	&& timg->subimages != NULL) {
 	/* We want to draw individual images for border segments. */
@@ -3044,7 +3057,7 @@ draw_borders_iso(MapW *mapw, int x, int y, int b)
     if (bitmask != 0) {
 	timg = (dside->ui->best_timages[viewpow])[b];
 	if (1 /*mapw->draw_lines
-	    || !between(4, viewpow, 6)
+	    || viewpow < MIN_DETAIL_POWER
 	    || !timg->isborder
 	    || timg->subimages == NULL*/) {
 	    wid2 = wid / 2;
@@ -3061,7 +3074,7 @@ draw_borders_iso(MapW *mapw, int x, int y, int b)
 	   drawing, the two algorithms are so similar it's not worth
 	   writing a different loop for each case. */
 	if (0 /*!mapw->draw_lines
-	    && between(4, viewpow, 6)
+	    && viewpow >= MIN_DETAIL_POWER
 	    && timg->isconnection
 	    && timg->subimages != NULL*/) {
 	    subimg = timg->subimages[bitmask];
@@ -3105,7 +3118,7 @@ draw_borders_iso(MapW *mapw, int x, int y, int b)
 	    }
 	}
 	/* Clean up after ourselves. */
-	if (1 /*mapw->draw_lines || !between(4, viewpow, 6) 
+    if (1 /*mapw->draw_lines || viewpow < MIN_DETAIL_POWER
 	    || timg->subimages == NULL*/) {
 	  XSetFillStyle(dpy, gc, FillSolid);
 	  XSetLineAttributes(dpy, gc, 0, LineSolid, CapButt, JoinMiter);
@@ -3132,7 +3145,7 @@ draw_connections(MapW *mapw, int vx, int vyhi, int vylo, int c)
 
     timg = (dside->ui->best_timages[power])[c];
     if (mapw->draw_lines
-	|| !between(4, power, NUMPOWERS - 1)
+	|| power < MIN_DETAIL_POWER
 	|| !timg->isconnection
 	|| timg->subimages == NULL) {
 	wid2 = wid / 2;
@@ -3163,7 +3176,7 @@ draw_connections(MapW *mapw, int vx, int vyhi, int vylo, int c)
 		   border drawing, the two algorithms are so similar it's
 		   not worth writing a different loop for each case. */
 		if (!mapw->draw_lines
-		    && between(4, power, NUMPOWERS - 1)
+		    && power >= MIN_DETAIL_POWER
 		    && timg->isconnection
 		    && timg->subimages != NULL) {
 		    subimg = timg->subimages[bitmask];
@@ -3203,7 +3216,7 @@ draw_connections(MapW *mapw, int vx, int vyhi, int vylo, int c)
     }
     /* Clean up after ourselves. */
     if (mapw->draw_lines 
-        || !between(4, power, NUMPOWERS - 1) 
+        || power < MIN_DETAIL_POWER
         || !timg->isconnection
         || timg->subimages == NULL) {
 	XSetFillStyle(dpy, gc, FillSolid);
@@ -3239,7 +3252,7 @@ draw_connections_iso(MapW *mapw, int x, int y, int c)
     if (bitmask != 0) {
 	timg = best_image(dside->ui->timages[c], hh, hw - hw / 4);
 	if (mapw->draw_lines
-	    || !between(4, power, NUMPOWERS - 1)
+	    || power < MIN_DETAIL_POWER
 	    || !timg->isconnection
 	    || timg->subimages == NULL) {
 	    wid2 = wid / 2;
@@ -3256,7 +3269,7 @@ draw_connections_iso(MapW *mapw, int x, int y, int c)
 	   drawing, the two algorithms are so similar it's not worth
 	   writing a different loop for each case. */
 	if (!mapw->draw_lines
-	    && between(4, power, NUMPOWERS - 1)
+	    && power >= MIN_DETAIL_POWER
 	    && timg->isconnection
 	    && timg->subimages != NULL) {
 	    bitmask2 = 0;
@@ -3305,7 +3318,7 @@ draw_connections_iso(MapW *mapw, int x, int y, int c)
 	}
 	/* Clean up after ourselves. */
 	if (mapw->draw_lines
-	    || !between(4, power, NUMPOWERS - 1)
+	    || power < MIN_DETAIL_POWER
 	    || !timg->isconnection
 	    || timg->subimages == NULL) {
 	    XSetFillStyle(dpy, gc, FillSolid);
@@ -3756,7 +3769,7 @@ draw_feature_boundary(MapW *mapw, int x, int y)
 	XSetClipMask(dpy, gc, None);
 	XSetFillStyle(dpy, gc, FillSolid);
 	/* Line width of 0 draws as width 1, but possibly more efficiently. */
-	wid = (p >= 4 ? 2 : 0);
+	wid = (p >= MIN_DETAIL_POWER ? 2 : 0);
 	if (wid > 0)
 	  XSetLineAttributes(dpy, gc, wid, LineSolid, CapButt, JoinMiter); 
 	if (bitmask1 != 0) {
@@ -5087,15 +5100,8 @@ update_cell(Map *map, int x, int y)
       return;
 
     /* Find max length of a unit name (skip at 4 x 4 or below). */
-    if (mapw->vp->draw_names && mapw->vp->power > 2) {
-	if (mapw->vp->power == 3)
-	    namelength = 11;
-	if (mapw->vp->power == 4)
-	    namelength = 6;
-	if (mapw->vp->power == 5)
-	    namelength = 4;
-	if (mapw->vp->power == 6)
-	    namelength = 3;
+    if (mapw->vp->draw_names && mapw->vp->power >= MIN_POLYGON_POWER) {
+	namelength = name_cells_for_power(mapw->vp->power);
     }
     /* Skip cells that are not inside the area. */
     if (!area.xwrap) {

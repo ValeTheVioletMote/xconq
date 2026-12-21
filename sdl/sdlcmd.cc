@@ -1686,7 +1686,7 @@ do_zoom_in(Side *side)
 {
     Map *map = sscreen->map;
 
-    set_view_power(map->main_vp, min(6, map->main_vp->power + 1));
+    set_view_power(map->main_vp, min(NUMPOWERS - 1, map->main_vp->power + 1));
     recenter(map, map->main_vp->vcx, map->main_vp->vcy);
     redraw_screen(sscreen);
 }

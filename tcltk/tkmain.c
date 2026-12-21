@@ -63,6 +63,8 @@ int listallgames;
 
 int use_stdio;
 
+double xconq_ui_scale = 1.0;
+
 /* This flag is true while an runtime error or warning dialog is up;
    it is used to suppress attempts to draw, because they may have been
    the cause of the dialog popping up. */
@@ -211,6 +213,8 @@ TclCmdFn tk_numutypes_available;
 TclCmdFn tk_utype_actual;
 TclCmdFn tk_mtype_actual;
 TclCmdFn tk_map_size_at_power;
+TclCmdFn tk_max_map_power;
+TclCmdFn tk_set_ui_scale;
 
 TclCmdFn tk_center_on_unit;
 
@@ -488,6 +492,8 @@ initial_ui_init(void)
     tcl_cmd("utype_actual", tk_utype_actual);
     tcl_cmd("mtype_actual", tk_mtype_actual);
     tcl_cmd("map_size_at_power", tk_map_size_at_power);
+    tcl_cmd("max_map_power", tk_max_map_power);
+    tcl_cmd("set_ui_scale", tk_set_ui_scale);
     tcl_cmd("center_on_unit", tk_center_on_unit);
     tcl_cmd("advance_needed_to_research", tk_advance_needed_to_research);
     tcl_cmd("set_research_popped_up", tk_set_research_popped_up);
@@ -3212,6 +3218,8 @@ ui_update_state(void)
 
     push_binding(&state, intern_symbol("default-power"),
 		 new_number(default_vp.power));
+    push_binding(&state, intern_symbol("default-power-levels"),
+		 new_number(2));
     push_binding(&state, intern_symbol("default-draw-grid"),
 		 new_number(default_vp.draw_grid));
     push_binding(&state, intern_symbol("default-draw-coverage"),
@@ -3295,9 +3303,22 @@ static void
 interp_unix_ui_data(Obj *uispec)
 {
     int numval;
+    int power_levels_version = 1;
     const char *strval = NULL;
     const char *name;
     Obj *rest, *bdg;
+
+    /* Preferences written by the original seven-step zoom code do not
+       contain a power-level marker.  Detect them so the old numeric
+       power values can be translated to the finer table below. */
+    for_all_list(uispec, rest) {
+	bdg = car(rest);
+	if (consp(bdg) && symbolp(car(bdg))
+	    && strcmp(c_string(car(bdg)), "default-power-levels") == 0
+	    && numberp(cadr(bdg))) {
+	    power_levels_version = c_number(cadr(bdg));
+	}
+    }
 
     for_all_list(uispec, rest) {
 	bdg = car(rest);
@@ -3321,6 +3342,11 @@ interp_unix_ui_data(Obj *uispec)
 			name);
 	    }
 	    if (strcmp(name, "default-power") == 0) {
+		if (power_levels_version < 2) {
+		    static const int old_to_new[] = { 0, 1, 2, 4, 6, 8, 10, 12 };
+		    if (numval >= 0 && numval < (int) (sizeof(old_to_new) / sizeof(old_to_new[0])))
+		      numval = old_to_new[numval];
+		}
 		default_vp.power = numval;
 		eval_tcl_cmd("set_pref_value power %d", numval);
 	    } else if (strcmp(name, "default-draw-grid") == 0) {
@@ -4147,7 +4173,31 @@ tk_map_size_at_power(ClientData cldata, Tcl_Interp *interp, int argc, const char
     int viewpow;
 
     viewpow = strtol(argv[1], NULL, 10);
+    if (viewpow < 0 || viewpow >= NUMPOWERS)
+      viewpow = NUMPOWERS - 1;
     xconq_set_resultf(interp, "%d %d", area.width * hws[viewpow], 0);
+    return TCL_OK;
+}
+
+int
+tk_max_map_power(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
+{
+    xconq_set_resultf(interp, "%d", NUMPOWERS - 1);
+    return TCL_OK;
+}
+
+int
+tk_set_ui_scale(ClientData cldata, Tcl_Interp *interp, int argc, const char *argv[])
+{
+    double scale = 1.0;
+
+    if (argc > 1)
+      scale = atof(argv[1]);
+    if (scale < 0.5)
+      scale = 0.5;
+    if (scale > 3.0)
+      scale = 3.0;
+    xconq_ui_scale = scale;
     return TCL_OK;
 }
 

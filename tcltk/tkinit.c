@@ -33,6 +33,8 @@ static void set_optional_colors(void);
 static void init_cursors(void);
 static Tk_Cursor make_cursor(Tk_Window tkwin, char *cursbits, char *maskbits, int x, int y);
 static void init_bitmaps(void);
+static void make_generated_mask(Tk_Window rootwin, const char *name,
+                                   int power, int kind, Pixmap *out);
 
 static void init_material_images(void);
 static void init_terrain_images(void);
@@ -44,6 +46,7 @@ static void tk_describe_image(Side *side, Image *img);
    handling code. */
 
 extern int tmp_valid;
+extern double xconq_ui_scale;
 
 extern Tk_Window tmp_root_window;
 
@@ -613,6 +616,122 @@ request_color(const char *name)
     return rslt;
 }
 
+/* Build a one-bit clip mask for magnification levels that do not have a
+   static bitmap.  kind 0 is a filled hex, 1 is the slightly inset hex used
+   by the grid, and 2 is the isometric hex. */
+
+static int
+point_in_mask_polygon(double x, double y, const int *px, const int *py, int n)
+{
+    int i, j;
+    int inside = TRUE;
+    int sign = 0;
+
+    for (i = 0, j = n - 1; i < n; j = i++) {
+	double cross = (px[i] - px[j]) * (y - py[j])
+	    - (py[i] - py[j]) * (x - px[j]);
+	int s = (cross > 0) - (cross < 0);
+	if (s == 0)
+	  continue;
+	if (sign == 0)
+	  sign = s;
+	else if (s != sign) {
+	    inside = FALSE;
+	    break;
+	}
+    }
+    return inside;
+}
+
+static char *generated_mask_bits[NUMPOWERS][3];
+
+static void
+make_generated_mask(Tk_Window rootwin, const char *name,
+                    int power, int kind, Pixmap *out)
+{
+    int w, h, rowbytes, x, y;
+    char *bits;
+    int px[6], py[6];
+    char fullname[64];
+
+    if (kind == 2) {
+	w = iws[power];
+	h = ihs[power];
+	px[0] = ix1[power];  py[0] = 0;
+	px[1] = ix2[power];  py[1] = 0;
+	px[2] = iws[power];  py[2] = ics[power];
+	px[3] = ix2[power];  py[3] = ihs[power];
+	px[4] = ix1[power];  py[4] = ihs[power];
+	px[5] = 0;           py[5] = ics[power];
+    } else {
+	w = hws[power];
+	h = hhs[power];
+	px[0] = w / 2;
+	px[1] = (kind == 1 ? w - 1 : w);
+	px[2] = (kind == 1 ? w - 1 : w);
+	px[3] = w / 2;
+	px[4] = 0;
+	px[5] = 0;
+	py[0] = 0;
+	py[1] = hhs[power] - hcs[power] - (kind == 1 ? 1 : 0);
+	py[2] = hcs[power];
+	py[3] = (kind == 1 ? h - 1 : h);
+	py[4] = hcs[power];
+	py[5] = hhs[power] - hcs[power];
+    }
+    rowbytes = (w + 7) / 8;
+    bits = (char *) xmalloc(rowbytes * h);
+    memset(bits, 0, rowbytes * h);
+    for (y = 0; y < h; y++) {
+	for (x = 0; x < w; x++) {
+	    if (point_in_mask_polygon(x + 0.5, y + 0.5, px, py, 6)) {
+		bits[y * rowbytes + x / 8] |= (1 << (x % 8));
+	    }
+	}
+    }
+    generated_mask_bits[power][kind] = bits;
+    sprintf(fullname, "xconq-%s-%d", name, power);
+    Tk_DefineBitmap(interp, fullname, bits, w, h);
+    *out = Tk_GetBitmap(interp, rootwin, fullname);
+}
+
+static char *scaled_ui_bitmap_storage[64];
+static int scaled_ui_bitmap_count;
+
+/* Create a scaled copy of a small Tk bitmap for use by buttons when the
+   interface is being displayed above its reference resolution. */
+
+static void
+define_scaled_bitmap(const char *name, const BMAP_BYTE *bits, int w, int h)
+{
+    char sname[64];
+    int nw, nh, rowbytes, srowbytes, x, y, sx, sy;
+    unsigned char *scaled;
+
+    if (xconq_ui_scale <= 1.01)
+      return;
+    nw = max(1, (int) round(w * xconq_ui_scale));
+    nh = max(1, (int) round(h * xconq_ui_scale));
+    if (nw == w && nh == h)
+      return;
+    rowbytes = (w + 7) / 8;
+    srowbytes = (nw + 7) / 8;
+    scaled = (unsigned char *) xmalloc(srowbytes * nh);
+    memset(scaled, 0, srowbytes * nh);
+    for (y = 0; y < nh; y++) {
+	sy = (y * h) / nh;
+	for (x = 0; x < nw; x++) {
+	    sx = (x * w) / nw;
+	    if ((bits[sy * rowbytes + sx / 8] >> (sx % 8)) & 1)
+	      scaled[y * srowbytes + x / 8] |= (1 << (x % 8));
+	}
+    }
+    sprintf(sname, "%s_ui", name);
+    Tk_DefineBitmap(interp, sname, scaled, nw, nh);
+    if (scaled_ui_bitmap_count < 64)
+      scaled_ui_bitmap_storage[scaled_ui_bitmap_count++] = (char *) scaled;
+}
+
 static void
 init_bitmaps(void)
 {
@@ -621,69 +740,90 @@ init_bitmaps(void)
 
     Tk_MakeWindowExist(rootwin);
 
-    /* Get the solid hex outlines. */
+    for (dir = 0; dir < NUMPOWERS; ++dir) {
+	dside->ui->hexpics[dir] = None;
+	dside->ui->bhexpics[dir] = None;
+	dside->ui->hexisopics[dir] = None;
+	fuzzpics[dir] = None;
+    }
+
+    /* Solid hex outlines, fuzz masks, and isometric outlines.  The
+       static bitmaps cover the original anchor sizes; intermediate
+       zoom levels get generated masks below. */
     Tk_DefineBitmap(interp, Tk_GetUid("hex8"),
 		    (char *)hex8_bits, hex8_width, hex8_height);
-    dside->ui->hexpics[3] =
+    dside->ui->hexpics[4] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex8"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex8b"),
 		    (char *)hex8b_bits, hex8b_width, hex8b_height);
-    dside->ui->bhexpics[3] =
+    dside->ui->bhexpics[4] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex8b"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex16"),
 		    (char *)hex16_bits, hex16_width, hex16_height);
-    dside->ui->hexpics[4] =
+    dside->ui->hexpics[6] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex16"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex16b"),
 		    (char *)hex16b_bits, hex16b_width, hex16b_height);
-    dside->ui->bhexpics[4] =
+    dside->ui->bhexpics[6] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex16b"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex32"),
 		    (char *)hex32_bits, hex32_width, hex32_height);
-    dside->ui->hexpics[5] =
+    dside->ui->hexpics[8] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex32"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex32b"),
 		    (char *)hex32b_bits, hex32b_width, hex32b_height);
-    dside->ui->bhexpics[5] =
+    dside->ui->bhexpics[8] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex32b"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex64"),
 		    (char *)hex64_bits, hex64_width, hex64_height);
-    dside->ui->hexpics[6] =
+    dside->ui->hexpics[10] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex64"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex64b"),
 		    (char *)hex64b_bits, hex64b_width, hex64b_height);
-    dside->ui->bhexpics[6] =
+    dside->ui->bhexpics[10] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex64b"));
 
     Tk_DefineBitmap(interp, Tk_GetUid("fuzz16"),
 		    (char *)fuzz16_bits, fuzz16_width, fuzz16_height);
-    fuzzpics[4] =
+    fuzzpics[6] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("fuzz16"));
     Tk_DefineBitmap(interp, Tk_GetUid("fuzz32"),
 		    (char *)fuzz32_bits, fuzz32_width, fuzz32_height);
-    fuzzpics[5] =
+    fuzzpics[8] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("fuzz32"));
     Tk_DefineBitmap(interp, Tk_GetUid("fuzz64"),
 		    (char *)fuzz64_bits, fuzz64_width, fuzz64_height);
-    fuzzpics[6] =
+    fuzzpics[10] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("fuzz64"));
 
     Tk_DefineBitmap(interp, Tk_GetUid("hex8iso"),
 		    (char *)hex8iso_bits, hex8iso_width, hex8iso_height);
-    dside->ui->hexisopics[3] =
+    dside->ui->hexisopics[4] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex8iso"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex16iso"),
 		    (char *)hex16iso_bits, hex16iso_width, hex16iso_height);
-    dside->ui->hexisopics[4] =
+    dside->ui->hexisopics[6] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex16iso"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex32iso"),
 		    (char *)hex32iso_bits, hex32iso_width, hex32iso_height);
-    dside->ui->hexisopics[5] =
+    dside->ui->hexisopics[8] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex32iso"));
     Tk_DefineBitmap(interp, Tk_GetUid("hex64iso"),
 		    (char *)hex64iso_bits, hex64iso_width, hex64iso_height);
-    dside->ui->hexisopics[6] =
+    dside->ui->hexisopics[10] =
       Tk_GetBitmap(interp, rootwin, Tk_GetUid("hex64iso"));
+
+    for (dir = 3; dir < NUMPOWERS; ++dir) {
+	if (dside->ui->hexpics[dir] == None)
+	  make_generated_mask(rootwin, "hex", dir, 0,
+	                      &dside->ui->hexpics[dir]);
+	if (dside->ui->bhexpics[dir] == None)
+	  make_generated_mask(rootwin, "bhex", dir, 1,
+	                      &dside->ui->bhexpics[dir]);
+	if (dside->ui->hexisopics[dir] == None)
+	  make_generated_mask(rootwin, "hexiso", dir, 2,
+	                      &dside->ui->hexisopics[dir]);
+    }
 
     Tk_DefineBitmap(interp, Tk_GetUid("wind0"),
 		    (char *)wind0_bits, wind0_width, wind0_height);
@@ -835,6 +975,47 @@ init_bitmaps(void)
 		    (char *)curswinds_bits, curswinds_width, curswinds_height);
     Tk_DefineBitmap(interp, Tk_GetUid("paint_view"),
 		    (char *)cursview_bits, cursview_width, cursview_height);
+#endif
+
+    define_scaled_bitmap("shoot_cursor", shootcursor_bits,
+                         shootcursor_width, shootcursor_height);
+    define_scaled_bitmap("build", buildcursor_bits,
+                         buildcursor_width, buildcursor_height);
+    define_scaled_bitmap("looking_glass", lookglass_bits,
+                         lookglass_width, lookglass_height);
+    define_scaled_bitmap("return", return_bits, return_width, return_height);
+    define_scaled_bitmap("sleep", sleep_bits, sleep_width, sleep_height);
+    define_scaled_bitmap("reserve", reserve_bits, reserve_width, reserve_height);
+    define_scaled_bitmap("delay", delay_bits, delay_width, delay_height);
+    define_scaled_bitmap("closer", closer_bits, closer_width, closer_height);
+    define_scaled_bitmap("farther", farther_bits, farther_width, farther_height);
+    define_scaled_bitmap("iso", iso_bits, iso_width, iso_height);
+    define_scaled_bitmap("rotl", rotl_bits, rotl_width, rotl_height);
+    define_scaled_bitmap("rotr", rotr_bits, rotr_width, rotr_height);
+    define_scaled_bitmap("laurels", laurels_bits, laurels_width, laurels_height);
+#ifdef DESIGNERS
+    define_scaled_bitmap("paint_cell", curscell_bits,
+                         curscell_width, curscell_height);
+    define_scaled_bitmap("paint_unit", cursunit_bits,
+                         cursunit_width, cursunit_height);
+    define_scaled_bitmap("paint_people", curspeop_bits,
+                         curspeop_width, curspeop_height);
+    define_scaled_bitmap("paint_control", curspeop_bits,
+                         curspeop_width, curspeop_height);
+    define_scaled_bitmap("paint_feature", cursfeat_bits,
+                         cursfeat_width, cursfeat_height);
+    define_scaled_bitmap("paint_material", cursmaterial_bits,
+                         cursmaterial_width, cursmaterial_height);
+    define_scaled_bitmap("paint_elev", curselev_bits,
+                         curselev_width, curselev_height);
+    define_scaled_bitmap("paint_temp", curstemp_bits,
+                         curstemp_width, curstemp_height);
+    define_scaled_bitmap("paint_clouds", cursclouds_bits,
+                         cursclouds_width, cursclouds_height);
+    define_scaled_bitmap("paint_winds", curswinds_bits,
+                         curswinds_width, curswinds_height);
+    define_scaled_bitmap("paint_view", cursview_bits,
+                         cursview_width, cursview_height);
 #endif
 }
 

@@ -242,37 +242,56 @@ find_monitor_geometry(Display *dpy, int px, int py,
     if (major > 1 || (major == 1 && minor >= 5)) {
         int nmon = 0;
         XRRMonitorInfo *mons = XRRGetMonitors(dpy, root, False, &nmon);
-        int have_manual = 0;
+        int match_any = -1;
+        int match_manual = -1;
+        int fallback_any = -1;
+        int fallback_manual = -1;
+        int primary_any = -1;
+        int primary_manual = -1;
         int match = -1;
-        int fallback = -1;
-        int primary = -1;
 
         if (mons != NULL) {
             for (i = 0; i < nmon; ++i) {
+                int contains;
+
                 if (mons[i].width <= 0 || mons[i].height <= 0)
                     continue;
-                if (!mons[i].automatic)
-                    have_manual = 1;
+                if (fallback_any < 0)
+                    fallback_any = i;
+                if (!mons[i].automatic && fallback_manual < 0)
+                    fallback_manual = i;
+                if (mons[i].primary) {
+                    if (primary_any < 0)
+                        primary_any = i;
+                    if (!mons[i].automatic && primary_manual < 0)
+                        primary_manual = i;
+                }
+                contains = (px >= mons[i].x &&
+                            px < mons[i].x + mons[i].width &&
+                            py >= mons[i].y &&
+                            py < mons[i].y + mons[i].height);
+                if (contains) {
+                    if (match_any < 0)
+                        match_any = i;
+                    if (!mons[i].automatic && match_manual < 0)
+                        match_manual = i;
+                }
             }
-            /* Prefer a client-defined logical monitor layout when one is
-               present; automatic monitors are just the server default and
-               can span several true monitors. */
-            for (i = 0; i < nmon; ++i) {
-                if (mons[i].width <= 0 || mons[i].height <= 0)
-                    continue;
-                if (have_manual && mons[i].automatic)
-                    continue;
-                if (fallback < 0)
-                    fallback = i;
-                if (mons[i].primary && primary < 0)
-                    primary = i;
-                if (match < 0 &&
-                    px >= mons[i].x && px < mons[i].x + mons[i].width &&
-                    py >= mons[i].y && py < mons[i].y + mons[i].height)
-                    match = i;
-            }
-            if (match < 0)
-                match = (primary >= 0 ? primary : fallback);
+            /* A pointer match wins even if another monitor is client-defined;
+               only use the manual/primary preference when the point does not
+               fall inside any reported monitor. */
+            if (match_manual >= 0)
+                match = match_manual;
+            else if (match_any >= 0)
+                match = match_any;
+            else if (primary_manual >= 0)
+                match = primary_manual;
+            else if (fallback_manual >= 0)
+                match = fallback_manual;
+            else if (primary_any >= 0)
+                match = primary_any;
+            else
+                match = fallback_any;
             if (match >= 0) {
                 set_monitor_geometry(mons[match].x, mons[match].y,
                                      mons[match].width, mons[match].height,

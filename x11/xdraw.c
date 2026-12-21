@@ -264,7 +264,7 @@ x_nearest_unit(Side *side, Map *map, int sx, int sy, Unit **unitp)
 
     if (!x_nearest_cell(side, map, sx, sy, &x, &y)) {
 	*unitp = NULL;
-    } else if (map->vp->power > 4) {
+    } else if (map->vp->power >= MIN_PRECISE_UNIT_POWER) {
 	*unitp = x_find_unit_at(side, map, x, y, sx, sy);
     } else {
 	*unitp = unit_at(x, y);
@@ -1390,7 +1390,7 @@ draw_current(Side *side, Map *map)
     if (in_play(map->curunit)) {
 	unit = map->curunit;
 	/* Compute the bounding box we're going to hilite. */
-	if (map->vp->power >= 5) { /* not ideal test */
+	if (map->vp->power >= MIN_PRECISE_UNIT_POWER) { /* not ideal test */
 	    x_xform_unit_self(side, map, unit, &sx, &sy, &sw, &sh);
 	} else {
 	    xform(side, map, unit->x, unit->y, &sx, &sy);

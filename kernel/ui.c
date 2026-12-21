@@ -63,148 +63,155 @@ Side *dside;
 
 /* This is the basic cell size. */
 
-short mags[NUMPOWERS] = { 1, 2, 4, 8, 16, 32, 64, 128 };
+/* The magnification steps have been refined to give more granular zoom
+   levels while preserving the original anchors.  The sizes for each
+   level are chosen so the existing images can be scaled cleanly. */
+short mags[NUMPOWERS] = { 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128 };
 
-/* These give the total dimensions of each hex cell, plus the vertical
-   distance center-to-center.  This is all carefully calculated to make
-   the cells overlap perfectly at each different magnification, assuming
-   that the icons have the right shape and size. */
+short hws[NUMPOWERS] = { 1, 2, 4, 8, 12, 18, 24, 34, 44, 64, 88, 128, 174 };
+short hhs[NUMPOWERS] = { 1, 2, 4, 9, 13, 20, 26, 37, 48, 70, 96, 141, 192 };
+short hcs[NUMPOWERS] = { 1, 2, 4, 7, 10, 16, 20, 28, 37, 53, 74, 107, 148 };
 
-/* Note that mathematically, 12x14, 24x28, etc, is a better
-   approximation to a hexagonal shape.  But in practice, the slope of
-   the diagonal sides can't be quite as steep as it should be for a
-   true regular hexagon, and so it actually looks better to shrink the
-   height by a couple pixels. */
+short iws[NUMPOWERS] = { 1, 2, 4, 9, 13, 20, 26, 37, 48, 70, 96, 141, 192 };
+short ihs[NUMPOWERS] = { 1, 1, 1, 4, 6, 9, 12, 17, 22, 32, 44, 64, 87 };
+short ics[NUMPOWERS] = { 1, 1, 1, 2, 3, 4, 6, 8, 11, 16, 22, 32, 43 };
 
-short hws[NUMPOWERS] = { 1, 2, 4, 12, 24, 44, 88, 174 };
-short hhs[NUMPOWERS] = { 1, 2, 4, 13, 26, 48, 96, 192 };
-short hcs[NUMPOWERS] = { 1, 2, 4, 10, 20, 37, 74, 148 };
+short ix1[NUMPOWERS] = { 0, 0, 1, 2, 3, 4, 6, 8, 11, 16, 22, 32, 43 };
+short ix2[NUMPOWERS] = { 1, 2, 3, 7, 10, 16, 20, 29, 37, 54, 74, 109, 149 };
 
-/* Dimensions of isometric cells. */
+short halfsides[NUMPOWERS] = { 1, 1, 2, 3, 5, 6, 7, 10, 13, 18, 26, 36, 52 };
 
-short iws[NUMPOWERS] = { 1, 2, 4, 13, 26, 48, 96, 192};
-short ihs[NUMPOWERS] = { 1, 1, 2, 6, 12, 22, 44, 88 };
-short ics[NUMPOWERS] = { 1, 1, 1, 3, 6, 11, 22, 44 };
+short uhs[NUMPOWERS] = { 1, 1, 3, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128 };
+short uws[NUMPOWERS] = { 1, 1, 3, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128 };
 
-/* x offset of corners in isometric cells. */ 
-
-short ix1[NUMPOWERS] = { 0, 0, 1, 3, 6, 11, 22, 44 };
-short ix2[NUMPOWERS] = { 1, 2, 3, 10, 20, 37, 74, 148 };
-
-/* These numbers are half the length of a vertical side. */
-
-short halfsides[NUMPOWERS] = { 1, 1, 2, 5, 7, 13, 26, 52 };
-
-/* The sizes of the unit subcells.  This is available drawing area, exact
-   unit icon sizes depends on what's available. */
-
-short uhs[NUMPOWERS] = { 1, 1, 3, 8, 16, 32, 64, 128 };
-short uws[NUMPOWERS] = { 1, 1, 3, 8, 16, 32, 64, 128 };
-
-/* Widths of borders and connections (0 implies don't draw at all). */
-
-/* Full border width. */
-
-short bwid[NUMPOWERS] = { 0, 0, 1, 2, 3, 5, 7, 9 };
-
-/* Half-width, for narrower inset borders. */
-
-short bwid2[NUMPOWERS] = { 0, 0, 1, 1, 2, 3, 4, 5 };
-
-/* Full connection width. */
-
-short cwid[NUMPOWERS] = { 0, 0, 1, 2, 3, 5, 7, 9 };
-
-/* Coordinates of the hex borders. */
-/* Note that array has extra column so don't need to wrap index. */
+short bwid[NUMPOWERS] = { 0, 0, 1, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9 };
+short bwid2[NUMPOWERS] = { 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5 };
+short cwid[NUMPOWERS] = { 0, 0, 1, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9 };
 
 short bsx[NUMPOWERS][7] = {
-    { 0 },
-    { 0 },
-    {  2,   4,   4,  2,  0,  0,  2 },
-    {  6,  12,  12,  6,  0,  0,  6 },
-    { 12,  24,  24, 12,  0,  0, 12 },
-    { 22,  44,  44, 22,  0,  0, 22 },
-    { 44,  88,  88, 44,  0,  0, 44 },
-    { 87, 174, 174, 87,  0,  0, 87 }
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   2,   4,   4,   2,   0,   0,   2 },
+    {   4,   8,   8,   4,   0,   0,   4 },
+    {   6,  12,  12,   6,   0,   0,   6 },
+    {   9,  18,  18,   9,   0,   0,   9 },
+    {  12,  24,  24,  12,   0,   0,  12 },
+    {  17,  34,  34,  17,   0,   0,  17 },
+    {  22,  44,  44,  22,   0,   0,  22 },
+    {  32,  64,  64,  32,   0,   0,  32 },
+    {  44,  88,  88,  44,   0,   0,  44 },
+    {  64, 128, 128,  64,   0,   0,  64 },
+    {  87, 174, 174,  87,   0,   0,  87 }
 };
 short bsy[NUMPOWERS][7] = {
-    { 0 },
-    { 0 },
-    {  0,   0,   4,   4,   4,  0,  0 },
-    {  0,   3,  10,  13,  10,  3,  0 },
-    {  0,   6,  20,  26,  20,  6,  0 },
-    {  0,  11,  37,  48,  37, 11,  0 },
-    {  0,  21,  75,  96,  75, 21,  0 },
-    {  0,  44, 148, 192, 148, 44,  0 }
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   4,   4,   4,   0,   0 },
+    {   0,   2,   7,   9,   7,   2,   0 },
+    {   0,   3,  10,  13,  10,   3,   0 },
+    {   0,   4,  16,  20,  16,   4,   0 },
+    {   0,   6,  20,  26,  20,   6,   0 },
+    {   0,   9,  28,  37,  28,   9,   0 },
+    {   0,  11,  37,  48,  37,  11,   0 },
+    {   0,  17,  53,  70,  53,  17,   0 },
+    {   0,  21,  75,  96,  75,  21,   0 },
+    {   0,  34, 107, 141, 107,  34,   0 },
+    {   0,  44, 148, 192, 148,  44,   0 }
 };
 
 short ibsx[NUMPOWERS][7] = {
-    { 0 },
-    { 0 },
-    {  1,   3,   4,  3,  1,  0,  1 },
-    {  3,  10,  13, 10,  3,  0,  3 },
-    {  6,  20,  26, 20,  6,  0,  6 },
-    { 11,  37,  48, 37, 11,  0, 11 },
-    { 22,  74,  96, 74, 22,  0, 22 },
-    { 0 }
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   1,   3,   4,   3,   1,   0,   1 },
+    {   2,   7,   9,   7,   2,   0,   2 },
+    {   3,  10,  13,  10,   3,   0,   3 },
+    {   4,  16,  20,  16,   4,   0,   4 },
+    {   6,  20,  26,  20,   6,   0,   6 },
+    {   8,  28,  37,  28,   8,   0,   8 },
+    {  11,  37,  48,  37,  11,   0,  11 },
+    {  16,  53,  70,  53,  16,   0,  16 },
+    {  22,  74,  96,  74,  22,   0,  22 },
+    {  32, 107, 141, 107,  32,   0,  32 },
+    {  43, 148, 192, 148,  43,   0,  43 }
 };
 short ibsy[NUMPOWERS][7] = {
-    { 0 },
-    { 0 },
-    {  0,   0,   1,   2,   2,  1,  0 },
-    {  0,   0,   3,   6,   6,  3,  0 },
-    {  0,   0,   6,  12,  12,  6,  0 },
-    {  0,   0,  11,  22,  22, 11,  0 },
-    {  0,   0,  22,  44,  44, 22,  0 },
-    { 0 }
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   1,   2,   2,   1,   0 },
+    {   0,   0,   2,   4,   4,   2,   0 },
+    {   0,   0,   3,   6,   6,   3,   0 },
+    {   0,   0,   4,   9,   9,   4,   0 },
+    {   0,   0,   6,  12,  12,   6,   0 },
+    {   0,   0,   8,  17,  17,   8,   0 },
+    {   0,   0,  11,  22,  22,  11,   0 },
+    {   0,   0,  16,  32,  32,  16,   0 },
+    {   0,   0,  22,  44,  44,  22,   0 },
+    {   0,   0,  32,  64,  64,  32,   0 },
+    {   0,   0,  43,  87,  87,  43,   0 }
 };
 
-/* Coords of middles of each hex border (half a connection, basically). */
- 
 short lsx[NUMPOWERS][6] = {
-    { 0 },
-    { 0 },
-    {  1,  2,   1,  -1,  -2,  -1 },
-    {  3,  6,   3,  -3,  -6,  -3 },
-    {  6, 12,   6,  -6, -12,  -6 },
-    { 11, 22,  11, -11, -22, -11 },
-    { 22, 44,  22, -22, -44, -22 },
-    { 44, 87,  44, -44, -87, -44 }
+    {   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0 },
+    {   1,   2,   1,  -1,  -2,  -1 },
+    {   2,   4,   2,  -2,  -4,  -2 },
+    {   3,   6,   3,  -3,  -6,  -3 },
+    {   4,   9,   4,  -4,  -9,  -4 },
+    {   6,  12,   6,  -6, -12,  -6 },
+    {   8,  17,   8,  -8, -17,  -8 },
+    {  11,  22,  11, -11, -22, -11 },
+    {  16,  32,  16, -16, -32, -16 },
+    {  22,  44,  22, -22, -44, -22 },
+    {  32,  64,  32, -32, -64, -32 },
+    {  44,  87,  44, -44, -87, -44 }
 };
 short lsy[NUMPOWERS][6] = {
-    { 0 },
-    { 0 },
-    {  -2,  0,   2,   2,   0,  -2 },
-    {  -5,  0,   5,   5,   0,  -5 },
-    {  -9,  0,   9,   9,   0,  -9 },
-    { -18,  0,  18,  18,   0, -18 },
-    { -36,  0,  36,  36,   0, -36 },
-    { -74,  0,  74,  74,   0, -74 }
+    {   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0 },
+    {  -2,   0,   2,   2,   0,  -2 },
+    {  -3,   0,   3,   3,   0,  -3 },
+    {  -5,   0,   5,   5,   0,  -5 },
+    {  -8,   0,   8,   8,   0,  -8 },
+    {  -9,   0,   9,   9,   0,  -9 },
+    { -14,   0,  14,  14,   0, -14 },
+    { -18,   0,  18,  18,   0, -18 },
+    { -26,   0,  26,  26,   0, -26 },
+    { -36,   0,  36,  36,   0, -36 },
+    { -53,   0,  53,  53,   0, -53 },
+    { -74,   0,  74,  74,   0, -74 }
 };
-
-/* Isometric versions. */
 
 short ilsx[NUMPOWERS][6] = {
-    { 0 },
-    { 0 },
-    {  0,  2,  2,  0,  -2,  -2 },
-    {  0,  5,  5,  0,  -5,  -5 },
-    {  0, 10, 10,  0, -10, -10 },
-    {  0, 19, 19,  0, -19, -19 },
-    {  0, 38, 38,  0, -38, -38 },
-    { 0 }
+    {   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0 },
+    {   0,   2,   2,   0,  -2,  -2 },
+    {   0,   4,   4,   0,  -4,  -4 },
+    {   0,   5,   5,   0,  -5,  -5 },
+    {   0,   8,   8,   0,  -8,  -8 },
+    {   0,  10,  10,   0, -10, -10 },
+    {   0,  14,  14,   0, -14, -14 },
+    {   0,  19,  19,   0, -19, -19 },
+    {   0,  26,  26,   0, -26, -26 },
+    {   0,  38,  38,   0, -38, -38 },
+    {   0,  54,  54,   0, -54, -54 },
+    {   0,  74,  74,   0, -74, -74 }
 };
 short ilsy[NUMPOWERS][6] = {
-    { 0 },
-    { 0 },
-    {  -1,  -1,  1,  1,  1,  -1 },
-    {  -3,  -2,  1,  3,  1,  -2 },
-    {  -6,  -3,  3,  6,  3,  -3 },
-    { -11,  -5,  5, 11,  5,  -5 },
-    { -22, -10, 10, 22, 10, -10 },
-    { 0 }
+    {   0,   0,   0,   0,   0,   0 },
+    {   0,   0,   0,   0,   0,   0 },
+    {  -1,  -1,   1,   1,   1,  -1 },
+    {  -2,  -1,   1,   2,   1,  -1 },
+    {  -3,  -2,   1,   3,   1,  -2 },
+    {  -4,  -2,   2,   4,   2,  -2 },
+    {  -6,  -3,   3,   6,   3,  -3 },
+    {  -8,  -4,   4,   8,   4,  -4 },
+    { -11,  -5,   5,  11,   5,  -5 },
+    { -16,  -8,   8,  16,   8,  -8 },
+    { -22, -10,  10,  22,  10, -10 },
+    { -32, -16,  16,  32,  16, -16 },
+    { -44, -22,  22,  44,  22, -22 }
 };
+
 
 short qx[NUMPOWERS][7], qy[NUMPOWERS][7];
 
@@ -216,28 +223,38 @@ int extracells = 3;
 /*! \note This table can be dynamically calculated. */
 
 short uw_trad[NUMPOWERS][NUMPOWERS] = {
-    {   1,  1,  1,  1,  1,  1,  1,  1 },
-    {   1,  1,  1,  1,  1,  1,  1,  1 },
-    {   3,  1,  1,  1,  1,  1,  1,  1 },
-    {   8,  4,  2,  1,  1,  1,  1,  1 },
-    {  16,  8,  4,  2,  1,  1,  1,  1 },
-    {  32, 16,  8,  4,  2,  1,  1,  1 },
-    {  64, 32, 16,  8,  4,  2,  1,  1 },
-    { 128, 64, 32, 16,  8,  4,  2,  1 }
+    {   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {   6,   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {   8,   4,   2,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {  12,   6,   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {  16,   8,   4,   2,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {  24,  12,   6,   3,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {  32,  16,   8,   4,   2,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {  48,  24,  12,   6,   3,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {  64,  32,  16,   8,   4,   2,   1,   1,   1,   1,   1,   1,   1 },
+    {  96,  48,  24,  12,   6,   3,   1,   1,   1,   1,   1,   1,   1 },
+    { 128,  64,  32,  16,   8,   4,   2,   1,   1,   1,   1,   1,   1 },
 };
 
 /* Table of unit widths with ellipsis present. */
 /*! \note This table can be dynamically calculated. */
 
 short uw_elli[NUMPOWERS][NUMPOWERS] = {
-    {   1,  1,  1,  1,  1,  1,  1,  1 },
-    {   1,  1,  1,  1,  1,  1,  1,  1 },
-    {   3,  1,  1,  1,  1,  1,  1,  1 },
-    {   8,  4,  4,  4,  4,  4,  4,  4 },
-    {  16,  8,  4,  4,  4,  4,  4,  4 },
-    {  32, 16, 16, 16, 16, 16, 16, 16 },
-    {  64, 32, 16, 16, 16, 16, 16, 16 },
-    { 128, 64, 32, 16, 16, 16, 16, 16 }
+    {   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {   3,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1,   1 },
+    {   6,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4 },
+    {   8,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4 },
+    {  12,   6,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4 },
+    {  16,   8,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4 },
+    {  24,  12,   6,   4,   4,   4,   4,   4,   4,   4,   4,   4,   4 },
+    {  32,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16 },
+    {  48,  24,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16 },
+    {  64,  32,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16 },
+    {  96,  48,  24,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16 },
+    { 128,  64,  32,  16,  16,  16,  16,  16,  16,  16,  16,  16,  16 },
 };
 
 /* The traditional direction characters. */
@@ -766,17 +783,21 @@ max_uviews_in_rect(int w, int h, int flags)
     /* If the UI is planning on drawing an ellipsis, then we can plan on 
        fewer unit views. */
     if (flags & XFORM_UVIEW_ELLIPSIS) {
-	if (w >= uws[7])
-	  maxviews = (uws[7]/16)*(uws[7]/16);	/* smallest == 16x16 */
-	else if (between(uws[6], w, uws[7] - 1))
-	  maxviews = (uws[6]/16)*(uws[6]/16);	/* smallest == 16x16 */
-	else if (between(uws[5], w, uws[6] - 1))
-	  maxviews = (uws[5]/16)*(uws[5]/16);	/* smallest == 16x16 */
-	else if (between(uws[4], w, uws[5] - 1))
-	  maxviews = (uws[4]/4)*(uws[4]/4);	/* smallest == 4x4 */
-	else if (between(uws[3], w, uws[4] - 1))
-	  maxviews = (uws[3]/4)*(uws[3]/4);	/* smallest == 4x4 */
-	else
+	int unit = 1, minunit = 4;
+	if (w >= uws[NUMPOWERS - 1]) {
+	    unit = uws[NUMPOWERS - 1];
+	} else {
+	    for (i = NUMPOWERS - 1; i > 0; --i) {
+		if (between(uws[i-1], w, uws[i] - 1)) {
+		    unit = uws[i-1];
+		    break;
+		}
+	    }
+	}
+	if (unit >= 32)
+	  minunit = 16;
+	maxviews = (unit / minunit) * (unit / minunit);
+	if (maxviews < 1)
 	  maxviews = 1;
     }
     /* Else, traditional scaling. smallest == 1x1 */
@@ -1634,7 +1655,7 @@ nearest_unit(Side *side, VP *vp, int sx, int sy, Unit **unitp)
 	DGprintf("Pixel %d,%d -> outside area\n", sx, sy);
 	return FALSE;
     }
-    if (vp->power > 4) {
+    if (vp->power >= MIN_PRECISE_UNIT_POWER) {
 	*unitp = find_unit_at(side, vp, x, y, sx, sy);
     } else {
 	*unitp = unit_at(x, y);
@@ -1709,7 +1730,7 @@ nearest_unit_view(Side *side, VP *vp, int sx, int sy, UnitView **uviewp)
 	DGprintf("Pixel %d,%d -> outside area\n", sx, sy);
 	return FALSE;
     }
-    if (vp->power > 4) {
+    if (vp->power >= MIN_PRECISE_UNIT_POWER) {
 #if (0)
 	*uviewp = find_unit_view_at(side, vp, x, y, sx, sy);
 #else
