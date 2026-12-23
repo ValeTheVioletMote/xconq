@@ -23,6 +23,8 @@ run_build() {
       -out:out/mercurius/bin/mercurius-sdl3-spike -o:speed
     out/odin/odin build mercurius/preview -collection:mercurius=mercurius \
       -out:out/mercurius/bin/mercurius -o:speed
+    out/odin/odin build mercurius/tools/gen_defs -collection:mercurius=mercurius \
+      -out:out/mercurius/bin/gen-defs -o:speed
   '
 }
 
@@ -30,3 +32,4 @@ run_build
 echo "built: out/mercurius/bin/xconq"
 echo "built: out/mercurius/bin/mercurius-sdl3-spike"
 echo "built: out/mercurius/bin/mercurius"
+echo "built: out/mercurius/bin/gen-defs"

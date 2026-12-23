@@ -11,6 +11,7 @@ cd "$repo_root"
 "$script_dir/fetch-odin.sh"
 "$script_dir/build-oracle.sh"
 "$script_dir/build.sh"
+"$script_dir/gen-defs.sh" --check
 
 run_in_container() {
   if [ "${MERCURIUS_NATIVE:-0}" != "1" ] && command -v podman >/dev/null 2>&1; then
@@ -23,7 +24,7 @@ run_in_container() {
 echo "== Odin package tests =="
 run_in_container '
   set -euo pipefail
-  for pkg in gdl trace ui oracle; do
+  for pkg in gdl engine trace ui oracle; do
     echo "-- odin test mercurius/$pkg"
     out/odin/odin test "mercurius/$pkg" -collection:mercurius=mercurius \
       -define:ODIN_TEST_THREADS=1
@@ -39,6 +40,12 @@ echo "== CLI and inventory golden =="
 "$bin" inventory --out "$tmp/inventory.tsv" >/dev/null
 diff -u mercurius/tests/golden/inventory.tsv "$tmp/inventory.tsv"
 grep -q '^action=24 task=17 plan=6 command=104 table=321 ' <("$bin" inventory)
+
+echo "== GDL parser/model and generated definitions =="
+"$bin" gdl-parse lib/duel.g | grep -q 'parsed 10 top-level forms'
+"$bin" gdl-check | grep -q 'GDL library files parsed without diagnostics'
+"$bin" gdl-model --module duel --state \
+  | grep -q 'state types=3 tables=2 globals=6 sides=2 units=2 .* roundtrip=ok'
 
 echo "== Trace parser fixtures =="
 "$bin" trace-check mercurius/tests/traces/duel_move.ftrace | grep -q 'oracle=1 ferrugo=1'
@@ -99,4 +106,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0/M1 verification lane passed"
+echo "OK: Mercurius M0-M2 verification lane passed"

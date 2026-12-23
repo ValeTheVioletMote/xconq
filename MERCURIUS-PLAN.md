@@ -174,7 +174,7 @@ alive before rules grow sideways.
   it. If blocked, record the fallback platform decision here.
 
 ### M2 — GDL definitions, parser, evaluator, and typed state
-- **Status:** `[ ]` **Depends:** M0, M1
+- **Status:** `[x]` **Depends:** M0, M1
 - **Work:** Implement Odin GDL lexer/parser for the historical forms, typed
   state model (world/area layers, units, sides/players, materials, advances,
   doctrines, agreements, scorekeepers, history), and generated definitions.

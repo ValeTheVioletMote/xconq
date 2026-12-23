@@ -10,13 +10,14 @@ milestone plan and `STATUS.md` for current verified progress.
 ```
 mercurius/
   app/         Unified headless CLI (`xconq`)
-  engine/      Core version/state/RNG primitives
-  gdl/         Historical kernel definition inventory (GDL runtime lands in M2)
+  engine/      Core version/RNG + typed runtime state and deterministic codec
+  gdl/         GDL lexer/parser, module resolver, structural model, generated defs
   oracle/      Untouched skelconq runner, trace/save/event canonicalization
   trace/       `.ftrace` parser with malformed-input rejection
   ui/          CPU RGBA framebuffer (no window/GPU dependency)
   spikes/sdl3/ M1 SDL3 window/software-renderer/input/clipboard spike
-  preview/     Launchable M1 progress-preview GUI (CPU framebuffer + SDL3)
+  preview/     Launchable progress-preview GUI (CPU framebuffer + SDL3)
+  tools/       Development-time definition generator (`gen_defs`)
   tests/       Fixtures, traces, reviewed goldens
   scripts/     Reproducible build/test/oracle/package/portability helpers
   containers/  Pinned development container
@@ -32,7 +33,8 @@ under ignored `out/`:
 mercurius/scripts/build-oracle.sh     # copy historical tree to out, build skelconq
 mercurius/scripts/build.sh            # build CLI + SDL3 spike + preview GUI
 mercurius/scripts/test.sh             # portability, Odin tests, goldens, oracle, SDL3
-mercurius/scripts/package-appimage.sh # package out/Xconq-mercurius.AppImage
+mercurius/scripts/gen-defs.sh            # regenerate/check generated kernel defs
+mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ```
 
 ## Launch the progress preview
@@ -61,6 +63,9 @@ out/mercurius/bin/xconq inventory [--repo DIR] [--out FILE]
 out/mercurius/bin/xconq trace-check FILE
 out/mercurius/bin/xconq oracle-init --module duel
 out/mercurius/bin/xconq oracle-trace mercurius/tests/traces/combat.ftrace
+out/mercurius/bin/xconq gdl-parse lib/duel.g
+out/mercurius/bin/xconq gdl-check --lib lib
+out/mercurius/bin/xconq gdl-model --module duel --state
 ```
 
 `inventory` accounts for all 808 unique symbols in the historical `kernel/*.def`

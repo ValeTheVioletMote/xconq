@@ -19,6 +19,9 @@ usage :: proc() {
 	fmt.println("  xconq trace-check FILE")
 	fmt.println("  xconq oracle-init (--module NAME | --game PATH) [--seed N] [--repo DIR] [--oracle-dir DIR]")
 	fmt.println("  xconq oracle-trace FILE [--repo DIR] [--oracle-dir DIR]")
+	fmt.println("  xconq gdl-parse FILE")
+	fmt.println("  xconq gdl-check [--lib DIR]")
+	fmt.println("  xconq gdl-model --module NAME [--lib DIR] [--variant KEY] [--state]")
 }
 
 repo_default :: proc() -> string {
@@ -253,6 +256,153 @@ cmd_oracle_trace :: proc(args: []string) -> int {
 	return 0
 }
 
+
+cmd_gdl_parse :: proc(args: []string) -> int {
+	if len(args) != 3 {
+		fmt.eprintln("usage: xconq gdl-parse FILE")
+		return 2
+	}
+	parsed := gdl.parse_file(args[2])
+	defer gdl.parsed_source_destroy(&parsed)
+	if len(parsed.diagnostics) > 0 {
+		for d in parsed.diagnostics {
+			fmt.eprintf("%s:%d:%d: error: %s\n", d.source, d.span.line, d.span.col, d.message)
+		}
+		return 1
+	}
+	fmt.printf("OK: %s parsed %d top-level forms\n", args[2], len(parsed.exprs))
+	return 0
+}
+
+cmd_gdl_check :: proc(args: []string) -> int {
+	lib_dir := "lib"
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			lib_dir = value
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	infos, derr := os.read_all_directory_by_path(lib_dir, context.allocator)
+	if derr != nil {
+		fmt.eprintf("cannot read %s: %s\n", lib_dir, os.error_string(derr))
+		return 1
+	}
+	defer os.file_info_slice_delete(infos, context.allocator)
+	count := 0
+	bad := 0
+	for fi in infos {
+		if fi.type != .Regular { continue }
+		_, ext := os.split_filename(fi.name)
+		if ext != "g" { continue }
+		count += 1
+		parsed := gdl.parse_file(fi.fullpath)
+		if len(parsed.diagnostics) > 0 {
+			bad += 1
+			for d in parsed.diagnostics {
+				fmt.eprintf("%s:%d:%d: error: %s\n", d.source, d.span.line, d.span.col, d.message)
+			}
+		}
+		gdl.parsed_source_destroy(&parsed)
+	}
+	if bad > 0 {
+		fmt.eprintf("FAILED: %d of %d GDL files had parse diagnostics\n", bad, count)
+		return 1
+	}
+	fmt.printf("OK: %d GDL library files parsed without diagnostics\n", count)
+	return 0
+}
+
+cmd_gdl_model :: proc(args: []string) -> int {
+	lib_dir := "lib"
+	module := ""
+	has_module := false
+	build_state := false
+	variants := make([dynamic]string)
+	defer delete(variants)
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			lib_dir = value
+		case "--module":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			module = value
+			has_module = true
+		case "--variant":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			append(&variants, value)
+		case "--state":
+			build_state = true
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	if !has_module {
+		fmt.eprintln("gdl-model requires --module NAME")
+		return 2
+	}
+	res := gdl.resolve_library_module(lib_dir, module)
+	defer gdl.resolution_destroy(&res)
+	model := gdl.model_from_resolution(&res, variants[:])
+	defer gdl.model_destroy(&model)
+	if len(model.diagnostics) > 0 {
+		for d in model.diagnostics {
+			fmt.eprintf("%s:%d:%d: error: %s\n", d.source, d.span.line, d.span.col, d.message)
+		}
+		return 1
+	}
+	fmt.printf(
+		"module=%s title=%q types=%d props=%d tables=%d globals=%d sides=%d units=%d scorekeepers=%d diagnostics=%d\n",
+		model.module, model.title, len(model.types), gdl.type_property_count(&model),
+		len(model.tables), len(model.globals), len(model.sides), len(model.units),
+		len(model.scorekeepers), gdl.model_diagnostic_count(&model),
+	)
+	if build_state {
+		state, serr := engine.state_from_model(&model)
+		defer engine.state_destroy(&state)
+		if serr != "" {
+			fmt.eprintf("state build error: %s\n", serr)
+			return 1
+		}
+		bytes := engine.state_serialize(&state)
+		defer delete(bytes)
+		roundtrip, derr := engine.state_deserialize(bytes)
+		defer engine.state_destroy(&roundtrip)
+		if derr != "" {
+			fmt.eprintf("state roundtrip error: %s\n", derr)
+			delete(derr)
+			return 1
+		}
+		bytes2 := engine.state_serialize(&roundtrip)
+		defer delete(bytes2)
+		if len(bytes) != len(bytes2) {
+			fmt.eprintf("state roundtrip length mismatch\n")
+			return 1
+		}
+		for i := 0; i < len(bytes); i += 1 {
+			if bytes[i] != bytes2[i] {
+				fmt.eprintf("state roundtrip byte mismatch at %d\n", i)
+				return 1
+			}
+		}
+		fmt.printf(
+			"state types=%d tables=%d globals=%d sides=%d units=%d codec_bytes=%d roundtrip=ok\n",
+			len(state.types), len(state.tables), len(state.globals), len(state.sides),
+			len(state.units), len(bytes),
+		)
+	}
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -271,6 +421,12 @@ main :: proc() {
 		code = cmd_oracle_init(args)
 	case "oracle-trace":
 		code = cmd_oracle_trace(args)
+	case "gdl-parse":
+		code = cmd_gdl_parse(args)
+	case "gdl-check":
+		code = cmd_gdl_check(args)
+	case "gdl-model":
+		code = cmd_gdl_model(args)
 	case "help", "--help", "-h":
 		usage()
 		code = 0

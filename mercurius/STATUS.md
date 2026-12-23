@@ -19,6 +19,27 @@ Branch: `mercurius`
     trace events.
   - Odin unit tests (including leak-checked test runs) cover inventory, trace
     parsing, framebuffer, and oracle canonicalization.
+- **M2 — GDL definitions, parser, resolver/model, and typed state:**
+  - Byte-oriented GDL parser supports nested `#|...|#`/`;` comments, escaped
+    strings, `|quoted symbols|`, quote/backquote, fixed-point decimals, dice
+    atoms (`NdM±K`), and bounded malformed-input diagnostics/fuzzing.
+  - Parses all 174 top-level `lib/*.g` files and the historical `test/*.g`
+    corpus without unexpected diagnostics.
+  - Module resolver validates relative names, resolves base/default-base
+    modules and includes in order, suppresses missing optional variant includes,
+    detects cycles, and builds metadata/variant descriptors.
+  - Structural `Game_Model` expands conditionals/variants and aliases/wildcards
+    into typed declarations, property overrides, tables, globals, placements,
+    sides, scorekeepers, and diagnostics. Every top-level library module
+    resolves/models with zero diagnostics.
+  - Odin `gen_defs` tool emits checked-in tables from untouched `kernel/*.def`
+    for 336 properties, 115 globals, 321 tables, 24 actions, 17 tasks, 6 plans,
+    and 104 commands; `--check` verifies them in the test lane.
+  - Typed `Game_State` uses stable IDs, flat deterministic arrays/layers, typed
+    value trees, default/override property access, and a deterministic binary
+    codec whose malformed/truncated inputs are rejected. Codec roundtrip is
+    tested for duel state.
+
 - **M1 — toolchain, platform preview, packaging, and portability gate:**
   - Pinned Odin `dev-2026-12` Linux archive SHA-256 in `fetch-odin.sh`.
   - Reproducible Ubuntu 26.04 dev container with clang/lld/SDL3/Tcl/Tk and
@@ -50,6 +71,6 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M2 GDL lexer/parser/evaluator and typed state using the M0 fixtures and
-inventory ledger, then wire live game initialization/rules behind the existing
-headless API and preview shell.
+Begin M3 historical initialization parity: synthesize terrain/aux/elevation/
+people/control/materials/countries/units directly into the typed state and
+compare full canonical state against the historical oracle across the corpus.
