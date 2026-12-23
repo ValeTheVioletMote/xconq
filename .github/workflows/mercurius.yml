@@ -1,0 +1,25 @@
+name: Mercurius Odin CI
+
+on:
+  push:
+    branches: [ "mercurius" ]
+  pull_request:
+    branches: [ "mercurius" ]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates git clang lld \
+            libsdl3-dev libsdl3-image-dev pkg-config \
+            tcl-dev tk-dev xvfb xauth file \
+            python3 curl tar gzip xz-utils
+      - uses: actions/checkout@v4
+      - name: Verify Mercurius Linux lane
+        run: MERCURIUS_NATIVE=1 mercurius/scripts/test.sh

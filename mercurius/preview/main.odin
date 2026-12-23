@@ -1,0 +1,284 @@
+package main
+
+import "core:c"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+
+import "mercurius:engine"
+import "mercurius:ui"
+import SDL "vendor:sdl3"
+
+// Mercurius M1 progress preview. This is the launchable AppImage UI for the
+// current milestone: a CPU-rendered software framebuffer presented through the
+// cross-platform SDL3 platform layer. Game/map rendering and GDL state arrive
+// with later milestones.
+
+CANVAS_WIDTH  :: 960
+CANVAS_HEIGHT :: 600
+
+preview_state :: struct {
+	details:         bool,
+	dirty:           bool,
+	keys:            int,
+	clicks:          int,
+	text_events:     int,
+	rendered_frames: int,
+	smoke_frames:    int,
+	screenshot:      string,
+}
+
+sdl_error :: proc() -> string {
+	err := SDL.GetError()
+	if err == nil {
+		return "unknown SDL error"
+	}
+	return string(err)
+}
+
+draw_panel :: proc(fb: ^ui.Framebuffer, x, y, w, h: int) {
+	ui.framebuffer_fill_rect(fb, x, y, w, h, 145, 154, 170, 255)
+	ui.framebuffer_fill_rect(fb, x + 2, y + 2, w - 4, h - 4, 24, 31, 44, 255)
+}
+
+draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
+	// Classic dark blue-grey palette, with warm amber/classic accents.
+	ui.framebuffer_clear(fb, 18, 24, 36, 255)
+
+	// Header.
+	ui.framebuffer_fill_rect(fb, 0, 0, CANVAS_WIDTH, 92, 39, 52, 76, 255)
+	ui.framebuffer_fill_rect(fb, 0, 90, CANVAS_WIDTH, 2, 220, 169, 74, 255)
+	ui.draw_text(fb, 36, 19, "MERCURIUS", 236, 241, 248, 255, 5.0)
+	ui.draw_text(fb, 300, 26, "ODIN MIGRATION PREVIEW", 220, 169, 74, 255, 2.0)
+	ui.draw_text(fb, 300, 52, engine.version_string(), 160, 174, 194, 255, 1.5)
+	ui.draw_text(fb, 780, 28, "F1 DETAILS", 180, 196, 218, 255, 1.5)
+
+	if !state.details {
+		draw_panel(fb, 36, 118, 888, 300)
+		ui.draw_text(fb, 58, 138, "VERIFIED PROGRESS", 235, 193, 96, 255, 2.0)
+		ui.draw_text(fb, 58, 184, "[DONE] M0  Oracle harness + 808-symbol inventory", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 214, "       deterministic .ftrace traces, canonical events/saves", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 254, "[DONE] M1  Pinned Odin toolchain + SDL3 platform", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 284, "       CPU RGBA framebuffer, software renderer, input hooks", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 324, "[NEXT] M2  GDL lexer/parser/evaluator + typed state", 235, 193, 96, 255, 2.0)
+		ui.draw_text(fb, 58, 354, "       live GDL semantics and historical initialization parity", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 388, "Milestones M0-M1 are oracle-backed; game rules are not claimed yet.", 150, 164, 184, 255, 1.5)
+
+		draw_panel(fb, 36, 438, 888, 110)
+		ui.draw_text(fb, 58, 458, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 2.0)
+		ui.draw_text(fb, 58, 490, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.5)
+		ui.draw_text(fb, 58, 514, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.5)
+	} else {
+		draw_panel(fb, 36, 118, 888, 370)
+		ui.draw_text(fb, 58, 138, "M1 VERIFICATION DETAILS", 235, 193, 96, 255, 2.0)
+		lines := []string{
+			"Oracle: untouched skelconq in out/mercurius/oracle/build",
+			"Checks: init golden, duel/combat trace determinism, .xcq fields",
+			"Inventory: 24 actions, 17 tasks, 6 plans, 321 tables, 336 props",
+			"Toolchain: Odin dev-2026-12 pinned by SHA-256",
+			"Platform: SDL3 software renderer verified on dummy video + Xvfb X11",
+			"Diagnostics: Odin bounds checks; package tests run leak-checked",
+			"UI: CPU RGBA framebuffer (960x600) letterboxed to resizable window",
+			"Deferred: Windows package smoke, real-desktop IME/DPI sign-off",
+			"Next: M2 GDL lexer/parser/evaluator and typed game state",
+		}
+		y := 184
+		for line in lines {
+			ui.draw_text(fb, 58, y, line, 208, 217, 230, 255, 1.5)
+			y += 28
+		}
+		ui.draw_text(fb, 58, 448, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
+	}
+
+	// Footer.
+	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
+	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0/M1 preview build", 170, 184, 204, 255, 1.5)
+}
+
+fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
+	if window_w <= 0 || window_h <= 0 {
+		return SDL.FRect{x = 0, y = 0, w = f32(fb.width), h = f32(fb.height)}
+	}
+	scale_x := f32(window_w) / f32(fb.width)
+	scale_y := f32(window_h) / f32(fb.height)
+	scale := min(scale_x, scale_y)
+	w := f32(fb.width) * scale
+	h := f32(fb.height) * scale
+	return SDL.FRect{
+		x = (f32(window_w) - w) * 0.5,
+		y = (f32(window_h) - h) * 0.5,
+		w = w,
+		h = h,
+	}
+}
+
+usage :: proc() {
+	fmt.println("Mercurius progress preview")
+	fmt.println("Usage: mercurius [--frames N] [--screenshot FILE.ppm] [--version]")
+}
+
+main :: proc() {
+	state := preview_state{dirty = true}
+
+	for i := 1; i < len(os.args); i += 1 {
+		arg := os.args[i]
+		switch arg {
+		case "--frames":
+			if i + 1 >= len(os.args) {
+				fmt.eprintln("missing value for --frames")
+				os.exit(2)
+			}
+			i += 1
+			value, ok := strconv.parse_int(os.args[i])
+			if !ok || value < 1 {
+				fmt.eprintf("bad --frames value: %s\n", os.args[i])
+				os.exit(2)
+			}
+			state.smoke_frames = value
+		case "--screenshot":
+			if i + 1 >= len(os.args) {
+				fmt.eprintln("missing value for --screenshot")
+				os.exit(2)
+			}
+			i += 1
+			state.screenshot = os.args[i]
+		case "--version":
+			fmt.println(engine.version_string())
+			os.exit(0)
+		case "--help", "-h":
+			usage()
+			os.exit(0)
+		case:
+			fmt.eprintf("unknown option: %s\n", arg)
+			usage()
+			os.exit(2)
+		}
+	}
+
+	if !SDL.Init(SDL.INIT_VIDEO) {
+		fmt.eprintf("SDL_Init failed: %s\n", sdl_error())
+		os.exit(1)
+	}
+	defer SDL.Quit()
+
+	window := SDL.CreateWindow(
+		cstring("Mercurius - M1 preview"),
+		CANVAS_WIDTH,
+		CANVAS_HEIGHT,
+		SDL.WINDOW_RESIZABLE,
+	)
+	if window == nil {
+		fmt.eprintf("SDL_CreateWindow failed: %s\n", sdl_error())
+		os.exit(1)
+	}
+	defer SDL.DestroyWindow(window)
+
+	renderer := SDL.CreateRenderer(window, cstring(SDL.SOFTWARE_RENDERER))
+	if renderer == nil {
+		fmt.eprintf("SDL_CreateRenderer(software) failed: %s\n", sdl_error())
+		os.exit(1)
+	}
+	defer SDL.DestroyRenderer(renderer)
+
+	texture := SDL.CreateTexture(
+		renderer,
+		.RGBA32,
+		.STREAMING,
+		CANVAS_WIDTH,
+		CANVAS_HEIGHT,
+	)
+	if texture == nil {
+		fmt.eprintf("SDL_CreateTexture failed: %s\n", sdl_error())
+		os.exit(1)
+	}
+	defer SDL.DestroyTexture(texture)
+
+	fb, ferr := ui.framebuffer_create(CANVAS_WIDTH, CANVAS_HEIGHT)
+	if ferr != "" {
+		fmt.eprintf("framebuffer_create failed: %s\n", ferr)
+		os.exit(1)
+	}
+	defer ui.framebuffer_destroy(&fb)
+
+	_ = SDL.StartTextInput(window)
+	defer { _ = SDL.StopTextInput(window) }
+
+	quit := false
+	failed := false
+	for !quit {
+		event: SDL.Event
+		for SDL.PollEvent(&event) {
+			#partial switch event.type {
+			case .QUIT:
+				quit = true
+			case .KEY_DOWN:
+				state.keys += 1
+				if event.key.key == SDL.K_ESCAPE {
+					quit = true
+				} else if event.key.key == SDL.K_F1 {
+					state.details = !state.details
+					state.dirty = true
+				}
+			case .MOUSE_BUTTON_DOWN:
+				state.clicks += 1
+				state.details = !state.details
+				state.dirty = true
+			case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_RESIZED:
+				state.dirty = true
+			case .TEXT_INPUT:
+				state.text_events += 1
+			}
+		}
+
+		if state.dirty || state.smoke_frames > 0 {
+			draw_dashboard(&fb, &state)
+			if state.screenshot != "" && state.rendered_frames == 0 {
+				if serr := ui.framebuffer_write_ppm(&fb, state.screenshot); serr != "" {
+					fmt.eprintf("screenshot failed: %s\n", serr)
+					state.screenshot = ""
+				}
+			}
+			if !SDL.UpdateTexture(
+				texture,
+				nil,
+				raw_data(fb.pixels),
+				c.int(fb.width * 4),
+			) {
+				fmt.eprintf("SDL_UpdateTexture failed: %s\n", sdl_error())
+				failed = true
+				break
+			}
+			_ = SDL.SetRenderDrawColor(renderer, 8, 10, 14, 255)
+			_ = SDL.RenderClear(renderer)
+			w, h: c.int
+			_ = SDL.GetWindowSizeInPixels(window, &w, &h)
+			dst := fit_destination(&fb, w, h)
+			if !SDL.RenderTexture(renderer, texture, nil, &dst) {
+				fmt.eprintf("SDL_RenderTexture failed: %s\n", sdl_error())
+				failed = true
+				break
+			}
+			if !SDL.RenderPresent(renderer) {
+				fmt.eprintf("SDL_RenderPresent failed: %s\n", sdl_error())
+				failed = true
+				break
+			}
+			state.rendered_frames += 1
+			state.dirty = false
+			if state.smoke_frames > 0 && state.rendered_frames >= state.smoke_frames {
+				quit = true
+			}
+		}
+		SDL.Delay(16)
+	}
+
+	if failed {
+		os.exit(1)
+	}
+	w, h: c.int
+	_ = SDL.GetWindowSizeInPixels(window, &w, &h)
+	fmt.printf(
+		"Mercurius preview OK frames=%d window=%dx%d details=%v keys=%d clicks=%d text_events=%d\n",
+		state.rendered_frames, w, h, state.details, state.keys, state.clicks, state.text_events,
+	)
+}

@@ -41,7 +41,8 @@ run_container() {
     bash -lc './configure --prefix=/src/out/mercurius/oracle/install --with-tclconfig=/usr/lib --with-tkconfig=/usr/lib >/dev/null && make -C kernel -j"${JOBS:-2}" skelconq >/dev/null'
 }
 
-if command -v clang >/dev/null 2>&1 && command -v make >/dev/null 2>&1; then
+if command -v clang >/dev/null 2>&1 && command -v make >/dev/null 2>&1 \
+   && [ -f /usr/lib/tclConfig.sh ] && [ -f /usr/lib/tkConfig.sh ]; then
   (cd "$src_copy" && run_native)
 elif command -v podman >/dev/null 2>&1; then
   export JOBS

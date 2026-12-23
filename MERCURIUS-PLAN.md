@@ -156,15 +156,20 @@ alive before rules grow sideways.
   historical oracle without touching oracle files.
 
 ### M1 — Odin toolchain, build, and platform spike
-- **Status:** `[ ]` (Linux/dummy/X11 portion verified; Windows package smoke open) **Depends:** none
+- **Status:** `[x]` (Linux lane, preview AppImage, and portability gate verified; Windows packaging deferred by explicit user decision) **Depends:** none
 - **Work:** Pin Odin compiler revision and document Linux/Windows toolchains;
   scaffold `mercurius/` packages, build/test scripts, artifact directory rules,
-  and CI jobs. Spike a minimal SDL3/platform window with a CPU framebuffer,
-  keyboard/mouse events, text input/IME, clipboard, resize/DPI, and a Windows
-  package launch test. Pin/vendor only the minimal C ABI bindings actually used.
-- **Verify:** clean build and test on Linux; native Windows compile/package smoke
-  or an explicit documented blocker; no writes outside project output paths;
-  crash/leak diagnostics and debug bounds checks work.
+  and portable-code checks + CI. Spike a minimal SDL3/platform window with a
+  CPU framebuffer, keyboard/mouse events, text input hook, clipboard,
+  resize/DPI, and clean teardown. Ship a launchable progress-preview AppImage
+  plus a static portability gate so no Odin code excludes Windows as a target.
+  Windows package smoke is deferred for now; do not use OS-specific
+  APIs/conditionals in Mercurius Odin code. Pin/vendor only the minimal C ABI
+  bindings actually used.
+- **Verify:** clean build and test on Linux; preview AppImage packages, launches,
+  and passes headless/X11 smoke; `check-portability.sh` passes; no writes
+  outside project output paths; crash/leak diagnostics and debug bounds checks
+  work. Windows compile/package smoke remains a future explicit lane.
 - **Exit:** toolchain/UI platform risk is measured before game rules depend on
   it. If blocked, record the fallback platform decision here.
 

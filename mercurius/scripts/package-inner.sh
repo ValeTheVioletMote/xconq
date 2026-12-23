@@ -1,0 +1,171 @@
+#!/bin/bash
+# Runs inside the pinned mercurius-dev container. Stages a self-contained Linux
+# AppDir (preview GUI + headless CLI + classic assets + bundled SDL3 closure),
+# smoke-tests it under a headless SDL display, and packs an AppImage.
+set -euo pipefail
+
+src=/src
+out=${1:-$src/out}
+appdir=/tmp/xconq-mercurius-AppDir
+version=${MERCURIUS_APPIMAGE_VERSION:-0.1.0-dev}
+
+preview="$src/out/mercurius/bin/mercurius"
+cli="$src/out/mercurius/bin/xconq"
+[ -x "$preview" ] || { echo "missing preview binary: $preview (run build.sh)" >&2; exit 1; }
+[ -x "$cli" ] || { echo "missing CLI binary: $cli (run build.sh)" >&2; exit 1; }
+[ -x /opt/appimagetool ] || { echo "missing /opt/appimagetool in packaging image" >&2; exit 1; }
+
+rm -rf "$appdir"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" \
+  "$appdir/usr/share/xconq/lib" "$appdir/usr/share/xconq/images" \
+  "$appdir/usr/share/xconq/sounds" \
+  "$appdir/usr/share/doc/mercurius" \
+  "$appdir/usr/share/icons/hicolor/256x256/apps" \
+  "$appdir/usr/share/metainfo"
+
+cp "$preview" "$appdir/usr/bin/mercurius"
+cp "$cli" "$appdir/usr/bin/xconq-cli"
+chmod 0755 "$appdir/usr/bin/mercurius" "$appdir/usr/bin/xconq-cli"
+
+# Historical data/assets stay read-only inputs copied from the repository.
+cp "$src"/lib/*.g "$src"/lib/*.dir "$src"/lib/*.imf "$src"/lib/news.txt \
+  "$appdir/usr/share/xconq/lib/"
+cp "$src"/images/*.gif "$src"/images/*.bmp "$appdir/usr/share/xconq/images/"
+cp "$src"/sounds/* "$appdir/usr/share/xconq/sounds/" 2>/dev/null || true
+
+cp "$src/COPYING" "$src/COPYING.txt" "$src/MERCURIUS-PLAN.md" \
+  "$src/mercurius/README.md" "$src/mercurius/STATUS.md" \
+  "$appdir/usr/share/doc/mercurius/"
+
+# Bundle the full non-glibc dynamic library closure recursively. glibc core
+# libraries stay host-provided as expected for AppImage compatibility.
+declare -A bundled=()
+bundle_deps_of() {
+  local pending=("$@")
+  while [ "${#pending[@]}" -gt 0 ]; do
+    local target="${pending[0]}"
+    pending=("${pending[@]:1}")
+    while IFS= read -r lib; do
+      [ -n "$lib" ] || continue
+      local base
+      base=$(basename "$lib")
+      case "$base" in
+        libc.so.6|libm.so.6|libmvec.so.1|libdl.so.2|libpthread.so.0|librt.so.1|libutil.so.1|ld-linux-x86-64.so.2)
+          continue
+          ;;
+      esac
+      if [ -z "${bundled[$base]+x}" ]; then
+        bundled["$base"]=1
+        cp --dereference "$lib" "$appdir/usr/lib/$base"
+        pending+=("$appdir/usr/lib/$base")
+      fi
+    done < <(ldd "$target" 2>/dev/null | awk '/=> \// {print $3} /^\// {print $1}')
+  done
+}
+
+echo "== Bundling runtime libraries =="
+bundle_deps_of "$appdir/usr/bin/mercurius" "$appdir/usr/bin/xconq-cli"
+
+# Fail if any binary/library has an unresolved dependency (including libs
+# reached only indirectly from SDL3).
+for f in "$appdir/usr/bin/mercurius" "$appdir/usr/bin/xconq-cli" "$appdir"/usr/lib/*.so*; do
+  ldd_out=$(LD_LIBRARY_PATH="$appdir/usr/lib" ldd "$f" 2>&1 || true)
+  if printf '%s\n' "$ldd_out" | grep -q 'not found'; then
+    echo "ERROR: unresolved runtime libraries for $f:" >&2
+    printf '%s\n' "$ldd_out" | grep 'not found' >&2
+    exit 1
+  fi
+done
+
+cp "$src/xconq.png" "$appdir/xconq-mercurius.png"
+cp "$src/xconq.png" "$appdir/usr/share/icons/hicolor/256x256/apps/xconq-mercurius.png"
+
+cat > "$appdir/AppRun" <<'APPRUN_EOF'
+#!/bin/bash
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export XCONQLIB="$here/usr/share/xconq/lib"
+export XCONQIMAGES="$here/usr/share/xconq/images"
+export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+if [ "${1:-}" = "--cli" ]; then
+  shift
+  exec "$here/usr/bin/xconq-cli" "$@"
+fi
+exec "$here/usr/bin/mercurius" "$@"
+APPRUN_EOF
+chmod 0755 "$appdir/AppRun"
+
+cat > "$appdir/xconq-mercurius.desktop" <<'DESKTOP_EOF'
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Xconq Mercurius
+Comment=Native Odin migration preview for classic Xconq/remaster
+Exec=mercurius
+Icon=xconq-mercurius
+Terminal=false
+Categories=Game;StrategyGame;
+DESKTOP_EOF
+
+cat > "$appdir/usr/share/metainfo/xconq-mercurius.appdata.xml" <<'APPDATA_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>xconq-mercurius.desktop</id>
+  <name>Xconq Mercurius</name>
+  <summary>Odin migration preview for classic Xconq/remaster</summary>
+  <description>
+    <p>Early progress preview for the native Odin Mercurius implementation.
+    This build demonstrates the pinned Odin toolchain and SDL3/software
+    framebuffer platform layer; game rules are not yet implemented.</p>
+  </description>
+  <launchable type="desktop-id">xconq-mercurius.desktop</launchable>
+</component>
+APPDATA_EOF
+
+echo "== Smoke-testing staged AppDir =="
+SDL_VIDEODRIVER=dummy timeout -k 1 10 "$appdir/AppRun" --frames 1 \
+  --screenshot /tmp/mercurius-appdir-smoke.ppm | grep -q 'Mercurius preview OK'
+"$appdir/AppRun" --cli version | grep -q '^Mercurius '
+
+echo "== Packing AppImage =="
+mkdir -p "$out"
+rm -f "$out/Xconq-mercurius.AppImage"
+tool_dir=/tmp/mercurius-appimagetool
+rm -rf "$tool_dir"
+mkdir -p "$tool_dir"
+(cd "$tool_dir" && /opt/appimagetool --appimage-extract >/dev/null 2>&1)
+log=/tmp/mercurius-appimagetool.log
+if ! env -u SOURCE_DATE_EPOCH ARCH=x86_64 VERSION="$version" \
+  "$tool_dir/squashfs-root/AppRun" --no-appstream \
+  "$appdir" "$out/Xconq-mercurius.AppImage" >"$log" 2>&1; then
+  cat "$log" >&2
+  echo "ERROR: appimagetool failed" >&2
+  exit 1
+fi
+
+size=$(stat -c %s "$out/Xconq-mercurius.AppImage")
+echo "AppImage size: $size bytes"
+if [ "$size" -gt $((45 * 1024 * 1024)) ]; then
+  echo "ERROR: preview AppImage exceeds 45 MiB budget ($size bytes)" >&2
+  exit 1
+fi
+
+echo "== Smoke-testing packed AppImage =="
+"$out/Xconq-mercurius.AppImage" --appimage-extract-and-run --cli version \
+  | grep -q '^Mercurius '
+SDL_VIDEODRIVER=dummy timeout -k 1 15 \
+  "$out/Xconq-mercurius.AppImage" --appimage-extract-and-run --frames 1 \
+  --screenshot /tmp/mercurius-packed-smoke.ppm | grep -q 'Mercurius preview OK'
+
+packed_extract=/tmp/mercurius-packed-extract
+rm -rf "$packed_extract"
+mkdir -p "$packed_extract"
+(cd "$packed_extract" && "$out/Xconq-mercurius.AppImage" --appimage-extract >/dev/null 2>&1)
+SDL_VIDEODRIVER=dummy timeout -k 1 15 \
+  "$packed_extract/squashfs-root/AppRun" --frames 1 \
+  --screenshot /tmp/mercurius-packed-extract-smoke.ppm | grep -q 'Mercurius preview OK'
+rm -rf "$packed_extract"
+
+echo "== Artifact =="
+stat -c '%s bytes  %n' "$out/Xconq-mercurius.AppImage"
+sha256sum "$out/Xconq-mercurius.AppImage"

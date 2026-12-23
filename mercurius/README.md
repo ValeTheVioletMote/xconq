@@ -16,8 +16,9 @@ mercurius/
   trace/       `.ftrace` parser with malformed-input rejection
   ui/          CPU RGBA framebuffer (no window/GPU dependency)
   spikes/sdl3/ M1 SDL3 window/software-renderer/input/clipboard spike
+  preview/     Launchable M1 progress-preview GUI (CPU framebuffer + SDL3)
   tests/       Fixtures, traces, reviewed goldens
-  scripts/     Reproducible build/test/oracle helpers
+  scripts/     Reproducible build/test/oracle/package/portability helpers
   containers/  Pinned development container
 ```
 
@@ -28,9 +29,23 @@ The Odin compiler is pinned to `dev-2026-12` and fetched into ignored
 under ignored `out/`:
 
 ```sh
-mercurius/scripts/build-oracle.sh   # copy historical tree to out, build skelconq
-mercurius/scripts/build.sh          # build CLI + SDL3 spike
-mercurius/scripts/test.sh           # Odin tests, goldens, oracle traces, SDL3 spike
+mercurius/scripts/build-oracle.sh     # copy historical tree to out, build skelconq
+mercurius/scripts/build.sh            # build CLI + SDL3 spike + preview GUI
+mercurius/scripts/test.sh             # portability, Odin tests, goldens, oracle, SDL3
+mercurius/scripts/package-appimage.sh # package out/Xconq-mercurius.AppImage
+```
+
+## Launch the progress preview
+
+```sh
+./out/Xconq-mercurius.AppImage
+```
+
+The AppImage opens the Mercurius M1 preview window (Esc/close quits, F1 toggles
+details). `--cli` dispatches the bundled headless CLI:
+
+```sh
+./out/Xconq-mercurius.AppImage --cli version
 ```
 
 `scripts/test.sh` uses `podman` with `localhost/mercurius-dev:latest` when

@@ -21,9 +21,12 @@ run_build() {
       -out:out/mercurius/bin/xconq -o:speed
     out/odin/odin build mercurius/spikes/sdl3 -collection:mercurius=mercurius \
       -out:out/mercurius/bin/mercurius-sdl3-spike -o:speed
+    out/odin/odin build mercurius/preview -collection:mercurius=mercurius \
+      -out:out/mercurius/bin/mercurius -o:speed
   '
 }
 
 run_build
 echo "built: out/mercurius/bin/xconq"
 echo "built: out/mercurius/bin/mercurius-sdl3-spike"
+echo "built: out/mercurius/bin/mercurius"

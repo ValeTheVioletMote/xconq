@@ -7,6 +7,7 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd)
 cd "$repo_root"
 
+"$script_dir/check-portability.sh"
 "$script_dir/fetch-odin.sh"
 "$script_dir/build-oracle.sh"
 "$script_dir/build.sh"
@@ -70,7 +71,7 @@ awk '/^\[events\]$/{p=1;next}/^\[state\]$/{p=0}p' "$tmp/combat_1.txt" \
 grep -q '(hp 8)' "$tmp/combat_1.txt"
 grep -q '(acp-per-turn 2)' "$tmp/combat_1.txt"
 
-echo "== SDL3 software-framebuffer platform spike =="
+echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
   export SDL_VIDEODRIVER=dummy
@@ -79,13 +80,20 @@ run_in_container '
   echo "$out" | grep -q "SDL3 spike OK"
   echo "$out" | grep -q "clipboard=mercurius-clipboard-spike"
 
+  preview=$(out/mercurius/bin/mercurius --frames 1 --screenshot out/mercurius/tmp/preview.ppm)
+  echo "$preview"
+  echo "$preview" | grep -q "Mercurius preview OK"
+  test -s out/mercurius/tmp/preview.ppm
+
   # Also exercise the real X11 window backend under a private Xvfb.
-  Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp >/tmp/mercurius-xvfb.log 2>&1 &
+  Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp >out/mercurius/tmp/mercurius-xvfb.log 2>&1 &
   xp=$!
   trap "kill $xp 2>/dev/null || true" EXIT
   sleep 1
   DISPLAY=:99 XDG_RUNTIME_DIR=/tmp out/mercurius/bin/mercurius-sdl3-spike --frames 2 \
     | grep -q "SDL3 spike OK"
+  DISPLAY=:99 XDG_RUNTIME_DIR=/tmp out/mercurius/bin/mercurius --frames 1 \
+    | grep -q "Mercurius preview OK"
   kill $xp 2>/dev/null || true
   wait $xp 2>/dev/null || true
   trap - EXIT
