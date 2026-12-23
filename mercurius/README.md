@@ -1,0 +1,65 @@
+# Mercurius
+
+Fresh native Odin implementation of classic `remaster`/Xconq `0.2.5`.
+The historical `kernel/`, `lib/`, `images/`, `doc/`, and `test/` trees remain
+untouched and are the behavior/asset oracle. See `../MERCURIUS-PLAN.md` for the
+milestone plan and `STATUS.md` for current verified progress.
+
+## Layout
+
+```
+mercurius/
+  app/         Unified headless CLI (`xconq`)
+  engine/      Core version/state/RNG primitives
+  gdl/         Historical kernel definition inventory (GDL runtime lands in M2)
+  oracle/      Untouched skelconq runner, trace/save/event canonicalization
+  trace/       `.ftrace` parser with malformed-input rejection
+  ui/          CPU RGBA framebuffer (no window/GPU dependency)
+  spikes/sdl3/ M1 SDL3 window/software-renderer/input/clipboard spike
+  tests/       Fixtures, traces, reviewed goldens
+  scripts/     Reproducible build/test/oracle helpers
+  containers/  Pinned development container
+```
+
+## Build and verify
+
+The Odin compiler is pinned to `dev-2026-12` and fetched into ignored
+`out/odin` (Linux SHA-256 pinned in `scripts/fetch-odin.sh`). All outputs stay
+under ignored `out/`:
+
+```sh
+mercurius/scripts/build-oracle.sh   # copy historical tree to out, build skelconq
+mercurius/scripts/build.sh          # build CLI + SDL3 spike
+mercurius/scripts/test.sh           # Odin tests, goldens, oracle traces, SDL3 spike
+```
+
+`scripts/test.sh` uses `podman` with `localhost/mercurius-dev:latest` when
+present (building the committed `containers/dev.Containerfile` on demand),
+because Odin requires clang/lld and the SDL3 development libraries. Set
+`MERCURIUS_NATIVE=1` to run directly on a prepared host.
+
+## Current CLI
+
+```sh
+out/mercurius/bin/xconq version
+out/mercurius/bin/xconq inventory [--repo DIR] [--out FILE]
+out/mercurius/bin/xconq trace-check FILE
+out/mercurius/bin/xconq oracle-init --module duel
+out/mercurius/bin/xconq oracle-trace mercurius/tests/traces/combat.ftrace
+```
+
+`inventory` accounts for all 808 unique symbols in the historical `kernel/*.def`
+files (24 actions, 17 tasks, 6 plans, 104 unique command names, 321 tables, 336
+properties, 115 globals) and assigns each to a Mercurius milestone.
+
+## Oracle rules
+
+- Never edit `kernel/`, `lib/`, `images/`, `doc/`, or `test/` for migration work.
+- The oracle is copied into `out/mercurius/oracle/build` and built unmodified.
+- `oracle-init`/`oracle-trace` run `skelconq` in an isolated
+  `out/mercurius/tmp/run-*` `HOME`/`XCONQHOME` with a 30 s timeout.
+- Canonicalization removes only documented runtime-only fields
+  (`elapsed-real-time`, `zz-run-serial-number`, `run-serial-number`), the
+  historical temp save `filename`, host paths, and banners/progress output.
+  Unknown save fields are preserved. Full canonical GDL formatting arrives with
+  the M2 parser.

@@ -143,7 +143,7 @@ Statuses start unchecked. Dependencies are intended to keep the oracle loop
 alive before rules grow sideways.
 
 ### M0 — Oracle harness and capability inventory
-- **Status:** `[ ]` **Depends:** none
+- **Status:** `[x]` **Depends:** none
 - **Work:** Create `mercurius/scripts` and an Odin oracle tool that runs the
   untouched remaster `skelconq`, canonicalizes save state/events, parses
   `.ftrace` scripts, and generates the action/task/plan/table/property/command
@@ -156,7 +156,7 @@ alive before rules grow sideways.
   historical oracle without touching oracle files.
 
 ### M1 — Odin toolchain, build, and platform spike
-- **Status:** `[ ]` **Depends:** none
+- **Status:** `[ ]` (Linux/dummy/X11 portion verified; Windows package smoke open) **Depends:** none
 - **Work:** Pin Odin compiler revision and document Linux/Windows toolchains;
   scaffold `mercurius/` packages, build/test scripts, artifact directory rules,
   and CI jobs. Spike a minimal SDL3/platform window with a CPU framebuffer,

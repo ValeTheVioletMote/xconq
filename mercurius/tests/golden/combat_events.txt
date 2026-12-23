@@ -1,0 +1,5 @@
+To s1 One: Turn   1:
+To s1 One: Your tank hits the Two tank!
+To s1 One: The Two tank hits your tank!
+s1 T 1 (2,2) tries [attack "s2 T 2 (2,3)" 100] - action-done
+Game was saved.
