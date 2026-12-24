@@ -1,0 +1,642 @@
+package engine
+
+import "core:fmt"
+import "core:strings"
+
+import "mercurius:gdl"
+
+// M4 action pipeline: historical execute_action validation, result taxonomy,
+// plan bookkeeping, action descriptions, and the headless command dispatcher.
+// Check/do dispatch entries exist for all 24 actions; M4 owns none/disband and
+// leaves the other action semantics to the milestones assigned in the kernel
+// inventory while returning explicit results rather than silently succeeding.
+
+action_find_unit_alive :: proc(st: ^Init_State, id: i32) -> int {
+	for i := len(st.units) - 1; i >= 0; i -= 1 {
+		u := &st.units[i]
+		if u.used && u.alive && u.id == id { return i }
+	}
+	return -1
+}
+
+action_side_controls_unit :: proc(st: ^Init_State, side_slot: int, unit_slot: int) -> bool {
+	if unit_slot < 0 || unit_slot >= len(st.units) { return false }
+	if side_slot < 0 || side_slot >= len(st.sides) { return false }
+	u := &st.units[unit_slot]
+	if int(u.side) < 0 || int(u.side) >= len(st.sides) { return false }
+	control := st.sides[side_slot].id
+	uside := int(u.side)
+	controls_side := side_slot == uside ||
+		st.sides[uside].controlled_by_id == control
+	if !controls_side { return false }
+	// Historical check: the unit side must have the technology to use it.
+	ut := int(u.utype)
+	tech_to_use := i32(i_u_prop_int(st, ut, "tech-to-use"))
+	if ut < len(st.sides[uside].tech) && st.sides[uside].tech[ut] < tech_to_use {
+		return false
+	}
+	if i_u_prop_int(st, ut, "direct-control") != 0 ||
+		int(st.sides[side_slot].self_unit) == unit_slot {
+		return true
+	}
+	// Indirect-control ranges are probabilistic and belong with the full
+	// side/control parity work; direct-control covers the common command path.
+	return false
+}
+
+action_acp_indep :: proc(st: ^Init_State, slot: int) -> bool {
+	if slot < 0 || slot >= len(st.units) { return false }
+	return i_u_prop_int(st, int(st.units[slot].utype), "acp-independent") != 0
+}
+
+action_type_can_have_enough_acp :: proc(st: ^Init_State, ut: int, acp: i32) -> bool {
+	if i_u_prop_int(st, ut, "acp-independent") != 0 { return true }
+	maxacp := i32(i_u_prop_int(st, ut, "acp-per-turn"))
+	tmax := i32(i_u_prop_int(st, ut, "acp-per-turn-max"))
+	if tmax >= 0 && tmax < maxacp { maxacp = tmax }
+	umax := i32(i_u_prop_int(st, ut, "acp-max"))
+	if umax >= 0 { maxacp = umax }
+	minacp := i32(i_u_prop_int(st, ut, "acp-min"))
+	freeacp := i32(i_u_prop_int(st, ut, "free-acp"))
+	return maxacp + freeacp - acp >= minacp
+}
+
+action_can_have_enough_acp :: proc(st: ^Init_State, slot: int, acp: i32) -> bool {
+	if slot < 0 || slot >= len(st.units) { return false }
+	ut := int(st.units[slot].utype)
+	if !action_type_can_have_enough_acp(st, ut, acp) {
+		if acp < i_new_acp_for_turn(st, slot) { return true }
+		return false
+	}
+	return true
+}
+
+action_has_enough_acp :: proc(st: ^Init_State, slot: int, acp: i32) -> bool {
+	if slot < 0 || slot >= len(st.units) { return false }
+	if action_acp_indep(st, slot) { return true }
+	if acp == 0 { return true }
+	u := &st.units[slot]
+	if !u.act_present { return false }
+	ut := int(u.utype)
+	freeacp := i32(i_u_prop_int(st, ut, "free-acp"))
+	acpmin := i32(i_u_prop_int(st, ut, "acp-min"))
+	return (u.acp + freeacp - acp) >= acpmin
+}
+
+action_use_up_acp :: proc(st: ^Init_State, slot: int, acp: i32) {
+	if slot < 0 || slot >= len(st.units) { return }
+	u := &st.units[slot]
+	ut := int(u.utype)
+	if !u.used || !u.alive || action_acp_indep(st, slot) || !u.act_present || acp <= 0 {
+		return
+	}
+	newacp := u.acp - acp
+	acpmin := i32(i_u_prop_int(st, ut, "acp-min"))
+	if newacp < acpmin { newacp = acpmin }
+	u.acp = newacp
+}
+
+Action_Arg_Data :: struct {
+	args:  [MAX_ACTION_ARGS]i32,
+	units: [MAX_ACTION_ARGS]int,
+	aside: int,
+}
+
+action_validate_args :: proc(st: ^Init_State, action: Action_State) -> (data: Action_Arg_Data, ok: bool) {
+	if action.kind < 0 || int(action.kind) >= len(gdl.ACTION_DEFS) { return data, false }
+	argtypes := gdl.ACTION_DEFS[action.kind].argtypes
+	n := len(argtypes)
+	if n > MAX_ACTION_ARGS { return data, false }
+	data.aside = -1
+	for i := 0; i < MAX_ACTION_ARGS; i += 1 { data.units[i] = -1 }
+	for i := 0; i < n; i += 1 {
+		arg := action.args[i]
+		switch argtypes[i] {
+		case 'x', 'y':
+			if argtypes[i] == 'x' && i + 1 < n && argtypes[i + 1] == 'y' {
+				if !i_in_area(st, arg, action.args[i + 1]) { return data, false }
+			}
+			data.args[i] = arg
+		case 'm':
+			if arg != -1 && (arg < 0 || int(arg) >= len(st.materials.rows)) {
+				return data, false
+			}
+			data.args[i] = arg
+		case 'u':
+			if arg < 0 || int(arg) >= len(st.units_def.rows) { return data, false }
+			data.args[i] = arg
+		case 't':
+			if arg < 0 || int(arg) >= len(st.terrain.rows) { return data, false }
+			data.args[i] = arg
+		case 'd':
+			if arg < 0 || int(arg) >= int(NUMDIRS) { return data, false }
+			data.args[i] = arg
+		case 'n', 'z':
+			data.args[i] = arg
+		case 'U':
+			data.units[i] = action_find_unit_alive(st, arg)
+			data.args[i] = arg
+		case 'S':
+			sidx := init_side_index_by_id(st, arg)
+			if sidx < 0 { return data, false }
+			data.aside = sidx
+			data.args[i] = arg
+		case:
+			return data, false
+		}
+	}
+	return data, true
+}
+
+action_check_disband :: proc(st: ^Init_State, actor_slot, actee_slot: int) -> i32 {
+	if !i_hu_in_play(st, actor_slot) { return RESULT_ERROR }
+	if !i_hu_in_play(st, actee_slot) { return RESULT_ERROR }
+	ut := int(st.units[actee_slot].utype)
+	acp := i32(i_u_prop_int(st, ut, "acp-to-disband"))
+	if acp < 1 { return RESULT_CANNOT_DO }
+	if i_u_prop_int(st, ut, "hp-per-disband") <= 0 { return RESULT_CANNOT_DO }
+	if !action_has_enough_acp(st, actor_slot, acp) { return RESULT_NO_ACP }
+	return RESULT_OK
+}
+
+action_check_change_side :: proc(st: ^Init_State, actor_slot, actee_slot, side_slot: int) -> i32 {
+	if !i_hu_in_play(st, actor_slot) { return RESULT_ERROR }
+	if !i_hu_in_play(st, actee_slot) { return RESULT_ERROR }
+	if side_slot < 0 || side_slot >= len(st.sides) || !st.sides[side_slot].ingame {
+		return RESULT_ERROR
+	}
+	if int(st.units[actee_slot].side) == side_slot { return RESULT_ERROR }
+	if !i_unit_allowed_on_side(st, actee_slot, side_slot) { return RESULT_ERROR }
+	ut := int(st.units[actee_slot].utype)
+	acp := i32(i_u_prop_int(st, ut, "acp-to-change-side"))
+	if acp < 1 { return RESULT_CANNOT_DO }
+	if !action_can_have_enough_acp(st, actor_slot, acp) { return RESULT_CANNOT_DO }
+	if !action_has_enough_acp(st, actor_slot, acp) { return RESULT_NO_ACP }
+	return RESULT_OK
+}
+
+action_check_implemented :: proc(kind: i32) -> bool {
+	#partial switch Action_Index(kind) {
+	case .None, .Disband, .Change_Side:
+		return true
+	case:
+		return false
+	}
+}
+
+action_do_implemented :: proc(kind: i32) -> bool {
+	#partial switch Action_Index(kind) {
+	case .None:
+		return true
+	case:
+		return false
+	}
+}
+
+action_check_dispatch :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	action: Action_State,
+	data: Action_Arg_Data,
+) -> i32 {
+	#partial switch Action_Index(action.kind) {
+	case .None:
+		return RESULT_DONE
+	case .Disband:
+		return action_check_disband(st, actor_slot, actee_slot)
+	case .Change_Side:
+		return action_check_change_side(st, actor_slot, actee_slot, data.aside)
+	case:
+		// Explicitly unimplemented until the owning milestone installs the
+		// check/do treatment; never report success without executing effects.
+		return RESULT_ERROR
+	}
+}
+
+action_do_dispatch :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	action: Action_State,
+	data: Action_Arg_Data,
+) -> i32 {
+	#partial switch Action_Index(action.kind) {
+	case .None:
+		return RESULT_DONE
+	case:
+		return RESULT_ERROR
+	}
+}
+
+action_framework_check :: proc(
+	st: ^Init_State,
+	actor_slot: int,
+	action: Action_State,
+) -> (rslt: i32, actee_slot: int, data: Action_Arg_Data, ok: bool) {
+	actee_slot = -1
+	if actor_slot < 0 || actor_slot >= len(st.units) { return RESULT_ERROR, -1, data, false }
+	if action.kind < 0 || int(action.kind) >= len(gdl.ACTION_DEFS) {
+		return RESULT_ERROR, -1, data, false
+	}
+	u := &st.units[actor_slot]
+	ut := int(u.utype)
+	if !u.used || !u.alive || !u.act_present { return RESULT_ERROR, -1, data, false }
+	acpmin := i32(i_u_prop_int(st, ut, "acp-min"))
+	if u.acp < acpmin { return RESULT_ERROR, -1, data, false }
+	si := int(u.side)
+	if si < 0 || si >= len(st.sides) { return RESULT_ERROR, -1, data, false }
+	if ut >= len(st.sides[si].could_act_with) || st.sides[si].could_act_with[ut] == 0 {
+		return RESULT_CANNOT_DO, -1, data, false
+	}
+	data, ok = action_validate_args(st, action)
+	if !ok { return RESULT_ERROR, -1, data, false }
+	if action.actee == 0 {
+		actee_slot = actor_slot
+	} else {
+		actee_slot = action_find_unit_alive(st, action.actee)
+	}
+	if actee_slot < 0 { return RESULT_ERROR, -1, data, false }
+	rslt = action_check_dispatch(st, actor_slot, actee_slot, action, data)
+	return rslt, actee_slot, data, true
+}
+
+action_check_raw :: proc(st: ^Init_State, actor_slot: int, action: Action_State) -> i32 {
+	rslt, _, _, _ := action_framework_check(st, actor_slot, action)
+	return rslt
+}
+
+action_execute :: proc(st: ^Init_State, actor_slot: int, action: Action_State) -> i32 {
+	rslt, actee_slot, data, ok := action_framework_check(st, actor_slot, action)
+	if !ok { return rslt }
+	u := &st.units[actor_slot]
+	if rslt != RESULT_OK {
+		if u.plan_present {
+			u.plan_lastaction = action
+			u.plan_lastresult = rslt
+		}
+		return rslt
+	}
+	rslt = action_do_dispatch(st, actor_slot, actee_slot, action, data)
+	u = &st.units[actor_slot]
+	if u.plan_present && u.act_present {
+		u.plan_lastaction = action
+		u.plan_lastresult = rslt
+	}
+	return rslt
+}
+
+action_query :: proc(st: ^Init_State, actor_slot: int, action: Action_State) -> Action_Query {
+	q := Action_Query{action = action}
+	q.check_implemented = action_check_implemented(action.kind)
+	q.do_implemented = action_do_implemented(action.kind)
+	q.result = action_check_raw(st, actor_slot, action)
+	return q
+}
+
+// ---- Historical descriptions for canonical action result lines ----
+
+action_shortest_type_name :: proc(st: ^Init_State, ut: int) -> string {
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	if ut >= 0 && int(ut) < len(st.units_def.rows) {
+		ch := i_u_prop_str(st, ut, "char")
+		if len(ch) > 0 {
+			strings.write_byte(&b, ch[0])
+			return strings.clone(strings.to_string(b))
+		}
+		strings.write_string(&b, st.units_def.rows[ut].name)
+	}
+	return strings.clone(strings.to_string(b))
+}
+
+action_unit_desig :: proc(st: ^Init_State, slot: int) -> string {
+	if slot < 0 || slot >= len(st.units) { return strings.clone("no unit") }
+	u := &st.units[slot]
+	if u.id == -1 {
+		sid := i32(0)
+		if int(u.side) >= 0 && int(u.side) < len(st.sides) {
+			sid = st.sides[u.side].id
+		}
+		return fmt.aprintf("s%d head", sid)
+	}
+	ut := int(u.utype)
+	if ut < 0 || int(ut) >= len(st.units_def.rows) { return strings.clone("!garbage unit!") }
+	short := action_shortest_type_name(st, ut)
+	defer delete(short)
+	sid := i32(0)
+	if int(u.side) >= 0 && int(u.side) < len(st.sides) { sid = st.sides[u.side].id }
+	if u.z != 0 {
+		if int(u.transport_id) >= 0 && int(u.transport_id) < len(st.units) {
+			return fmt.aprintf("s%d %s %d (%d,%d,%d,in%d)", sid, short, u.id,
+				u.x, u.y, u.z, st.units[u.transport_id].id)
+		}
+		return fmt.aprintf("s%d %s %d (%d,%d,%d)", sid, short, u.id, u.x, u.y, u.z)
+	}
+	if int(u.transport_id) >= 0 && int(u.transport_id) < len(st.units) {
+		return fmt.aprintf("s%d %s %d (%d,%d,in%d)", sid, short, u.id,
+			u.x, u.y, st.units[u.transport_id].id)
+	}
+	return fmt.aprintf("s%d %s %d (%d,%d)", sid, short, u.id, u.x, u.y)
+}
+
+action_desig :: proc(st: ^Init_State, action: Action_State) -> string {
+	if action.kind < 0 || int(action.kind) >= len(gdl.ACTION_DEFS) {
+		return strings.clone("?null action?")
+	}
+	if Action_Index(action.kind) == .None { return strings.clone("[]") }
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	strings.write_byte(&b, '[')
+	strings.write_string(&b, gdl.ACTION_DEFS[action.kind].name)
+	argtypes := gdl.ACTION_DEFS[action.kind].argtypes
+	for i := 0; i < len(argtypes); i += 1 {
+		if argtypes[i] == 'U' {
+			strings.write_string(&b, " \"")
+			slot := action_find_unit_alive(st, action.args[i])
+			ud := action_unit_desig(st, slot)
+			strings.write_string(&b, ud)
+			delete(ud)
+			strings.write_byte(&b, '"')
+		} else {
+			fmt.sbprintf(&b, " %d", action.args[i])
+		}
+	}
+	if action.actee != 0 { fmt.sbprintf(&b, " (#%d)", action.actee) }
+	strings.write_byte(&b, ']')
+	return strings.clone(strings.to_string(b))
+}
+
+action_result_line :: proc(st: ^Init_State, actor_slot: int, action: Action_State, result: i32) -> string {
+	ud := action_unit_desig(st, actor_slot)
+	defer delete(ud)
+	ad := action_desig(st, action)
+	defer delete(ad)
+	return fmt.aprintf("%s tries %s - %s", ud, ad, action_result_name(result))
+}
+
+// ---- Headless command dispatcher ----
+
+command_reject :: proc(reason: Reject_Reason, out: ^Command_Outcome) -> Command_Outcome {
+	out.status = .Rejected
+	out.reason = reason
+	return out^
+}
+
+command_validate_actor_side :: proc(
+	st: ^Init_State,
+	cmd: ^Command_State,
+	out: ^Command_Outcome,
+) -> (actor_slot: int, ok: bool) {
+	actor_slot = -1
+	if cmd.unit_id < 0 {
+		out^ = command_reject(.NoActor, out)
+		return -1, false
+	}
+	actor_slot = action_find_unit_alive(st, cmd.unit_id)
+	if actor_slot < 0 {
+		out^ = command_reject(.UnknownUnit, out)
+		return -1, false
+	}
+	if cmd.side_id >= 0 {
+		sidx := init_side_index_by_id(st, cmd.side_id)
+		if sidx < 0 {
+			out^ = command_reject(.UnknownSide, out)
+			return -1, false
+		}
+		if !st.sides[sidx].ingame {
+			out^ = command_reject(.OutOfTurn, out)
+			return -1, false
+		}
+		if st.sides[sidx].finished_turn {
+			out^ = command_reject(.OutOfTurn, out)
+			return -1, false
+		}
+		if !action_side_controls_unit(st, sidx, actor_slot) {
+			out^ = command_reject(.ForeignUnit, out)
+			return -1, false
+		}
+	} else {
+		si := int(st.units[actor_slot].side)
+		if si < 0 || si >= len(st.sides) || !st.sides[si].ingame {
+			out^ = command_reject(.OutOfTurn, out)
+			return -1, false
+		}
+		if st.sides[si].finished_turn {
+			out^ = command_reject(.OutOfTurn, out)
+			return -1, false
+		}
+	}
+	return actor_slot, true
+}
+
+command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome {
+	out := Command_Outcome{status = .Rejected, reason = .None}
+	// Validate that only known envelope kinds reach dispatch.
+	if cmd.verb_kind == .Action {
+		actor_slot, ok := command_validate_actor_side(st, cmd, &out)
+		if !ok { return out }
+		kind := cmd.verb_index
+		if kind < 0 || int(kind) >= len(gdl.ACTION_DEFS) {
+			return command_reject(.UnknownAction, &out)
+		}
+		required := len(gdl.ACTION_DEFS[kind].argtypes)
+		if int(cmd.arg_count) < required {
+			return command_reject(.InvalidArgs, &out)
+		}
+		action := Action_State{kind = kind}
+		for i := 0; i < required && i < MAX_ACTION_ARGS; i += 1 {
+			action.args[i] = cmd.args[i]
+		}
+		rslt := action_execute(st, actor_slot, action)
+		out.action = action
+		out.result_code = rslt
+		out.has_action_line = true
+		out.actor_id = st.units[actor_slot].id
+		if action_result_success(rslt) {
+			out.status = .Accepted
+		} else {
+			out.status = .Rejected
+			out.reason = .ActionResultRejected
+		}
+		return out
+	}
+	if cmd.verb_kind == .Task {
+		actor_slot, ok := command_validate_actor_side(st, cmd, &out)
+		if !ok { return out }
+		kind := cmd.verb_index
+		if kind < 0 || int(kind) >= len(gdl.TASK_DEFS) {
+			return command_reject(.UnknownTask, &out)
+		}
+		if !st.units[actor_slot].plan_present {
+			return command_reject(.NoPlan, &out)
+		}
+		t := Task_State{kind = kind}
+		argc := len(gdl.TASK_DEFS[kind].argtypes)
+		for i := 0; i < argc && i < MAX_TASK_ARGS; i += 1 {
+			t.args[i] = cmd.args[i]
+		}
+		ph_add_task(st, actor_slot, ADD_TO_AGENDA_AS_LIFO, t)
+		out.status = .Accepted
+		return out
+	}
+	if cmd.verb_kind == .Builtin {
+		switch cmd.name {
+		case "fin":
+			sidx := -1
+			if cmd.side_id >= 0 {
+				sidx = init_side_index_by_id(st, cmd.side_id)
+			} else if cmd.unit_id >= 0 {
+				us := action_find_unit_alive(st, cmd.unit_id)
+				if us >= 0 { sidx = int(st.units[us].side) }
+			} else {
+				for si := 0; si < len(st.sides); si += 1 {
+					if st.sides[si].id > 0 && st.sides[si].ingame {
+						sidx = si
+						break
+					}
+				}
+			}
+			if sidx < 0 || sidx >= len(st.sides) {
+				return command_reject(.UnknownSide, &out)
+			}
+			if st.sides[sidx].finished_turn {
+				return command_reject(.OutOfTurn, &out)
+			}
+			if cmd.side_id >= 0 && cmd.unit_id >= 0 {
+				_, ok := command_validate_actor_side(st, cmd, &out)
+				if !ok { return out }
+			}
+			st.sides[sidx].finished_turn = true
+			out.status = .Accepted
+			return out
+		case "finall":
+			for si := 0; si < len(st.sides); si += 1 {
+				if st.sides[si].id > 0 { st.sides[si].finished_turn = true }
+			}
+			out.status = .Accepted
+			return out
+		case "save", "quit":
+			out.status = .Accepted
+			return out
+		case "units", "sides", "actors", "cells":
+			out.status = .Accepted
+			return out
+		}
+		out.status = .Unsupported
+		out.reason = .Unsupported
+		return out
+	}
+	// Named commands.
+	if cmd.class == .UI_Only || cmd.class == .System_Only ||
+		cmd.class == .Debug_Only || cmd.class == .Design_Only {
+		out.status = .ClassifiedOnly
+		out.reason = .ClassifiedOnly
+		return out
+	}
+	switch cmd.name {
+	case "reserve", "sleep", "wake", "wakeall", "auto", "clear-plan",
+		"delay", "replan", "idle", "return", "collect", "formation", "name":
+		actor_slot, ok := command_validate_actor_side(st, cmd, &out)
+		if !ok { return out }
+		u := &st.units[actor_slot]
+		switch cmd.name {
+		case "reserve":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			ph_set_unit_reserve(st, actor_slot, true, false)
+		case "sleep":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			ph_set_unit_asleep(st, actor_slot, true, false)
+		case "wake":
+			ph_wake_unit(st, actor_slot, false)
+			if cmd.prefix >= 0 {
+				if int(u.side) >= 0 && int(u.side) < len(st.sides) {
+					ph_wake_area(st, int(u.side), u.x, u.y, cmd.prefix, false)
+				}
+			}
+		case "wakeall":
+			ph_wake_unit(st, actor_slot, true)
+			if cmd.prefix >= 0 {
+				if int(u.side) >= 0 && int(u.side) < len(st.sides) {
+					ph_wake_area(st, int(u.side), u.x, u.y, cmd.prefix, true)
+				}
+			}
+		case "auto":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			newval := !u.plan_aicontrol
+			if cmd.prefix == 0 { newval = false }
+			if cmd.prefix > 0 { newval = true }
+			ph_set_unit_ai_control(st, actor_slot, newval, false)
+			ph_force_replan(st, actor_slot)
+		case "clear-plan":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			ph_set_unit_plan_type(st, actor_slot, PLAN_NONE_INDEX)
+		case "delay":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			ph_delay_unit(st, actor_slot, true)
+		case "replan":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			ph_force_replan(st, actor_slot)
+		case "idle":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			n := cmd.prefix
+			if n < 0 { n = 9999 }
+			t := Task_State{kind = i32(Task_Index.Sentry)}
+			t.args[0] = n
+			ph_add_task(st, actor_slot, CLEAR_AGENDA, t)
+		case "return":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			t := Task_State{kind = i32(Task_Index.Resupply)}
+			t.args[0] = -1
+			ph_add_task(st, actor_slot, CLEAR_AGENDA, t)
+		case "collect":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			fields := strings.fields(cmd.raw_args)
+			defer delete(fields)
+			if len(fields) != 3 {
+				out.status = .Unsupported
+				out.reason = .Unsupported
+				return out
+			}
+			m, mok := parse_i32_token(fields[0])
+			x, xok := parse_i32_token(fields[1])
+			y, yok := parse_i32_token(fields[2])
+			if !mok || !xok || !yok || m < 0 || int(m) >= len(st.materials.rows) {
+				return command_reject(.InvalidArgs, &out)
+			}
+			t := Task_State{kind = i32(Task_Index.Collect)}
+			t.args[0] = m; t.args[1] = x; t.args[2] = y
+			ph_add_task(st, actor_slot, CLEAR_AGENDA, t)
+		case "formation", "name":
+			// Headless argument forms for these are completed with M9.
+			out.status = .Unsupported
+			out.reason = .Unsupported
+			return out
+		}
+		out.status = .Accepted
+		return out
+	case "end-turn":
+		return command_execute_named_finish(st, cmd, &out)
+	}
+	out.status = .Unsupported
+	out.reason = .Unsupported
+	return out
+}
+
+command_execute_named_finish :: proc(st: ^Init_State, cmd: ^Command_State, out: ^Command_Outcome) -> Command_Outcome {
+	sidx := -1
+	if cmd.side_id >= 0 {
+		sidx = init_side_index_by_id(st, cmd.side_id)
+	} else if cmd.unit_id >= 0 {
+		us := action_find_unit_alive(st, cmd.unit_id)
+		if us >= 0 { sidx = int(st.units[us].side) }
+	}
+	if sidx < 0 {
+		for si := 0; si < len(st.sides); si += 1 {
+			if st.sides[si].id > 0 && st.sides[si].ingame { sidx = si; break }
+		}
+	}
+	if sidx < 0 || sidx >= len(st.sides) { return command_reject(.UnknownSide, out) }
+	if st.sides[sidx].finished_turn { return command_reject(.OutOfTurn, out) }
+	st.sides[sidx].finished_turn = true
+	out.status = .Accepted
+	return out^
+}

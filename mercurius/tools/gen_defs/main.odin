@@ -538,6 +538,44 @@ emit_commands :: proc(out: ^strings.Builder, file: string) {
 	strings.write_string(out, "}\n")
 }
 
+emit_hevts :: proc(out: ^strings.Builder, file: string) {
+	data, _ := os.read_entire_file(file, context.allocator)
+	src := strip_c_comments(string(data))
+	delete(data)
+	strings.write_string(out, "HEVT_DEFS := [?]Hevt_Def{\n")
+	idx := 0
+	for args in parse_macro_calls(src, "DEF_HEVT(") {
+		if len(args) < 3 {
+			continue
+		}
+		name, _ := value_string(args[0])
+		code := strings.clone(args[1])
+		descs, _ := value_string(args[2])
+		strings.write_string(out, "\t{name = ")
+		write_odin_string(out, strings.clone(name))
+		strings.write_string(out, ", code = ")
+		write_odin_string(out, code)
+		strings.write_string(out, ", datadescs = ")
+		write_odin_string(out, descs)
+		strings.write_string(out, "},\n")
+		idx += 1
+	}
+	strings.write_string(out, "}\n\n")
+	// Stable result-code constants derived from the historical enum order.
+	idx = 0
+	for args in parse_macro_calls(src, "DEF_HEVT(") {
+		if len(args) < 3 {
+			continue
+		}
+		code := strings.trim_space(args[1])
+		if strings.has_prefix(code, "A_") {
+			rest := code[2:]
+			fmt.sbprintf(out, "RESULT_%s :: i32(%d)\n", rest, idx)
+		}
+		idx += 1
+	}
+}
+
 join_file :: proc(kernel_dir, name: string) -> string {
 	p, _ := os.join_path({kernel_dir, name}, context.allocator)
 	return p
@@ -553,7 +591,8 @@ generate :: proc(kernel_dir: string) -> string {
 	strings.write_string(&out, "Table_Def :: struct { name: string, c1, c2: u8, valtype: u8, dflt, lo, hi: i64 }\n")
 	strings.write_string(&out, "Action_Def :: struct { name, argtypes, doc: string }\n")
 	strings.write_string(&out, "Task_Def :: struct { name, display_name, argtypes: string }\n")
-	strings.write_string(&out, "Command_Def :: struct { name, key, handler, help: string }\n\n")
+	strings.write_string(&out, "Command_Def :: struct { name, key, handler, help: string }\n")
+	strings.write_string(&out, "Hevt_Def :: struct { name, code, datadescs: string }\n\n")
 
 	emit_props(&out, "GLOBAL", join_file(kernel_dir, "gvar.def"), "VAR", true)
 	emit_props(&out, "TERRAIN", join_file(kernel_dir, "ttype.def"), "TPROP", false)
@@ -565,6 +604,7 @@ generate :: proc(kernel_dir: string) -> string {
 	emit_tasks(&out, join_file(kernel_dir, "task.def"))
 	emit_plans(&out, join_file(kernel_dir, "plan.def"))
 	emit_commands(&out, join_file(kernel_dir, "cmd.def"))
+	emit_hevts(&out, join_file(kernel_dir, "history.def"))
 	return strings.to_string(out)
 }
 

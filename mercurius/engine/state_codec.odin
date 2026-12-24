@@ -423,6 +423,11 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 		w_i32(&w, u.morale); w_i32(&w, u.tracking); w_i32(&w, u.point_value)
 		w_i32(&w, u.appear); w_i32(&w, u.disappear)
 		w_i64_slice(&w, u.supply[:])
+		w_i32(&w, u.orig_side_id)
+		w_bool(&w, u.actor_present); w_i32(&w, u.init_acp); w_i32(&w, u.actual_moves)
+		w_action_state(&w, u.next_action)
+		w_bool(&w, u.has_plan)
+		w_plan_state(&w, u.plan)
 	}
 	w_u32(&w, u32(len(s.doctrines)))
 	for d in s.doctrines {
@@ -451,6 +456,10 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 		w_i32(&w, p.id); w_i32(&w, p.utype)
 		w_i32(&w, p.x); w_i32(&w, p.y); w_i32(&w, p.z)
 		w_i32(&w, p.side_id); w_bytes(&w, p.name); w_i32(&w, p.number)
+	}
+	w_u32(&w, u32(len(s.commands)))
+	for c in s.commands {
+		w_command_state(&w, c)
 	}
 	return w.buf[:]
 }
@@ -914,6 +923,13 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 				delete(supply)
 			}
 		}
+		u.orig_side_id = d_i32(&d)
+		u.actor_present = d_bool(&d)
+		u.init_acp = d_i32(&d)
+		u.actual_moves = d_i32(&d)
+		u.next_action = d_action_state(&d)
+		u.has_plan = d_bool(&d)
+		u.plan = d_plan_state(&d)
 	}
 	n = d_u32(&d)
 	if int(n) > MAX_CODEC_ELEMS { d.ok = false }
@@ -975,6 +991,12 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 		p.side_id = d_i32(&d)
 		p.name = d_string(&d)
 		p.number = d_i32(&d)
+	}
+	n = d_u32(&d)
+	if int(n) > MAX_CODEC_ELEMS { d.ok = false }
+	for i := 0; i < int(n) && d.ok; i += 1 {
+		c := d_command_state(&d)
+		if d.ok { append(&s.commands, c) }
 	}
 
 	if !d.ok {

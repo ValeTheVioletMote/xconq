@@ -1,0 +1,10 @@
+# @module duel
+# @seed 12345
+O| (1 1 none)
+F| (1 1 none)
+O| (1 1 move 100 100 0)
+F| (1 1 move 100 100 0)
+O| (1 1 disband)
+F| (1 1 disband)
+O| (1 1 change-type 99)
+F| (1 1 change-type 99)

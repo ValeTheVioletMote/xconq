@@ -25,6 +25,11 @@ usage :: proc() {
 	fmt.println("  xconq state-snapshot --module NAME [--lib DIR]")
 	fmt.println("  xconq state-dump-layers --module NAME [--lib DIR]")
 	fmt.println("  xconq state-dump-full --module NAME [--lib DIR]")
+	fmt.println("  xconq run-script --module NAME --script FILE [--lib DIR] [--seed N]")
+	fmt.println("  xconq query-action --module NAME --actor ID --action NAME [--arg N ...] [--seed N]")
+	fmt.println("  xconq query-unit --module NAME --unit ID [--seed N]")
+	fmt.println("  xconq query-plan --module NAME --unit ID [--seed N]")
+	fmt.println("  xconq query-cell --module NAME --x N --y N [--seed N]")
 }
 
 repo_default :: proc() -> string {
@@ -596,6 +601,367 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 	return 0
 }
 
+Runtime_CLI_Options :: struct {
+	lib_dir:    string,
+	module:     string,
+	has_module: bool,
+	game_path:  string,
+	has_game:   bool,
+	seed:       u64,
+}
+
+parse_runtime_cli :: proc(args: []string, start: int, opts: ^Runtime_CLI_Options) -> bool {
+	opts.lib_dir = "lib"
+	opts.seed = 12345
+	for i := start; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return false }
+			opts.lib_dir = v
+		case "--module":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return false }
+			opts.module = v
+			opts.has_module = true
+		case "--game":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return false }
+			opts.game_path = v
+			opts.has_game = true
+		case "--seed":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return false }
+			parsed, pok := strconv.parse_u64(v)
+			if !pok {
+				fmt.eprintf("bad --seed value %q\n", v)
+				return false
+			}
+			opts.seed = parsed
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return false
+		}
+	}
+	if opts.has_module == opts.has_game {
+		fmt.eprintln("specify exactly one of --module NAME or --game PATH")
+		return false
+	}
+	return true
+}
+
+init_runtime_cli :: proc(opts: ^Runtime_CLI_Options) -> (engine.Runtime, string) {
+	if opts.has_game {
+		return engine.runtime_init_game(opts.lib_dir, opts.game_path, opts.seed)
+	}
+	return engine.runtime_init(opts.lib_dir, opts.module, opts.seed, nil)
+}
+
+cmd_run_script :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	script_path := ""
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--script" {
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			script_path = v
+			continue
+		}
+		switch args[i] {
+		case "--lib", "--module", "--game", "--seed":
+			// handled by shared parser after extracting --script
+			if i + 1 >= len(args) {
+				fmt.eprintf("missing value for %s\n", args[i])
+				return 2
+			}
+			i += 1
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	if len(script_path) == 0 {
+		fmt.eprintln("run-script requires --script FILE")
+		return 2
+	}
+	// Rebuild option list without --script for the common parser.
+	filtered := make([dynamic]string, 0, len(args))
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--script" {
+			i += 1
+			continue
+		}
+		append(&filtered, args[i])
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	data, rerr := os.read_entire_file(script_path, context.allocator)
+	if rerr != nil {
+		fmt.eprintf("cannot read %s: %s\n", script_path, os.error_string(rerr))
+		return 1
+	}
+	defer delete(data)
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" {
+		fmt.eprintf("runtime init error: %s\n", serr)
+		return 1
+	}
+	outcome_seen := 0
+	it := string(data)
+	for raw in strings.split_lines_iterator(&it) {
+		line := strings.trim_space(raw)
+		if len(line) == 0 || strings.has_prefix(line, "#") || strings.has_prefix(line, ";") {
+			continue
+		}
+		out, cmd, perr := engine.runtime_execute_line(&rt, line)
+		if perr != "" {
+			fmt.printf("error %s\n", perr)
+			engine.command_destroy(&cmd)
+			outcome_seen += 1
+			continue
+		}
+		if out.has_action_line {
+			text := engine.runtime_action_line(&rt, out.actor_id, out.action, out.result_code)
+			fmt.println(text)
+			delete(text)
+		} else if out.status == .Rejected {
+			fmt.printf("reject %s\n", engine.reject_reason_name(out.reason))
+		} else if out.status == .ClassifiedOnly {
+			fmt.printf("classified %s %s\n", cmd.name, engine.command_class_name(cmd.class))
+		} else if out.status == .Unsupported {
+			fmt.printf("unsupported %s\n", cmd.name)
+		} else if cmd.verb_kind == .Task {
+			fmt.printf("task-queued %s\n", cmd.name)
+		} else {
+			fmt.printf("ok %s\n", cmd.name)
+		}
+		engine.command_destroy(&cmd)
+		outcome_seen += 1
+	}
+	return 0
+}
+
+cmd_query_action :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	actor: i32 = -1
+	action_name := ""
+	arg_vals := make([dynamic]i32)
+	defer delete(arg_vals)
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib", "--module", "--game", "--seed":
+			if i + 1 >= len(args) || args[i + 1] == "" { return 2 }
+			i += 1
+		case "--actor":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { fmt.eprintf("bad --actor value\n"); return 2 }
+			actor = i32(v)
+			i += 1
+		case "--action":
+			if i + 1 >= len(args) { return 2 }
+			action_name = args[i + 1]
+			i += 1
+		case "--arg":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { fmt.eprintf("bad --arg value\n"); return 2 }
+			append(&arg_vals, i32(v))
+			i += 1
+		case "--args":
+			if i + 1 >= len(args) { return 2 }
+			fields := strings.fields(args[i + 1])
+			defer delete(fields)
+			for f in fields {
+				v, ok := strconv.parse_i64(f)
+				if !ok { fmt.eprintf("bad --args value %q\n", f); return 2 }
+				append(&arg_vals, i32(v))
+			}
+			i += 1
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	filtered := make([dynamic]string, 0, len(args))
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--actor" || args[i] == "--action" || args[i] == "--arg" || args[i] == "--args" {
+			i += 1
+			continue
+		}
+		append(&filtered, args[i])
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	if actor < 0 || len(action_name) == 0 {
+		fmt.eprintln("query-action requires --actor ID --action NAME")
+		return 2
+	}
+	kind, found := engine.action_lookup(action_name)
+	if !found {
+		fmt.eprintf("unknown action: %s\n", action_name)
+		return 1
+	}
+	required := len(gdl.ACTION_DEFS[kind].argtypes)
+	if len(arg_vals) < required {
+		fmt.eprintf("action %s requires %d arguments\n", action_name, required)
+		return 1
+	}
+	action := engine.Action_State{kind = kind}
+	for i := 0; i < required && i < engine.MAX_ACTION_ARGS; i += 1 {
+		action.args[i] = arg_vals[i]
+	}
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" {
+		fmt.eprintf("runtime init error: %s\n", serr)
+		return 1
+	}
+	q := engine.runtime_query_action(&rt, actor, action)
+	fmt.printf("action %s result=%s legal=%v check-implemented=%v do-implemented=%v\n",
+		action_name, engine.action_result_name(q.result),
+		engine.action_result_success(q.result), q.check_implemented, q.do_implemented)
+	return 0
+}
+
+cmd_query_unit :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	unit_id: i32 = -1
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib", "--module", "--game", "--seed":
+			if i + 1 >= len(args) { return 2 }
+			i += 1
+		case "--unit":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { return 2 }
+			unit_id = i32(v)
+			i += 1
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	filtered := make([dynamic]string, 0, len(args))
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--unit" { i += 1; continue }
+		append(&filtered, args[i])
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	if unit_id < 0 { fmt.eprintln("query-unit requires --unit ID"); return 2 }
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
+	q := engine.runtime_query_unit(&rt, unit_id)
+	if !q.found { fmt.printf("unit %d found=false\n", unit_id); return 0 }
+	fmt.printf("unit %d type=%s side=%d x=%d y=%d z=%d hp=%d acp=%d init-acp=%d alive=%v actor=%v plan=%v/%s tasks=%d asleep=%v reserve=%v delayed=%v wait=%v\n",
+		q.id, q.utype_name, q.side_id, q.x, q.y, q.z, q.hp, q.acp, q.init_acp,
+		q.alive, q.actor_present, q.has_plan, q.plan_type_name, q.task_count,
+		q.asleep, q.reserve, q.delayed, q.waiting_for_tasks)
+	return 0
+}
+
+cmd_query_plan :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	unit_id: i32 = -1
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib", "--module", "--game", "--seed":
+			if i + 1 >= len(args) { return 2 }
+			i += 1
+		case "--unit":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { return 2 }
+			unit_id = i32(v)
+			i += 1
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	filtered := make([dynamic]string, 0, len(args))
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--unit" { i += 1; continue }
+		append(&filtered, args[i])
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	if unit_id < 0 { fmt.eprintln("query-plan requires --unit ID"); return 2 }
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
+	q := engine.runtime_query_plan(&rt, unit_id)
+	defer engine.query_plan_result_destroy(&q)
+	if !q.found { fmt.printf("plan %d found=false\n", unit_id); return 0 }
+	fmt.printf("plan %d present=%v type=%s tasks=%d asleep=%v reserve=%v delayed=%v wait=%v ai=%v last-result=%s last-outcome=%s\n",
+		unit_id, q.present, q.kind_name, len(q.tasks), q.asleep, q.reserve, q.delayed,
+		q.waiting_for_tasks, q.ai_control, engine.action_result_name(q.last_result),
+		engine.task_outcome_name(q.last_task_outcome))
+	for t in q.tasks {
+		name := "?"
+		if t.kind >= 0 && int(t.kind) < len(gdl.TASK_DEFS) {
+			name = gdl.TASK_DEFS[t.kind].name
+		}
+		fmt.printf("task %s exec=%d retry=%d", name, t.execnum, t.retrynum)
+		argc := 0
+		if t.kind >= 0 && int(t.kind) < len(gdl.TASK_DEFS) {
+			argc = len(gdl.TASK_DEFS[t.kind].argtypes)
+		}
+		for i := 0; i < argc && i < engine.MAX_TASK_ARGS; i += 1 {
+			fmt.printf(" %d", t.args[i])
+		}
+		fmt.printf("\n")
+	}
+	return 0
+}
+
+cmd_query_cell :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	x: i32 = 0
+	y: i32 = 0
+	has_x := false
+	has_y := false
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib", "--module", "--game", "--seed":
+			if i + 1 >= len(args) { return 2 }
+			i += 1
+		case "--x":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { return 2 }
+			x = i32(v); has_x = true; i += 1
+		case "--y":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { return 2 }
+			y = i32(v); has_y = true; i += 1
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	filtered := make([dynamic]string, 0, len(args))
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--x" || args[i] == "--y" { i += 1; continue }
+		append(&filtered, args[i])
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	if !has_x || !has_y { fmt.eprintln("query-cell requires --x N --y N"); return 2 }
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
+	q := engine.runtime_query_cell(&rt, x, y)
+	fmt.printf("cell %d %d in-area=%v terrain=%d elevation=%d people=%v control=%v\n",
+		x, y, q.in_area, q.terrain_type, q.elevation, q.has_people, q.has_control)
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -626,6 +992,16 @@ main :: proc() {
 		code = cmd_state_dump_layers(args)
 	case "state-dump-full":
 		code = cmd_state_dump_full(args)
+	case "run-script":
+		code = cmd_run_script(args)
+	case "query-action":
+		code = cmd_query_action(args)
+	case "query-unit":
+		code = cmd_query_unit(args)
+	case "query-plan":
+		code = cmd_query_plan(args)
+	case "query-cell":
+		code = cmd_query_cell(args)
 	case "help", "--help", "-h":
 		usage()
 		code = 0

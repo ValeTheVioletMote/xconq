@@ -82,27 +82,34 @@ Player_State :: struct {
 }
 
 Unit_State :: struct {
-	id:           i32,
-	utype:        i32, // index into types, -1 if unresolved
-	side_id:      i32,
-	x:            i32,
-	y:            i32,
-	z:            i32,
-	hp:           i32,
-	acp:          i32,
-	transport_id: i32, // -1 if none
-	alive:        bool,
-	name:         string, // owned
-	image_name:   string, // owned
-	number:       i32,
-	cp:           i32,
-	cxp:          i32,
-	morale:       i32,
-	tracking:     i32,
-	point_value:  i32,
-	appear:       i32,
-	disappear:    i32,
-	supply:       [dynamic]i64,
+	id:            i32,
+	utype:         i32, // index into types, -1 if unresolved
+	side_id:       i32,
+	orig_side_id:  i32,
+	x:             i32,
+	y:             i32,
+	z:             i32,
+	hp:            i32,
+	acp:           i32,
+	transport_id:  i32, // -1 if none
+	alive:         bool,
+	name:          string, // owned
+	image_name:    string, // owned
+	number:        i32,
+	cp:            i32,
+	cxp:           i32,
+	morale:        i32,
+	tracking:      i32,
+	point_value:   i32,
+	appear:        i32,
+	disappear:     i32,
+	supply:        [dynamic]i64,
+	actor_present: bool,
+	init_acp:      i32,
+	actual_moves:  i32,
+	next_action:   Action_State,
+	has_plan:      bool,
+	plan:          Plan_State,
 }
 
 Doctrine_State :: struct {
@@ -275,6 +282,7 @@ Game_State :: struct {
 	scorekeepers: [dynamic]Scorekeeper_State,
 	history:      [dynamic]History_Event_State,
 	past_units:   [dynamic]Past_Unit_State,
+	commands:     [dynamic]Command_State,
 	geometry:     World_Geometry,
 	layers:       World_Layers,
 	rng:          Rng,
@@ -503,6 +511,7 @@ state_destroy :: proc(s: ^Game_State) {
 		if len(s.units[i].name) > 0 { delete(s.units[i].name) }
 		if len(s.units[i].image_name) > 0 { delete(s.units[i].image_name) }
 		delete(s.units[i].supply)
+		ph_plan_destroy(&s.units[i].plan)
 	}
 	delete(s.units)
 	for i := 0; i < len(s.doctrines); i += 1 { doctrine_state_destroy(&s.doctrines[i]) }
@@ -515,6 +524,8 @@ state_destroy :: proc(s: ^Game_State) {
 	delete(s.history)
 	for i := 0; i < len(s.past_units); i += 1 { past_unit_destroy(&s.past_units[i]) }
 	delete(s.past_units)
+	for i := 0; i < len(s.commands); i += 1 { command_destroy(&s.commands[i]) }
+	delete(s.commands)
 	if len(s.geometry.image_name) > 0 { delete(s.geometry.image_name) }
 	world_layers_destroy(&s.layers)
 	s^ = {}

@@ -63,6 +63,34 @@ Branch: `mercurius`
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
 
+- **M4 — Command/action/task/plan framework and headless API:**
+  - Typed registries and deterministic codecs cover all 24 historical actions,
+    17 tasks, 6 plan types, and 104 commands; action result/history codes are
+    generated from `kernel/history.def` and exposed as the rejection/result
+    taxonomy (`action-ok`, `action-error`, `cannot-do`, `insufficient-acp`,
+    `insufficient-material`, `too-far`, `action-done`, etc.).
+  - Every command is explicitly classified (core action/task, unit/plan control,
+    query, setup/diplomacy, UI-only, system-only, debug/design); unclassified
+    names fail the inventory test and UI/system-only commands return an explicit
+    classified outcome rather than silently no-oping.
+  - Canonical script text, internal binary/save payloads, and versioned protocol
+    frames round-trip every command envelope for all 104 commands, 24 actions,
+    and 17 tasks; `Game_State` now carries per-unit actor/plan/task state and a
+    command log through the deterministic save codec.
+  - The action pipeline mirrors historical framework validation and plan
+    bookkeeping; M4-owned `none` and disband/change-side checks produce oracle
+    action lines, while later-milestone action semantics return explicit
+    results instead of silent success. Plan lifecycle functions mirror
+    `kernel/plan.c` (init, type changes, replan, reserve/asleep/delay,
+    wake/wake-after, task queue add/pop/clear) and task execution mirrors
+    `kernel/task.c` outcome/retry handling with M4-owned `none`/`sentry` tasks.
+  - Headless runtime APIs expose command execution, plan stepping, action
+    legality queries, and unit/plan/cell queries without a display; CLI adds
+    `run-script`, `query-action`, `query-unit`, `query-plan`, and `query-cell`.
+  - Differential `m4_framework.ftrace` action/result lines match the untouched
+    oracle; malformed, unknown-unit, foreign-unit, out-of-turn, invalid-arg, and
+    classified-only cases are covered by leak-checked tests.
+
 - **M1 — toolchain, platform preview, packaging, and portability gate:**
   - Pinned Odin `dev-2026-12` Linux archive SHA-256 in `fetch-odin.sh`.
   - Reproducible Ubuntu 26.04 dev container with clang/lld/SDL3/Tcl/Tk and
@@ -94,7 +122,7 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M4 command/action/task/plan framework and headless API: typed registries and
-codecs for all actions, tasks, plan types, and commands; result/rejection
-taxonomy; actor state and action pipeline; task queue execution; plan lifecycle;
-and UI-facing legality/reason queries.
+Begin M5 movement, occupancy, transport, terrain, and ZOC: port historical hex
+geometry/wrap, terrain/border/connection/coating/road/river costs, MP/ACP rules,
+capacity/stack ordering, transport/occupant links, vanishment/wreck rules, ZOC,
+and the movement tasks/actions with paired oracle traces.

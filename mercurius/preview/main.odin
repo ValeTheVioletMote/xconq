@@ -56,15 +56,17 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 	if !state.details {
 		draw_panel(fb, 36, 118, 888, 300)
 		ui.draw_text(fb, 58, 136, "VERIFIED PROGRESS", 235, 193, 96, 255, 2.0)
-		ui.draw_text(fb, 58, 162, "[DONE] M0  Oracle harness + 808-symbol inventory", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 184, "       deterministic .ftrace traces, canonical events/saves", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 216, "[DONE] M1  Pinned Odin toolchain + SDL3 platform", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 238, "       CPU RGBA framebuffer, software renderer, input hooks", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 270, "[DONE] M2  GDL lexer/parser/model + typed state", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 292, "       336 kernel properties, 321 tables, 174 lib files validated", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 324, "[DONE] M3  Historical initialization parity", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 346, "       Full layers + exact side views parity on 77 modules", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 386, "[NEXT] M4  Command/action/task/plan framework", 235, 193, 96, 255, 2.0)
+		ui.draw_text(fb, 58, 148, "[DONE] M0  Oracle harness + 808-symbol inventory", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 168, "       deterministic .ftrace traces, canonical events/saves", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 194, "[DONE] M1  Pinned Odin toolchain + SDL3 platform", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 214, "       CPU RGBA framebuffer, software renderer, input hooks", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 240, "[DONE] M2  GDL lexer/parser/model + typed state", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 260, "       336 kernel properties, 321 tables, 174 lib files validated", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 286, "[DONE] M3  Historical initialization parity", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 306, "       Full layers + exact side views parity on 77 modules", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 332, "[DONE] M4  Command/action/task/plan framework", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 352, "       Typed codecs, rejection taxonomy, headless query API", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 386, "[NEXT] M5  Movement, occupancy, transport, terrain, ZOC", 235, 193, 96, 255, 2.0)
 
 		draw_panel(fb, 36, 438, 888, 110)
 		ui.draw_text(fb, 58, 458, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 2.0)
@@ -80,12 +82,12 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			"Toolchain: Odin dev-2026-12 pinned by SHA-256",
 			"GDL: byte parser, nested comments, dice/fixed numbers, malformed diagnostics",
 			"Model: 174 lib modules resolve/model cleanly; generated .def tables checked",
-			"State: typed IDs/layers/value tree with deterministic binary roundtrip",
+			"State/views: typed layers, ordered unit views, history, deterministic roundtrip",
+			"M4: 104 commands / 24 actions / 17 tasks / 6 plans classified + codecs",
 			"Platform: SDL3 software renderer verified on dummy video + Xvfb X11",
 			"UI: CPU RGBA framebuffer (960x600) letterboxed to resizable window",
 			"Deferred: Windows package smoke, real-desktop IME/DPI sign-off",
-			"Views: exact side layers, ordered unit views, and coverage parity",
-			"Next: M4 command/action/task/plan framework and headless API",
+			"Next: M5 movement, occupancy, transport, terrain, and ZOC rules",
 		}
 		y := 176
 		for line in lines {
@@ -97,7 +99,7 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 
 	// Footer.
 	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
-	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M3 preview build", 170, 184, 204, 255, 1.5)
+	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M4 preview build", 170, 184, 204, 255, 1.5)
 }
 
 fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
@@ -167,7 +169,7 @@ main :: proc() {
 	defer SDL.Quit()
 
 	window := SDL.CreateWindow(
-		cstring("Mercurius - M3 preview"),
+		cstring("Mercurius - M4 preview"),
 		CANVAS_WIDTH,
 		CANVAS_HEIGHT,
 		SDL.WINDOW_RESIZABLE,

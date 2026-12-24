@@ -9,6 +9,7 @@ Table_Def :: struct { name: string, c1, c2: u8, valtype: u8, dflt, lo, hi: i64 }
 Action_Def :: struct { name, argtypes, doc: string }
 Task_Def :: struct { name, display_name, argtypes: string }
 Command_Def :: struct { name, key, handler, help: string }
+Hevt_Def :: struct { name, code, datadescs: string }
 
 GLOBAL_INT_DEFAULTS := [?]Property_Default_Int{
 	{name = "advantage-default", value = 1},
@@ -877,3 +878,98 @@ COMMAND_DEFS := [?]Command_Def{
 	{name = "DP", key = "0", handler = "do_profile", help = ""},
 	{name = "DT", key = "0", handler = "do_trace", help = ""},
 }
+HEVT_DEFS := [?]Hevt_Def{
+	{name = "zz-undefined", code = "H_UNDEFINED", datadescs = ""},
+	{name = "zz-log-head", code = "H_LOG_HEAD", datadescs = ""},
+	{name = "log-started", code = "H_LOG_STARTED", datadescs = ""},
+	{name = "log-ended", code = "H_LOG_ENDED", datadescs = ""},
+	{name = "game-started", code = "H_GAME_STARTED", datadescs = ""},
+	{name = "game-saved", code = "H_GAME_SAVED", datadescs = ""},
+	{name = "game-restarted", code = "H_GAME_RESTARTED", datadescs = ""},
+	{name = "game-ended", code = "H_GAME_ENDED", datadescs = ""},
+	{name = "side-joined", code = "H_SIDE_JOINED", datadescs = "S"},
+	{name = "side-lost", code = "H_SIDE_LOST", datadescs = "Ss"},
+	{name = "side-withdrew", code = "H_SIDE_WITHDREW", datadescs = "S"},
+	{name = "side-won", code = "H_SIDE_WON", datadescs = "Ss"},
+	{name = "unit-created", code = "H_UNIT_CREATED", datadescs = "SU"},
+	{name = "unit-completed", code = "H_UNIT_COMPLETED", datadescs = "SU"},
+	{name = "unit-moved", code = "H_UNIT_MOVED", datadescs = "Uxy"},
+	{name = "unit-assaulted", code = "H_UNIT_ASSAULTED", datadescs = "UUxy"},
+	{name = "unit-damaged", code = "H_UNIT_DAMAGED", datadescs = "Unn"},
+	{name = "unit-captured", code = "H_UNIT_CAPTURED", datadescs = "UUS"},
+	{name = "unit-acquired", code = "H_UNIT_ACQUIRED", datadescs = "US"},
+	{name = "unit-revolted", code = "H_UNIT_REVOLTED", datadescs = "US"},
+	{name = "unit-surrendered", code = "H_UNIT_SURRENDERED", datadescs = "UUS"},
+	{name = "unit-killed", code = "H_UNIT_KILLED", datadescs = "Uu"},
+	{name = "unit-wrecked", code = "H_UNIT_WRECKED", datadescs = "Uu"},
+	{name = "unit-died-in-accident", code = "H_UNIT_DIED_IN_ACCIDENT", datadescs = "U"},
+	{name = "unit-wrecked-in-accident", code = "H_UNIT_WRECKED_IN_ACCIDENT", datadescs = "U"},
+	{name = "unit-vanished", code = "H_UNIT_VANISHED", datadescs = "U"},
+	{name = "unit-garrisoned", code = "H_UNIT_GARRISONED", datadescs = "UU"},
+	{name = "unit-disbanded", code = "H_UNIT_DISBANDED", datadescs = "U"},
+	{name = "unit-starved", code = "H_UNIT_STARVED", datadescs = "Um"},
+	{name = "unit-died-from-temperature", code = "H_UNIT_DIED_FROM_TEMPERATURE", datadescs = "U"},
+	{name = "unit-died-from-attrition", code = "H_UNIT_DIED_FROM_ATTRITION", datadescs = "U"},
+	{name = "unit-wrecked-from-attrition", code = "H_UNIT_WRECKED_FROM_ATTRITION", datadescs = "U"},
+	{name = "unit-merged", code = "H_UNIT_MERGED", datadescs = "U"},
+	{name = "unit-left-world", code = "H_UNIT_LEFT_WORLD", datadescs = "U"},
+	{name = "unit-type-changed", code = "H_UNIT_TYPE_CHANGED", datadescs = "UUu"},
+	{name = "unit-name-changed", code = "H_UNIT_NAME_CHANGED", datadescs = "UU"},
+	{name = "action-ok", code = "A_ANY_OK", datadescs = ""},
+	{name = "action-error", code = "A_ANY_ERROR", datadescs = ""},
+	{name = "cannot-do", code = "A_ANY_CANNOT_DO", datadescs = ""},
+	{name = "occ-cannot-do", code = "A_ANY_OCC_CANNOT_DO", datadescs = ""},
+	{name = "insufficient-acp", code = "A_ANY_NO_ACP", datadescs = ""},
+	{name = "insufficient-material", code = "A_ANY_NO_MATERIAL", datadescs = ""},
+	{name = "insufficient-ammo", code = "A_ANY_NO_AMMO", datadescs = ""},
+	{name = "too-far", code = "A_ANY_TOO_FAR", datadescs = ""},
+	{name = "too-near", code = "A_ANY_TOO_NEAR", datadescs = ""},
+	{name = "action-done", code = "A_ANY_DONE", datadescs = ""},
+	{name = "insufficient-mp", code = "A_MOVE_NO_MP", datadescs = ""},
+	{name = "blocking-zoc", code = "A_MOVE_BLOCKING_ZOC", datadescs = ""},
+	{name = "cannot-leave-world", code = "A_MOVE_CANNOT_LEAVE_WORLD", datadescs = ""},
+	{name = "destination-full", code = "A_MOVE_DEST_FULL", datadescs = ""},
+	{name = "unit-gone", code = "A_MOVE_UNIT_GONE", datadescs = ""},
+	{name = "no-path", code = "A_MOVE_NO_PATH", datadescs = ""},
+	{name = "insufficient-tooling", code = "A_CONSTRUCT_NO_TOOLING", datadescs = ""},
+	{name = "attack-cannot-hit", code = "A_ATTACK_CANNOT_HIT", datadescs = ""},
+	{name = "overrun-cannot-hit", code = "A_OVERRUN_CANNOT_HIT", datadescs = ""},
+	{name = "overrun-failed", code = "A_OVERRUN_FAILED", datadescs = ""},
+	{name = "overrun-succeeded", code = "A_OVERRUN_SUCCEEDED", datadescs = ""},
+	{name = "fire-blocked", code = "A_FIRE_BLOCKED", datadescs = ""},
+	{name = "fire-cannot-hit", code = "A_FIRE_CANNOT_HIT", datadescs = ""},
+	{name = "fire-into-outside-world", code = "A_FIRE_INTO_OUTSIDE_WORLD", datadescs = ""},
+	{name = "capture-failed", code = "A_CAPTURE_FAILED", datadescs = ""},
+	{name = "capture-succeeded", code = "A_CAPTURE_SUCCEEDED", datadescs = ""},
+	{name = "build-completed", code = "A_BUILD_COMPLETED", datadescs = ""},
+	{name = "extract-no-source", code = "A_EXTRACT_NO_SOURCE", datadescs = ""},
+}
+
+RESULT_ANY_OK :: i32(36)
+RESULT_ANY_ERROR :: i32(37)
+RESULT_ANY_CANNOT_DO :: i32(38)
+RESULT_ANY_OCC_CANNOT_DO :: i32(39)
+RESULT_ANY_NO_ACP :: i32(40)
+RESULT_ANY_NO_MATERIAL :: i32(41)
+RESULT_ANY_NO_AMMO :: i32(42)
+RESULT_ANY_TOO_FAR :: i32(43)
+RESULT_ANY_TOO_NEAR :: i32(44)
+RESULT_ANY_DONE :: i32(45)
+RESULT_MOVE_NO_MP :: i32(46)
+RESULT_MOVE_BLOCKING_ZOC :: i32(47)
+RESULT_MOVE_CANNOT_LEAVE_WORLD :: i32(48)
+RESULT_MOVE_DEST_FULL :: i32(49)
+RESULT_MOVE_UNIT_GONE :: i32(50)
+RESULT_MOVE_NO_PATH :: i32(51)
+RESULT_CONSTRUCT_NO_TOOLING :: i32(52)
+RESULT_ATTACK_CANNOT_HIT :: i32(53)
+RESULT_OVERRUN_CANNOT_HIT :: i32(54)
+RESULT_OVERRUN_FAILED :: i32(55)
+RESULT_OVERRUN_SUCCEEDED :: i32(56)
+RESULT_FIRE_BLOCKED :: i32(57)
+RESULT_FIRE_CANNOT_HIT :: i32(58)
+RESULT_FIRE_INTO_OUTSIDE_WORLD :: i32(59)
+RESULT_CAPTURE_FAILED :: i32(60)
+RESULT_CAPTURE_SUCCEEDED :: i32(61)
+RESULT_BUILD_COMPLETED :: i32(62)
+RESULT_EXTRACT_NO_SOURCE :: i32(63)

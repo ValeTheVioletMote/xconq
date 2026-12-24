@@ -92,3 +92,54 @@ command_def_lookup :: proc(name: string) -> (Command_Def, bool) {
 	}
 	return {}, false
 }
+
+
+task_def_lookup :: proc(name: string) -> (Task_Def, int, bool) {
+	for row, i in TASK_DEFS {
+		if row.name == name {
+			return row, i, true
+		}
+	}
+	return {}, -1, false
+}
+
+plan_def_index :: proc(name: string) -> int {
+	for row, i in PLAN_DEFS {
+		if row == name {
+			return i
+		}
+	}
+	return -1
+}
+
+hevt_info :: proc(code: i32) -> (Hevt_Def, bool) {
+	if code < 0 || int(code) >= len(HEVT_DEFS) {
+		return {}, false
+	}
+	return HEVT_DEFS[code], true
+}
+
+hevt_name :: proc(code: i32) -> string {
+	info, ok := hevt_info(code)
+	if !ok {
+		return "unknown"
+	}
+	return info.name
+}
+
+hevt_code :: proc(name: string) -> (i32, bool) {
+	for row, i in HEVT_DEFS {
+		if row.name == name {
+			return i32(i), true
+		}
+	}
+	return 0, false
+}
+
+result_name :: proc(code: i32) -> string {
+	return hevt_name(code)
+}
+
+result_code :: proc(name: string) -> (i32, bool) {
+	return hevt_code(name)
+}

@@ -200,7 +200,7 @@ alive before rules grow sideways.
 - **Exit:** the live engine starts with the same world the oracle starts with.
 
 ### M4 — Command/action/task/plan framework and headless API
-- **Status:** `[ ]` **Depends:** M3
+- **Status:** `[x]` **Depends:** M3
 - **Work:** Implement typed registries and codecs for all actions, tasks, plan
   types, and playable commands; result/rejection taxonomy; actor state and
   action pipeline; task queue execution; plan lifecycle; headless query API and

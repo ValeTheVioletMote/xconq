@@ -505,6 +505,14 @@ I_Unit :: struct {
 	plan_maingoal:      I_Val,
 	plan_formation:     I_Val,
 	plan_tasks:         I_Val,
+	nextaction:         Action_State,
+	tasks:              [dynamic]Task_State,
+	plan_lastaction:    Action_State,
+	plan_lastresult:    i32,
+	plan_last_task:     Task_State,
+	plan_last_task_outcome: i32,
+	plan_execs_this_turn: i32,
+	plan_funit_id:      i32,
 }
 
 I_Unit_Defaults :: struct {
@@ -662,6 +670,7 @@ Init_State :: struct {
 	curyearpart: i32,
 	past_units: [dynamic]I_Past_Unit,
 	hist_events: [dynamic]I_Hist_Event,
+	command_log: [dynamic]Command_State,
 	next_past_unit_id: i32,
 	history_started: bool,
 }
@@ -1772,6 +1781,7 @@ init_unit_destroy :: proc(u: ^I_Unit) {
 	ival_destroy(&u.plan_maingoal)
 	ival_destroy(&u.plan_formation)
 	ival_destroy(&u.plan_tasks)
+	delete(u.tasks)
 	u^ = {}
 }
 
@@ -1920,6 +1930,8 @@ init_state_destroy :: proc(st: ^Init_State) {
 	for &pu in st.past_units { if len(pu.name) > 0 { delete(pu.name) } }
 	delete(st.past_units)
 	delete(st.hist_events)
+	for i := 0; i < len(st.command_log); i += 1 { command_destroy(&st.command_log[i]) }
+	delete(st.command_log)
 	st^ = {}
 }
 
@@ -1979,6 +1991,7 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		orig_side_count = 0,
 		past_units = make([dynamic]I_Past_Unit),
 		hist_events = make([dynamic]I_Hist_Event),
+		command_log = make([dynamic]Command_State),
 		next_past_unit_id = -2,
 		history_started = false,
 		root_dir = strings.clone(""),
@@ -4393,6 +4406,9 @@ init_unit_alloc :: proc(st: ^Init_State, ut: int, from_synth: bool) -> int {
 		plan_maingoal = ival_nil(),
 		plan_formation = ival_nil(),
 		plan_tasks = ival_nil(),
+		tasks = make([dynamic]Task_State),
+		plan_last_task_outcome = i32(Task_Outcome.Unknown),
+		plan_funit_id = -1,
 	}
 	slot := len(st.units)
 	append(&st.units, u)
@@ -4603,6 +4619,7 @@ i_parse_unit_plan :: proc(st: ^Init_State, slot: int, props: []I_Val) {
 			ival_destroy(&u.plan_tasks)
 			u.plan_tasks = ival_list()
 			for it in pr.list[1:] { append(&u.plan_tasks.list, ival_clone(it)) }
+			ph_parse_plan_tasks_ival(st, slot, u.plan_tasks)
 		}
 	}
 }
@@ -5170,6 +5187,14 @@ i_can_be_actor :: proc(st: ^Init_State, slot: int) -> bool {
 
 i_init_unit_plan :: proc(st: ^Init_State, slot: int) {
 	u := &st.units[slot]
+	clear(&u.tasks)
+	u.nextaction = Action_State{}
+	u.plan_lastaction = Action_State{}
+	u.plan_lastresult = 0
+	u.plan_last_task = Task_State{}
+	u.plan_last_task_outcome = i32(Task_Outcome.Unknown)
+	u.plan_execs_this_turn = 0
+	u.plan_funit_id = -1
 	if i_can_be_actor(st, slot) {
 		if !u.plan_present {
 			u.plan_present = true
@@ -5202,7 +5227,6 @@ i_init_unit_plan :: proc(st: ^Init_State, slot: int) {
 		u.plan_tasks = ival_nil()
 	}
 }
-
 i_damaged_acp :: proc(st: ^Init_State, slot: int, effect: I_Val) -> i32 {
 	u := &st.units[slot]
 	ut := int(u.utype)
@@ -8975,10 +8999,21 @@ init_run :: proc(st: ^Init_State, lib_root, module: string, seed: u64, variants:
 		delete(path)
 		path = alt
 	}
-	_ = seed
 	res := load_historical_forms(lib_root, path, nil, nil, false, {})
 	defer init_load_result_destroy(&res)
 	delete(path)
+	return init_run_loaded(st, &res, seed)
+}
+
+init_run_game_file :: proc(st: ^Init_State, lib_root, game_path: string, seed: u64) -> string {
+	if len(st.root_dir) > 0 { delete(st.root_dir) }
+	st.root_dir = strings.clone(lib_root)
+	res := load_historical_forms(lib_root, game_path, nil, nil, false, {})
+	defer init_load_result_destroy(&res)
+	return init_run_loaded(st, &res, seed)
+}
+
+init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> string {
 	if len(res.diagnostics) > 0 {
 		// still process forms; diagnostics kept by caller if needed
 	}
@@ -9048,7 +9083,6 @@ init_run :: proc(st: ^Init_State, lib_root, module: string, seed: u64, variants:
 	st.globals.ints["zz-run-serial-number"] = init_globals_get_int(st, "zz-run-serial-number") + 1
 	return ""
 }
-
 // ---- Conversion to typed Game_State ----
 
 ival_to_state_value :: proc(v: I_Val) -> State_Value {
@@ -9174,6 +9208,7 @@ init_state_to_game_state :: proc(st: ^Init_State) -> Game_State {
 		scorekeepers = make([dynamic]Scorekeeper_State),
 		history = make([dynamic]History_Event_State),
 		past_units = make([dynamic]Past_Unit_State),
+		commands = make([dynamic]Command_State),
 		layers = World_Layers{
 			terrain = make([dynamic]i8),
 			aux = make([dynamic]Aux_Layer),
@@ -9431,6 +9466,9 @@ init_state_to_game_state :: proc(st: ^Init_State) -> Game_State {
 			data = ev.data,
 		})
 	}
+	for c in st.command_log {
+		append(&s.commands, command_clone(c))
+	}
 	// Sides sorted by id (real only)
 	side_order := make([dynamic]int)
 	defer delete(side_order)
@@ -9486,10 +9524,15 @@ init_state_to_game_state :: proc(st: ^Init_State) -> Game_State {
 			side_id = sid
 		}
 		_ = unit_type_count
+		orig_side_id: i32 = 0
+		if int(u.origside) >= 0 && int(u.origside) < len(st.sides) {
+			orig_side_id = st.sides[u.origside].id
+		}
 		us := Unit_State{
 			id = u.id,
 			utype = u.utype,
 			side_id = side_id,
+			orig_side_id = orig_side_id,
 			x = u.x, y = u.y, z = u.z,
 			hp = u.hp, acp = u.acp,
 			transport_id = u.transport_id,
@@ -9505,8 +9548,37 @@ init_state_to_game_state :: proc(st: ^Init_State) -> Game_State {
 			appear = u.appear,
 			disappear = u.disappear,
 			supply = make([dynamic]i64),
+			actor_present = u.act_present,
+			init_acp = u.initacp,
+			actual_moves = u.actualmoves,
+			next_action = u.nextaction,
+			has_plan = u.plan_present,
+			plan = ph_plan_zero(),
 		}
 		for v in u.supply { append(&us.supply, v) }
+		us.plan.kind = u.plan_type
+		us.plan.creation_turn = u.plan_creation_turn
+		us.plan.initial_turn = u.plan_initial_turn
+		us.plan.final_turn = u.plan_final_turn
+		us.plan.asleep = u.plan_asleep
+		us.plan.reserve = u.plan_reserve
+		us.plan.delayed = u.plan_delayed
+		us.plan.waiting_for_tasks = u.plan_wait
+		us.plan.ai_control = u.plan_aicontrol
+		us.plan.supply_alarm = u.plan_supply_alarm
+		us.plan.supply_is_low = u.plan_supply_is_low
+		us.plan.waiting_for_transport = u.plan_wait_transport
+		state_value_destroy(&us.plan.main_goal)
+		us.plan.main_goal = ival_to_state_value(u.plan_maingoal)
+		state_value_destroy(&us.plan.formation)
+		us.plan.formation = ival_to_state_value(u.plan_formation)
+		for t in u.tasks { append(&us.plan.tasks, t) }
+		us.plan.last_action = u.plan_lastaction
+		us.plan.last_result = u.plan_lastresult
+		us.plan.last_task = u.plan_last_task
+		us.plan.last_task_outcome = Task_Outcome(u.plan_last_task_outcome)
+		us.plan.execs_this_turn = u.plan_execs_this_turn
+		us.plan.funit_id = u.plan_funit_id
 		append(&s.units, us)
 	}
 	return s

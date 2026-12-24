@@ -43,7 +43,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M1 preview window (Esc/close quits, F1 toggles
+The AppImage opens the Mercurius M4 progress-preview window (Esc/close quits, F1 toggles
 details). `--cli` dispatches the bundled headless CLI:
 
 ```sh
@@ -66,6 +66,11 @@ out/mercurius/bin/xconq oracle-trace mercurius/tests/traces/combat.ftrace
 out/mercurius/bin/xconq gdl-parse lib/duel.g
 out/mercurius/bin/xconq gdl-check --lib lib
 out/mercurius/bin/xconq gdl-model --module duel --state
+out/mercurius/bin/xconq run-script --module duel --script FILE
+out/mercurius/bin/xconq query-action --module duel --actor 1 --action none
+out/mercurius/bin/xconq query-unit --module duel --unit 1
+out/mercurius/bin/xconq query-plan --module duel --unit 1
+out/mercurius/bin/xconq query-cell --module duel --x 10 --y 7
 ```
 
 `inventory` accounts for all 808 unique symbols in the historical `kernel/*.def`

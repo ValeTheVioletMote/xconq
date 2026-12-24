@@ -50,6 +50,7 @@ echo "== GDL parser/model and generated definitions =="
 echo "== Trace parser fixtures =="
 "$bin" trace-check mercurius/tests/traces/duel_move.ftrace | grep -q 'oracle=1 ferrugo=1'
 "$bin" trace-check mercurius/tests/traces/combat.ftrace | grep -q 'oracle=1 ferrugo=1'
+"$bin" trace-check mercurius/tests/traces/m4_framework.ftrace | grep -q 'oracle=4 ferrugo=4'
 if "$bin" trace-check mercurius/tests/traces/malformed_missing_game.ftrace >/dev/null 2>&1; then
   echo "malformed trace unexpectedly accepted" >&2
   exit 1
@@ -77,6 +78,26 @@ awk '/^\[events\]$/{p=1;next}/^\[state\]$/{p=0}p' "$tmp/combat_1.txt" \
   | diff -u mercurius/tests/golden/combat_events.txt -
 grep -q '(hp 8)' "$tmp/combat_1.txt"
 grep -q '(acp-per-turn 2)' "$tmp/combat_1.txt"
+
+echo "== M4 command/action/task/plan framework =="
+"$bin" inventory | grep -q '^action=24 task=17 plan=6 command=104 '
+"$bin" oracle-trace mercurius/tests/traces/m4_framework.ftrace > "$tmp/m4_oracle.txt"
+sed -n 's/^F|//p' mercurius/tests/traces/m4_framework.ftrace \
+  | sed 's/^[[:space:]]*//' > "$tmp/m4_native.txt"
+"$bin" run-script --module duel --seed 12345 --script "$tmp/m4_native.txt" \
+  > "$tmp/m4_native_out.txt"
+grep ' tries ' "$tmp/m4_oracle.txt" | diff -u - <(grep ' tries ' "$tmp/m4_native_out.txt")
+
+"$bin" query-action --module duel --actor 1 --action none \
+  | grep -q 'result=action-done legal=true check-implemented=true do-implemented=true'
+"$bin" query-action --module duel --actor 1 --action disband \
+  | grep -q 'result=cannot-do legal=false check-implemented=true do-implemented=false'
+"$bin" query-unit --module duel --unit 1 \
+  | grep -q 'unit 1 type=tank side=1 x=10 y=7 z=0 hp=10 acp=2'
+"$bin" query-plan --module duel --unit 1 \
+  | grep -q 'plan 1 present=true type=Passive tasks=0'
+"$bin" query-cell --module duel --x 10 --y 7 \
+  | grep -q 'cell 10 7 in-area=true'
 
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
@@ -106,4 +127,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M3 verification lane passed"
+echo "OK: Mercurius M0-M4 verification lane passed"
