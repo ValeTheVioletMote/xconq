@@ -187,7 +187,7 @@ alive before rules grow sideways.
   upcoming rules.
 
 ### M3 — Historical initialization parity
-- **Status:** `[ ]` **Depends:** M2
+- **Status:** `[x]` **Depends:** M2
 - **Work:** Complete GDL initialization and synthesis (terrain/aux/elevation/
   people/control/material layers, countries/towns/cities/independents, names,
   supplies/tooling, initial treasury/research, roads/weather/date/features,

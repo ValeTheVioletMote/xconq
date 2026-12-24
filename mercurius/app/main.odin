@@ -22,6 +22,9 @@ usage :: proc() {
 	fmt.println("  xconq gdl-parse FILE")
 	fmt.println("  xconq gdl-check [--lib DIR]")
 	fmt.println("  xconq gdl-model --module NAME [--lib DIR] [--variant KEY] [--state]")
+	fmt.println("  xconq state-snapshot --module NAME [--lib DIR]")
+	fmt.println("  xconq state-dump-layers --module NAME [--lib DIR]")
+	fmt.println("  xconq state-dump-full --module NAME [--lib DIR]")
 }
 
 repo_default :: proc() -> string {
@@ -403,6 +406,196 @@ cmd_gdl_model :: proc(args: []string) -> int {
 	return 0
 }
 
+
+cmd_state_dump_layers :: proc(args: []string) -> int {
+	lib_dir := "lib"
+	module := ""
+	has_module := false
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			lib_dir = value
+		case "--module":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			module = value
+			has_module = true
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	if !has_module {
+		fmt.eprintln("state-dump-layers requires --module NAME")
+		return 2
+	}
+	state, serr := engine.initialize_module_state(lib_dir, module, 12345, nil)
+	defer engine.state_destroy(&state)
+	if serr != "" {
+		fmt.eprintf("state build error: %s\n", serr)
+		return 1
+	}
+	w := int(state.geometry.width)
+	h := int(state.geometry.height)
+	fmt.printf("geometry %d %d xwrap=%v\n", w, h, state.geometry.xwrap)
+	emit := proc(kind: string, id: i32, vals: []i32, w, h: int) {
+		fmt.printf("layer %s %d %d %d\n", kind, id, w, h)
+		for y := h - 1; y >= 0; y -= 1 {
+			for x := 0; x < w; x += 1 {
+				if x > 0 { fmt.print(" ") }
+				fmt.print(vals[y * w + x])
+			}
+			fmt.print("\n")
+		}
+	}
+	{
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.terrain { if i < len(vals) { vals[i] = i32(c) } }
+		emit("terrain", 0, vals, w, h)
+	}
+	for al in state.layers.aux {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in al.cells { if i < len(vals) { vals[i] = i32(c) } }
+		emit("aux", al.terrain_type, vals, w, h)
+	}
+	if len(state.layers.elevations) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.elevations { if i < len(vals) { vals[i] = i32(c) } }
+		emit("elevations", 0, vals, w, h)
+	}
+	if len(state.layers.people) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.people { if i < len(vals) { vals[i] = i32(c) } }
+		emit("people-sides", 0, vals, w, h)
+	}
+	if len(state.layers.control) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.control { if i < len(vals) { vals[i] = i32(c) } }
+		emit("control-sides", 0, vals, w, h)
+	}
+	for ml in state.layers.materials {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in ml.cells { if i < len(vals) { vals[i] = i32(c) } }
+		emit("material", ml.material_id, vals, w, h)
+	}
+	if len(state.layers.temperatures) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.temperatures { if i < len(vals) { vals[i] = i32(c) } }
+		emit("temperatures", 0, vals, w, h)
+	}
+	if len(state.layers.clouds) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.clouds { if i < len(vals) { vals[i] = i32(c) } }
+		emit("clouds", 0, vals, w, h)
+	}
+	if len(state.layers.winds) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.winds { if i < len(vals) { vals[i] = i32(c) } }
+		emit("winds", 0, vals, w, h)
+	}
+	if len(state.layers.users) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.users { if i < len(vals) { vals[i] = i32(c) } }
+		emit("user", 0, vals, w, h)
+	}
+	if len(state.layers.features) > 0 {
+		fmt.printf("features %d\n", len(state.layers.features))
+		for f in state.layers.features {
+			fmt.printf("feature %d\t%s\t%s\t%d %d %d %d %d %d %d\n",
+				f.id, f.feattype, f.name, f.size, f.x, f.y, f.xmin, f.xmax, f.ymin, f.ymax)
+		}
+	}
+	if len(state.layers.feature_cells) > 0 {
+		vals := make([]i32, w * h)
+		defer delete(vals)
+		for c, i in state.layers.feature_cells { if i < len(vals) { vals[i] = i32(c) } }
+		emit("features-map", 0, vals, w, h)
+	}
+	return 0
+}
+
+cmd_state_dump_full :: proc(args: []string) -> int {
+	lib_dir := "lib"
+	module := ""
+	has_module := false
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			lib_dir = value
+		case "--module":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			module = value
+			has_module = true
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	if !has_module {
+		fmt.eprintln("state-dump-full requires --module NAME")
+		return 2
+	}
+	text, serr := engine.init_state_full_dump(lib_dir, module, 12345, nil)
+	defer delete(text)
+	if serr != "" {
+		fmt.eprintf("state build error: %s\n", serr)
+		return 1
+	}
+	fmt.print(text)
+	return 0
+}
+
+cmd_state_snapshot :: proc(args: []string) -> int {
+	lib_dir := "lib"
+	module := ""
+	has_module := false
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			lib_dir = value
+		case "--module":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			module = value
+			has_module = true
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	if !has_module {
+		fmt.eprintln("state-snapshot requires --module NAME")
+		return 2
+	}
+	state, serr := engine.initialize_module_state(lib_dir, module, 12345, nil)
+	defer engine.state_destroy(&state)
+	if serr != "" {
+		fmt.eprintf("state build error: %s\n", serr)
+		return 1
+	}
+	snap := engine.state_canonical_init_snapshot(&state)
+	defer delete(snap)
+	fmt.print(snap)
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -427,6 +620,12 @@ main :: proc() {
 		code = cmd_gdl_check(args)
 	case "gdl-model":
 		code = cmd_gdl_model(args)
+	case "state-snapshot":
+		code = cmd_state_snapshot(args)
+	case "state-dump-layers":
+		code = cmd_state_dump_layers(args)
+	case "state-dump-full":
+		code = cmd_state_dump_full(args)
 	case "help", "--help", "-h":
 		usage()
 		code = 0

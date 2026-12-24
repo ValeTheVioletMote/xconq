@@ -80,6 +80,15 @@ w_i32_slice :: proc(w: ^State_Writer, s: []i32) {
 	for v in s { w_i32(w, v) }
 }
 
+w_side_layers :: proc(w: ^State_Writer, arr: []Side_Layer) {
+	w_u32(w, u32(len(arr)))
+	for v in arr {
+		w_i32(w, v.side_id)
+		w_i32(w, v.param)
+		w_i16_slice(w, v.cells[:])
+	}
+}
+
 w_value :: proc(w: ^State_Writer, v: State_Value) {
 	w_u8(w, u8(v.kind))
 	w_i64(w, v.int)
@@ -297,6 +306,7 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 	w_bytes(&w, g.image_name)
 
 	l := &s.layers
+	w_i8_slice(&w, l.terrain[:])
 	w_u32(&w, u32(len(l.aux)))
 	for a in l.aux {
 		w_i32(&w, a.terrain_type)
@@ -315,20 +325,36 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 	w_i16_slice(&w, l.cloud_bottoms[:])
 	w_i16_slice(&w, l.cloud_heights[:])
 	w_i16_slice(&w, l.winds[:])
-	w_u32(&w, u32(len(l.terrain_views)))
-	for v in l.terrain_views {
-		w_i32(&w, v.side_id)
-		w_i16_slice(&w, v.cells[:])
-	}
-	w_u32(&w, u32(len(l.coverage)))
-	for v in l.coverage {
-		w_i32(&w, v.side_id)
-		w_i16_slice(&w, v.cells[:])
-	}
+	w_side_layers(&w, l.terrain_views[:])
+	w_side_layers(&w, l.terrain_view_dates[:])
+	w_side_layers(&w, l.aux_terrain_views[:])
+	w_side_layers(&w, l.material_views[:])
+	w_side_layers(&w, l.material_view_dates[:])
+	w_side_layers(&w, l.temperature_views[:])
+	w_side_layers(&w, l.temperature_view_dates[:])
+	w_side_layers(&w, l.cloud_views[:])
+	w_side_layers(&w, l.cloud_bottom_views[:])
+	w_side_layers(&w, l.cloud_height_views[:])
+	w_side_layers(&w, l.cloud_view_dates[:])
+	w_side_layers(&w, l.wind_views[:])
+	w_side_layers(&w, l.wind_view_dates[:])
+	w_side_layers(&w, l.coverage[:])
 	w_u32(&w, u32(len(l.unit_views)))
 	for v in l.unit_views {
 		w_i32(&w, v.side_id)
-		w_i32_slice(&w, v.unit_ids[:])
+		w_u32(&w, u32(len(v.entries)))
+		for e in v.entries {
+			w_i32(&w, e.utype)
+			w_i32(&w, e.siden)
+			w_i32(&w, e.size)
+			w_i32(&w, e.x)
+			w_i32(&w, e.y)
+			w_i32(&w, e.complete)
+			w_i32(&w, e.date)
+			w_i32(&w, e.uid)
+			w_bytes(&w, e.name)
+			w_bytes(&w, e.image_name)
+		}
 	}
 	w_u32(&w, u32(len(l.features)))
 	for f in l.features {
@@ -380,7 +406,7 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 
 	w_u32(&w, u32(len(s.sides)))
 	for side in s.sides {
-		w_i32(&w, side.id); w_bytes(&w, side.name); w_bool(&w, side.finished)
+		w_i32(&w, side.id); w_bytes(&w, side.name); w_bytes(&w, side.leader); w_bool(&w, side.finished)
 	}
 	w_u32(&w, u32(len(s.players)))
 	for p in s.players {
@@ -392,6 +418,11 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 		w_i32(&w, u.x); w_i32(&w, u.y); w_i32(&w, u.z)
 		w_i32(&w, u.hp); w_i32(&w, u.acp); w_i32(&w, u.transport_id)
 		w_bool(&w, u.alive)
+		w_bytes(&w, u.name); w_bytes(&w, u.image_name)
+		w_i32(&w, u.number); w_i32(&w, u.cp); w_i32(&w, u.cxp)
+		w_i32(&w, u.morale); w_i32(&w, u.tracking); w_i32(&w, u.point_value)
+		w_i32(&w, u.appear); w_i32(&w, u.disappear)
+		w_i64_slice(&w, u.supply[:])
 	}
 	w_u32(&w, u32(len(s.doctrines)))
 	for d in s.doctrines {
@@ -411,7 +442,7 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 	}
 	w_u32(&w, u32(len(s.history)))
 	for h in s.history {
-		w_i32(&w, h.startdate); w_bytes(&w, h.typ)
+		w_i32(&w, h.startdate); w_i32(&w, h.enddate); w_bytes(&w, h.typ)
 		w_bool(&w, h.observers_all); w_i64(&w, h.observers_mask)
 		for d in h.data { w_i32(&w, d) }
 	}
@@ -419,7 +450,7 @@ state_serialize :: proc(s: ^Game_State) -> []u8 {
 	for p in s.past_units {
 		w_i32(&w, p.id); w_i32(&w, p.utype)
 		w_i32(&w, p.x); w_i32(&w, p.y); w_i32(&w, p.z)
-		w_i32(&w, p.side_id); w_bytes(&w, p.name)
+		w_i32(&w, p.side_id); w_bytes(&w, p.name); w_i32(&w, p.number)
 	}
 	return w.buf[:]
 }
@@ -502,6 +533,24 @@ d_i32_slice :: proc(d: ^Decoder) -> []i32 {
 		return nil
 	}
 	return v
+}
+
+d_side_layers :: proc(d: ^Decoder, dst: ^[dynamic]Side_Layer) {
+	n := d_u32(d)
+	if int(n) > MAX_CODEC_ELEMS {
+		d.ok = false
+		return
+	}
+	for i := 0; i < int(n) && d.ok; i += 1 {
+		append(dst, Side_Layer{side_id = d_i32(d), param = d_i32(d)})
+		if !d.ok { break }
+		cells := d_i16_slice(d)
+		if !d.ok { break }
+		sl := &dst[len(dst) - 1]
+		sl.cells = make([dynamic]i16, 0, len(cells))
+		for v in cells { append(&sl.cells, v) }
+		delete(cells)
+	}
 }
 
 d_value :: proc(d: ^Decoder, depth := 0) -> State_Value {
@@ -601,6 +650,14 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 	g.image_name = d_string(&d)
 
 	l := &s.layers
+	{
+		tcells := d_i8_slice(&d)
+		if d.ok {
+			l.terrain = make([dynamic]i8, 0, len(tcells))
+			for v in tcells { append(&l.terrain, v) }
+			delete(tcells)
+		}
+	}
 	n := d_u32(&d)
 	if int(n) > MAX_CODEC_ELEMS { d.ok = false }
 	for i := 0; i < int(n) && d.ok; i += 1 {
@@ -677,45 +734,42 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 			delete(cells)
 		}
 	}
-	n = d_u32(&d)
-	if int(n) > MAX_CODEC_ELEMS { d.ok = false }
-	for i := 0; i < int(n) && d.ok; i += 1 {
-		append(&l.terrain_views, Side_Layer{side_id = d_i32(&d)})
-		if d.ok {
-			cells := d_i16_slice(&d)
-			if d.ok {
-				sl := &l.terrain_views[len(l.terrain_views) - 1]
-				sl.cells = make([dynamic]i16, 0, len(cells))
-				for v in cells { append(&sl.cells, v) }
-				delete(cells)
-			}
-		}
-	}
-	n = d_u32(&d)
-	if int(n) > MAX_CODEC_ELEMS { d.ok = false }
-	for i := 0; i < int(n) && d.ok; i += 1 {
-		append(&l.coverage, Side_Layer{side_id = d_i32(&d)})
-		if d.ok {
-			cells := d_i16_slice(&d)
-			if d.ok {
-				sl := &l.coverage[len(l.coverage) - 1]
-				sl.cells = make([dynamic]i16, 0, len(cells))
-				for v in cells { append(&sl.cells, v) }
-				delete(cells)
-			}
-		}
-	}
+	d_side_layers(&d, &l.terrain_views)
+	d_side_layers(&d, &l.terrain_view_dates)
+	d_side_layers(&d, &l.aux_terrain_views)
+	d_side_layers(&d, &l.material_views)
+	d_side_layers(&d, &l.material_view_dates)
+	d_side_layers(&d, &l.temperature_views)
+	d_side_layers(&d, &l.temperature_view_dates)
+	d_side_layers(&d, &l.cloud_views)
+	d_side_layers(&d, &l.cloud_bottom_views)
+	d_side_layers(&d, &l.cloud_height_views)
+	d_side_layers(&d, &l.cloud_view_dates)
+	d_side_layers(&d, &l.wind_views)
+	d_side_layers(&d, &l.wind_view_dates)
+	d_side_layers(&d, &l.coverage)
 	n = d_u32(&d)
 	if int(n) > MAX_CODEC_ELEMS { d.ok = false }
 	for i := 0; i < int(n) && d.ok; i += 1 {
 		append(&l.unit_views, Unit_View{side_id = d_i32(&d)})
 		if d.ok {
-			ids := d_i32_slice(&d)
-			if d.ok {
-				uv := &l.unit_views[len(l.unit_views) - 1]
-				uv.unit_ids = make([dynamic]i32, 0, len(ids))
-				for v in ids { append(&uv.unit_ids, v) }
-				delete(ids)
+			ec := d_u32(&d)
+			if int(ec) > MAX_CODEC_ELEMS { d.ok = false }
+			uv := &l.unit_views[len(l.unit_views) - 1]
+			uv.entries = make([dynamic]Unit_View_Entry, 0, int(ec))
+			for j := 0; j < int(ec) && d.ok; j += 1 {
+				e := Unit_View_Entry{}
+				e.utype = d_i32(&d)
+				e.siden = d_i32(&d)
+				e.size = d_i32(&d)
+				e.x = d_i32(&d)
+				e.y = d_i32(&d)
+				e.complete = d_i32(&d)
+				e.date = d_i32(&d)
+				e.uid = d_i32(&d)
+				e.name = d_string(&d)
+				e.image_name = d_string(&d)
+				if d.ok { append(&uv.entries, e) }
 			}
 		}
 	}
@@ -815,6 +869,7 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 		side := &s.sides[len(s.sides) - 1]
 		side.id = d_i32(&d)
 		side.name = d_string(&d)
+		side.leader = d_string(&d)
 		side.finished = d_bool(&d)
 	}
 	n = d_u32(&d)
@@ -841,6 +896,24 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 		u.acp = d_i32(&d)
 		u.transport_id = d_i32(&d)
 		u.alive = d_bool(&d)
+		u.name = d_string(&d)
+		u.image_name = d_string(&d)
+		u.number = d_i32(&d)
+		u.cp = d_i32(&d)
+		u.cxp = d_i32(&d)
+		u.morale = d_i32(&d)
+		u.tracking = d_i32(&d)
+		u.point_value = d_i32(&d)
+		u.appear = d_i32(&d)
+		u.disappear = d_i32(&d)
+		if d.ok {
+			supply := d_i64_slice(&d)
+			if d.ok {
+				u.supply = make([dynamic]i64, 0, len(supply))
+				for v in supply { append(&u.supply, v) }
+				delete(supply)
+			}
+		}
 	}
 	n = d_u32(&d)
 	if int(n) > MAX_CODEC_ELEMS { d.ok = false }
@@ -881,6 +954,7 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 		append(&s.history, History_Event_State{})
 		h := &s.history[len(s.history) - 1]
 		h.startdate = d_i32(&d)
+		h.enddate = d_i32(&d)
 		h.typ = d_string(&d)
 		h.observers_all = d_bool(&d)
 		h.observers_mask = d_i64(&d)
@@ -900,6 +974,7 @@ state_deserialize :: proc(data: []u8) -> (s: Game_State, err: string) {
 		p.z = d_i32(&d)
 		p.side_id = d_i32(&d)
 		p.name = d_string(&d)
+		p.number = d_i32(&d)
 	}
 
 	if !d.ok {

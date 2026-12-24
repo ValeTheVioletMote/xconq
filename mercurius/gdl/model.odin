@@ -646,11 +646,31 @@ model_absorb :: proc(m: ^Game_Model, expr: Expr) {
 	case "variants", "if", "else", "end-if", "include", "print", "imf", "palette", "color":
 		// Metadata/handled during expansion; not structural model payloads.
 	case:
-		if len(items) > 3 {
-			_, xok := expr_number(items[1])
-			_, yok := expr_number(items[2])
-			_, sok := expr_number(items[3])
-			if xok && yok && sok {
+		if len(items) > 1 {
+			direct := len(items) > 3
+			if direct {
+				_, xok := expr_number(items[1])
+				_, yok := expr_number(items[2])
+				_, sok := expr_number(items[3])
+				if xok && yok && sok {
+					append(&m.units, expr_clone(expr))
+					return
+				}
+			}
+			// Unit calls may give coordinates/side as properties:
+			//   (kid (n "Tommy") (@ 7 10) (s 1))
+			property_coords := false
+			for i := 1; i < len(items); i += 1 {
+				if sub, is_list := expr_list(items[i]); is_list && len(sub) > 0 {
+					if k, kok := expr_symbol(sub[0]); kok {
+						if k == "@" || k == "at" || k == "s" {
+							property_coords = true
+							break
+						}
+					}
+				}
+			}
+			if property_coords {
 				append(&m.units, expr_clone(expr))
 				return
 			}

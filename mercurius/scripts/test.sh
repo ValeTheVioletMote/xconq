@@ -106,4 +106,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M2 verification lane passed"
+echo "OK: Mercurius M0-M3 verification lane passed"

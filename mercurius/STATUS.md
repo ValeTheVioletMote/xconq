@@ -1,6 +1,6 @@
 # Mercurius status
 
-Date: 2026-12-23
+Date: 2026-12-24
 Branch: `mercurius`
 
 ## Completed (verified by `mercurius/scripts/test.sh` and packaging smoke)
@@ -40,6 +40,29 @@ Branch: `mercurius`
     codec whose malformed/truncated inputs are rejected. Codec roundtrip is
     tested for duel state.
 
+- **M3 — Historical initialization parity:**
+  - Ported the historical initialization/synthesis path directly into the live
+    Odin state from untouched `kernel/` reference: terrain/aux/elevation/people/
+    control/material/temperature/cloud/wind/user layers, features, countries,
+    towns/cities/independents, generated names, supplies/tooling, initial
+    treasury/research, roads/weather/dates, scorekeeper metadata, AI snapshots,
+    plans/opinions/past units, and history.
+  - Exact per-side visibility storage and semantics are implemented in typed
+    state (`views.odin` + side fields): terrain/aux/material/weather view layers
+    and dates, coverage layers, hash-bucket unit-view stacks with historical
+    ordering and mistake-type selection, seer/occupant traversal, ranged views,
+    sun/lighting coverage refresh, and capture/revolt/kill/type-change/side-change
+    view lifecycle tails.
+  - Typed `Game_State` now carries side view layers (terrain/aux/material/
+    temperature/cloud/wind views and dates), ordered unit-view entries, full
+    unit runtime fields, past units, and history events; the deterministic codec
+    roundtrips all of them, and leak-checked tests cover initialized classic/
+    beirut/voyages state and codec roundtrips.
+  - Full-state, hidden-state, layer/feature, and exact-view comparators pass
+    across all 77 shipped `fullsave2` modules with zero diffs (only documented
+    canonical history trailing-zero normalization).
+  - Temporary debug tracing/print output removed.
+
 - **M1 — toolchain, platform preview, packaging, and portability gate:**
   - Pinned Odin `dev-2026-12` Linux archive SHA-256 in `fetch-odin.sh`.
   - Reproducible Ubuntu 26.04 dev container with clang/lld/SDL3/Tcl/Tk and
@@ -71,6 +94,7 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M3 historical initialization parity: synthesize terrain/aux/elevation/
-people/control/materials/countries/units directly into the typed state and
-compare full canonical state against the historical oracle across the corpus.
+Begin M4 command/action/task/plan framework and headless API: typed registries and
+codecs for all actions, tasks, plan types, and commands; result/rejection
+taxonomy; actor state and action pipeline; task queue execution; plan lifecycle;
+and UI-facing legality/reason queries.
