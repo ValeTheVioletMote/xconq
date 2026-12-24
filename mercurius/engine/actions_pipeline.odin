@@ -177,7 +177,7 @@ action_check_change_side :: proc(st: ^Init_State, actor_slot, actee_slot, side_s
 
 action_check_implemented :: proc(kind: i32) -> bool {
 	#partial switch Action_Index(kind) {
-	case .None, .Disband, .Change_Side:
+	case .None, .Move, .Enter, .Disband, .Change_Side:
 		return true
 	case:
 		return false
@@ -186,7 +186,7 @@ action_check_implemented :: proc(kind: i32) -> bool {
 
 action_do_implemented :: proc(kind: i32) -> bool {
 	#partial switch Action_Index(kind) {
-	case .None:
+	case .None, .Move, .Enter:
 		return true
 	case:
 		return false
@@ -202,6 +202,10 @@ action_check_dispatch :: proc(
 	#partial switch Action_Index(action.kind) {
 	case .None:
 		return RESULT_DONE
+	case .Move:
+		return mv_check_move(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2])
+	case .Enter:
+		return mv_check_enter(st, actor_slot, actee_slot, data.units[0])
 	case .Disband:
 		return action_check_disband(st, actor_slot, actee_slot)
 	case .Change_Side:
@@ -222,6 +226,10 @@ action_do_dispatch :: proc(
 	#partial switch Action_Index(action.kind) {
 	case .None:
 		return RESULT_DONE
+	case .Move:
+		return mv_do_move(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2])
+	case .Enter:
+		return mv_do_enter(st, actor_slot, actee_slot, data.units[0])
 	case:
 		return RESULT_ERROR
 	}
@@ -303,7 +311,12 @@ action_shortest_type_name :: proc(st: ^Init_State, ut: int) -> string {
 			strings.write_byte(&b, ch[0])
 			return strings.clone(strings.to_string(b))
 		}
-		strings.write_string(&b, st.units_def.rows[ut].name)
+		name := st.units_def.rows[ut].name
+		// Historical shortest_unique_name effectively truncates to the
+		// first byte of the type name when no explicit char is set.
+		if len(name) > 0 {
+			strings.write_byte(&b, name[0])
+		}
 	}
 	return strings.clone(strings.to_string(b))
 }
@@ -428,6 +441,42 @@ command_validate_actor_side :: proc(
 	return actor_slot, true
 }
 
+mv_command_dir_index :: proc(name: string) -> i32 {
+	switch name {
+	case "northeast": return 0
+	case "east":      return 1
+	case "southeast": return 2
+	case "southwest": return 3
+	case "west":      return 4
+	case "northwest": return 5
+	case "north":     return 0
+	case "south":     return 3
+	}
+	return -1
+}
+
+mv_embarkation_unit_for :: proc(st: ^Init_State, slot: int) -> int {
+	u := &st.units[slot]
+	cur := i_stack_at(st, u.x, u.y)
+	for cur >= 0 {
+		next := int(st.units[cur].nexthere)
+		t := cur
+		if t != int(u.transport_id) && action_check_valid(mv_check_enter(st, slot, slot, t)) {
+			return t
+		}
+		occ := int(st.units[t].occupant)
+		for occ >= 0 && occ < len(st.units) {
+			onext := int(st.units[occ].nexthere)
+			if occ != int(u.transport_id) && action_check_valid(mv_check_enter(st, slot, slot, occ)) {
+				return occ
+			}
+			occ = onext
+		}
+		cur = next
+	}
+	return -1
+}
+
 command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome {
 	out := Command_Outcome{status = .Rejected, reason = .None}
 	// Validate that only known envelope kinds reach dispatch.
@@ -446,6 +495,14 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		for i := 0; i < required && i < MAX_ACTION_ARGS; i += 1 {
 			action.args[i] = cmd.args[i]
 		}
+		au := &st.units[actor_slot]
+		out.actor_pre_valid = true
+		out.actor_pre_x = au.x
+		out.actor_pre_y = au.y
+		out.actor_pre_z = au.z
+		out.actor_pre_transport_id = au.transport_id
+		out.actor_pre_utype = au.utype
+		out.actor_pre_side = au.side
 		rslt := action_execute(st, actor_slot, action)
 		out.action = action
 		out.result_code = rslt
@@ -534,7 +591,11 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 	}
 	switch cmd.name {
 	case "reserve", "sleep", "wake", "wakeall", "auto", "clear-plan",
-		"delay", "replan", "idle", "return", "collect", "formation", "name":
+		"delay", "replan", "idle", "return", "collect", "formation", "name",
+		"northeast", "east", "southeast", "southwest", "west", "northwest",
+		"north", "south", "northeast-multiple", "east-multiple", "southeast-multiple",
+		"southwest-multiple", "west-multiple", "northwest-multiple",
+		"move-to", "embark", "disembark":
 		actor_slot, ok := command_validate_actor_side(st, cmd, &out)
 		if !ok { return out }
 		u := &st.units[actor_slot]
@@ -610,6 +671,57 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 			out.status = .Unsupported
 			out.reason = .Unsupported
 			return out
+		case "northeast", "east", "southeast", "southwest", "west", "northwest",
+			"north", "south", "northeast-multiple", "east-multiple", "southeast-multiple",
+			"southwest-multiple", "west-multiple", "northwest-multiple":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			dir := mv_command_dir_index(cmd.name)
+			if dir < 0 { return command_reject(.Unsupported, &out) }
+			count := cmd.prefix
+			if count < 0 {
+				if strings.has_suffix(cmd.name, "-multiple") { count = 9999 } else { count = 1 }
+			}
+			t := Task_State{kind = i32(Task_Index.Move_Dir)}
+			t.args[0] = dir; t.args[1] = count
+			ph_add_task(st, actor_slot, CLEAR_AGENDA, t)
+		case "move-to":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			fields := strings.fields(cmd.raw_args)
+			defer delete(fields)
+			if len(fields) < 2 { return command_reject(.InvalidArgs, &out) }
+			x, xok := parse_i32_token(fields[0])
+			y, yok := parse_i32_token(fields[1])
+			if !xok || !yok || !i_in_area(st, x, y) { return command_reject(.InvalidArgs, &out) }
+			dist: i32 = 0
+			if len(fields) >= 3 {
+				d, dok := parse_i32_token(fields[2])
+				if !dok { return command_reject(.InvalidArgs, &out) }
+				dist = d
+			}
+			t := Task_State{kind = i32(Task_Index.Move_To)}
+			t.args[0] = x; t.args[1] = y; t.args[2] = 0; t.args[3] = dist; t.args[4] = MV_EITHERWAY
+			ph_add_task(st, actor_slot, CLEAR_AGENDA, t)
+		case "embark":
+			transport := mv_embarkation_unit_for(st, actor_slot)
+			if transport < 0 { return command_reject(.ActionResultRejected, &out) }
+			if !mv_action_prep_enter(st, actor_slot, actor_slot, transport) {
+				return command_reject(.NoActor, &out)
+			}
+		case "disembark":
+			tr := int(u.transport_id)
+			if tr < 0 { return command_reject(.ActionResultRejected, &out) }
+			parent := int(st.units[tr].transport_id)
+			if parent >= 0 && mv_can_occupy_transport(st, int(u.utype), parent) {
+				if !mv_action_prep_enter(st, actor_slot, actor_slot, parent) {
+					return command_reject(.NoActor, &out)
+				}
+			} else if i_type_can_occupy_cell(st, int(u.utype), u.x, u.y) {
+				if !mv_action_prep_move(st, actor_slot, actor_slot, u.x, u.y, u.z) {
+					return command_reject(.NoActor, &out)
+				}
+			} else {
+				return command_reject(.ActionResultRejected, &out)
+			}
 		}
 		out.status = .Accepted
 		return out

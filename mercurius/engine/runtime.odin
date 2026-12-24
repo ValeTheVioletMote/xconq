@@ -1,5 +1,6 @@
 package engine
 
+import "core:fmt"
 import "core:strings"
 
 import "mercurius:gdl"
@@ -50,10 +51,140 @@ runtime_step_unit_plan :: proc(rt: ^Runtime, unit_id: i32) -> int {
 	return ph_execute_plan(&rt.st, slot)
 }
 
+runtime_unit_has_pending_action :: proc(st: ^Init_State, slot: int) -> bool {
+	if slot < 0 || slot >= len(st.units) { return false }
+	u := &st.units[slot]
+	return u.act_present && u.nextaction.kind != 0
+}
+
+runtime_unit_has_acp_left :: proc(st: ^Init_State, slot: int) -> bool {
+	if slot < 0 || slot >= len(st.units) { return false }
+	u := &st.units[slot]
+	if !u.act_present { return false }
+	return u.acp > 0 || i_u_prop_int(st, int(u.utype), "acp-independent") != 0
+}
+
+runtime_unit_is_active :: proc(st: ^Init_State, slot: int) -> bool {
+	return i_hu_in_play(st, slot) && i_hu_completed(st, slot)
+}
+
+// Mirrors kernel/run.c move_one_unit_multiple for the headless command lane.
+// This is deterministic and bounded; turn-end/phase progression is owned by
+// M8 and is not advanced here.
+runtime_move_unit_multiple :: proc(rt: ^Runtime, slot: int, lim: int) -> int {
+	st := &rt.st
+	if slot < 0 || slot >= len(st.units) { return 0 }
+	u := &st.units[slot]
+	if !u.used || !u.alive { return 0 }
+	if !u.act_present || (u.initacp < 1 && i_u_prop_int(st, int(u.utype), "acp-independent") == 0) {
+		return 0
+	}
+	acp1 := u.acp
+	num := 0
+	buzz := 0
+	for runtime_unit_is_active(st, slot) && runtime_unit_has_acp_left(st, slot) &&
+		num < lim && buzz < lim {
+		u = &st.units[slot]
+		plan_ok := u.plan_present && !u.plan_asleep && !u.plan_reserve && !u.plan_delayed
+		pending := runtime_unit_has_pending_action(st, slot)
+		if !plan_ok && !pending { break }
+		u = &st.units[slot]
+		if !u.alive { break }
+		if pending {
+			action := u.nextaction
+			_ = action_execute(st, slot, action)
+			u = &st.units[slot]
+			if u.act_present { u.nextaction = Action_State{} }
+			num += 1
+		} else if u.plan_present {
+			if u.plan_wait || u.plan_asleep || u.plan_reserve || u.plan_delayed { break }
+			_ = ph_execute_plan(st, slot)
+			buzz += 1
+		} else {
+			break
+		}
+		u = &st.units[slot]
+		if u.act_present && u.acp == acp1 && num > 1 {
+			u.nextaction = Action_State{}
+			if u.plan_present { u.plan_type = PLAN_PASSIVE_INDEX }
+		}
+	}
+	return num
+}
+
+runtime_run_turn :: proc(rt: ^Runtime) -> int {
+	st := &rt.st
+	total := 0
+	for iter := 0; iter < 1000; iter += 1 {
+		progress := 0
+		use_pri := init_globals_get_int(st, "use-side-priority") != 0
+		target_pri: i32 = 999999
+		if use_pri {
+			for si := 0; si < len(st.sides); si += 1 {
+				s := &st.sides[si]
+				if s.ingame && !s.finished_turn && s.priority >= 0 && s.priority < target_pri {
+					target_pri = s.priority
+				}
+			}
+		}
+		// Default unit action priority is the highest (numerically lowest)
+		// declared among unit types.
+		unit_pri: i64 = 999999
+		for ui := 0; ui < len(st.units_def.rows); ui += 1 {
+			p := i_u_prop_int(st, ui, "action-priority")
+			if p < unit_pri { unit_pri = p }
+		}
+		for si := 0; si < len(st.sides); si += 1 {
+			s := &st.sides[si]
+			if !s.ingame || s.finished_turn { continue }
+			if use_pri && s.priority != target_pri { continue }
+			if si >= len(st.side_lists) { continue }
+			list := make([dynamic]i32, len(st.side_lists[si]))
+			copy(list[:], st.side_lists[si][:])
+			defer delete(list)
+			for s32 in list {
+				slot := int(s32)
+				if slot < 0 || slot >= len(st.units) { continue }
+				u := &st.units[slot]
+				if !u.used || !u.alive || !u.act_present { continue }
+				if i_u_prop_int(st, int(u.utype), "action-priority") != unit_pri { continue }
+				if u.plan_present { u.plan_delayed = false }
+				if u.initacp > 0 || i_u_prop_int(st, int(u.utype), "acp-independent") != 0 {
+					progress += runtime_move_unit_multiple(rt, slot, 99)
+				}
+			}
+		}
+		if progress == 0 { break }
+		total += progress
+	}
+	return total
+}
+
 runtime_action_line :: proc(rt: ^Runtime, actor_id: i32, action: Action_State, result: i32) -> string {
 	slot := action_find_unit_alive(&rt.st, actor_id)
 	if slot < 0 { return fmt_aprintf_noop() }
 	return action_result_line(&rt.st, slot, action, result)
+}
+
+runtime_action_line_outcome :: proc(rt: ^Runtime, out: ^Command_Outcome) -> string {
+	slot := action_find_unit_alive(&rt.st, out.actor_id)
+	if slot < 0 { slot = mv_find_unit_dead_or_alive(&rt.st, out.actor_id) }
+	if slot < 0 { return fmt_aprintf_noop() }
+	if !out.actor_pre_valid {
+		return action_result_line(&rt.st, slot, out.action, out.result_code)
+	}
+	u := &rt.st.units[slot]
+	sx := u.x; sy := u.y; sz := u.z; str := u.transport_id
+	ut := u.utype; side := u.side
+	u.x = out.actor_pre_x; u.y = out.actor_pre_y; u.z = out.actor_pre_z
+	u.transport_id = out.actor_pre_transport_id
+	u.utype = out.actor_pre_utype
+	u.side = out.actor_pre_side
+	line := action_result_line(&rt.st, slot, out.action, out.result_code)
+	u = &rt.st.units[slot]
+	u.x = sx; u.y = sy; u.z = sz; u.transport_id = str
+	u.utype = ut; u.side = side
+	return line
 }
 
 fmt_aprintf_noop :: proc() -> string {
@@ -214,4 +345,20 @@ runtime_query_action :: proc(rt: ^Runtime, actor_id: i32, action: Action_State) 
 		return q
 	}
 	return action_query(&rt.st, slot, action)
+}
+
+
+runtime_format_units :: proc(rt: ^Runtime) -> string {
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	for i := 0; i < len(rt.st.units); i += 1 {
+		u := &rt.st.units[i]
+		if !u.used { continue }
+		q := runtime_query_unit(rt, u.id)
+		fmt.sbprintf(&b, "unit %d type=%s side=%d x=%d y=%d z=%d hp=%d acp=%d init-acp=%d alive=%v actor=%v plan=%v/%s tasks=%d asleep=%v reserve=%v delayed=%v wait=%v\n",
+			q.id, q.utype_name, q.side_id, q.x, q.y, q.z, q.hp, q.acp, q.init_acp,
+			q.alive, q.actor_present, q.has_plan, q.plan_type_name, q.task_count,
+			q.asleep, q.reserve, q.delayed, q.waiting_for_tasks)
+	}
+	return strings.clone(strings.to_string(b))
 }

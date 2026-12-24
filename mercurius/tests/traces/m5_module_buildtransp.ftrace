@@ -1,0 +1,8 @@
+# @game test/buildtransp.g
+# @seed 12345
+O| (1 1 move 7 15 0)
+F| (1 1 move 7 15 0)
+O| (1 2 move 10 14 0)
+F| (1 2 move 10 14 0)
+O| (1 1 move 5 15 0)
+F| (1 1 move 5 15 0)

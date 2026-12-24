@@ -213,7 +213,7 @@ alive before rules grow sideways.
   coverage.
 
 ### M5 — Movement, occupancy, transport, terrain, and ZOC
-- **Status:** `[ ]` **Depends:** M4
+- **Status:** `[x]` **Depends:** M4
 - **Work:** Port historical movement rules: hex geometry/wrap, terrain/border/
   connection/coating/road/river costs, `mp-to-*`/`acp-to-*`/free MP, supply
   material and consumption, capacity/size/stack ordering, transport/occupant
@@ -226,6 +226,9 @@ alive before rules grow sideways.
   deterministic replay.
 - **Exit:** movement/occupancy/terrain actions and tasks match oracle traces;
   no coarse BFS shortcut remains.
+- **Note:** 0.2.5 has no `return` task; `construct`/`resupply` economic task
+  handlers are implemented with the M7 economy/action set, while all movement
+  tasks (`move-dir`, `move-to`, `occupy`, `pickup`) match oracle traces here.
 
 ### M6 — Combat and combat actions
 - **Status:** `[ ]` **Depends:** M5

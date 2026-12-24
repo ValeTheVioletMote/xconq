@@ -1,0 +1,12 @@
+# @module duel
+# @seed 12345
+O| (1 1 move 10 8 0)
+F| (1 1 move 10 8 0)
+O| (1 1 move 10 9 0)
+F| (1 1 move 10 9 0)
+O| (1 1 move 10 10 0)
+F| (1 1 move 10 10 0)
+O| (1 1 move 10 7 0)
+F| (1 1 move 10 7 0)
+O| (2 2 move 10 12 0)
+F| (2 2 move 10 12 0)

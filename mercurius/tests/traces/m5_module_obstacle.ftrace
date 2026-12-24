@@ -1,0 +1,12 @@
+# @game test/obstacle.g
+# @seed 12345
+O| (1 2 move 4 7 0)
+F| (1 2 move 4 7 0)
+O| (1 2 move 5 7 0)
+F| (1 2 move 5 7 0)
+O| (1 2 move 6 7 0)
+F| (1 2 move 6 7 0)
+O| (1 2 move 7 7 0)
+F| (1 2 move 7 7 0)
+O| (1 2 move 8 7 0)
+F| (1 2 move 8 7 0)

@@ -63,6 +63,38 @@ Branch: `mercurius`
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
 
+- **M5 — Movement, occupancy, transport, terrain, ZOC, and movement tasks:**
+  - Ported historical movement rules directly from untouched
+    `kernel/move.c`, `kernel/unit.c`, and movement portions of
+    `kernel/task.c` (`mercurius/engine/movement.odin`), using parsed tables and
+    layers with no coarse BFS/path shortcut.
+  - Hex geometry/wrap helpers, speed modifiers (occupant/damage/wind/night),
+    MP/ACP/free-MP checks, terrain/border/connection/coating traversal costs,
+    world-exit costs, ZOC range/cost/blocking branches (range 0/1/2, friendly
+    destination exception), and connection/bridge survival are implemented.
+  - Capacity/stack ordering, transport occupancy links, carried-coordinate
+    updates, enter/move/disembark/destination-full behavior, lock/vanishes/
+    wrecks-on hazards, wrecked-type conversion, supply consumption, low-supply
+    alarms, starvation damage/death, tracking RNG draws, people-surrender, and
+    control-side updates follow historical ordering.
+  - Action checks/effects for `move` and `enter` produce oracle-identical
+    action lines, including pre-action actor type/location/transport snapshots
+    for lines printed before execution. Named movement commands and pending
+    task/action settling are wired into the headless runtime.
+  - Movement task handlers `move-dir`, `move-to`, `occupy`, and `pickup` are
+    implemented and settle to oracle states; move-to includes resupply
+    cancellation bookkeeping. (`construct`/`resupply` handlers remain with M7
+    economy actions; 0.2.5 has no `return` task.)
+  - Committed M5 fixtures/traces cover terrain/connection/border/coating costs,
+    transport capacity/stacking/carried movement, ZOC blocking/costs across
+    ranges, supply/starvation, vanish/wreck hazards, task paths/occupancy/
+    pickup, people/control changes, fog view maintenance, and module traces
+    `test/transport.g`, `test/buildtransp.g`, `test/around.g`,
+    `test/obstacle.g`, `test/routing.g`, and `duel`.
+  - Leak-checked engine tests cover costs, paths, ACP/MP, tasks, transport
+    capacity, ZOC, hazards, supply, people/control, fog view updates, and
+    deterministic replay; all three M3 parity comparators remain 77/77 green.
+
 - **M4 — Command/action/task/plan framework and headless API:**
   - Typed registries and deterministic codecs cover all 24 historical actions,
     17 tasks, 6 plan types, and 104 commands; action result/history codes are
@@ -122,7 +154,9 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M5 movement, occupancy, transport, terrain, and ZOC: port historical hex
-geometry/wrap, terrain/border/connection/coating/road/river costs, MP/ACP rules,
-capacity/stack ordering, transport/occupant links, vanishment/wreck rules, ZOC,
-and the movement tasks/actions with paired oracle traces.
+Begin M6 combat and combat actions: port `attack`, `overrun`, `fire-at`,
+`fire-into`, `capture`, and `detonate`, model-0/model-1 combat semantics,
+hit/fire/damage/LOS/ammo/material checks, protection/counter/withdraw/
+surrender/retreat/capture consequences, destruction/wreck/detonation rules,
+morale/cxp/treasury/stats/events, and exact legacy RNG draw order with seeded
+oracle traces.

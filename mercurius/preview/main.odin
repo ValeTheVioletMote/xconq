@@ -66,7 +66,8 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 		ui.draw_text(fb, 58, 306, "       Full layers + exact side views parity on 77 modules", 170, 184, 204, 255, 1.5)
 		ui.draw_text(fb, 58, 332, "[DONE] M4  Command/action/task/plan framework", 108, 214, 142, 255, 2.0)
 		ui.draw_text(fb, 58, 352, "       Typed codecs, rejection taxonomy, headless query API", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 386, "[NEXT] M5  Movement, occupancy, transport, terrain, ZOC", 235, 193, 96, 255, 2.0)
+		ui.draw_text(fb, 58, 372, "[DONE] M5  Movement, occupancy, transport, terrain, ZOC", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 394, "[NEXT] M6  Combat and combat actions", 235, 193, 96, 255, 2.0)
 
 		draw_panel(fb, 36, 438, 888, 110)
 		ui.draw_text(fb, 58, 458, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 2.0)
@@ -84,10 +85,11 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			"Model: 174 lib modules resolve/model cleanly; generated .def tables checked",
 			"State/views: typed layers, ordered unit views, history, deterministic roundtrip",
 			"M4: 104 commands / 24 actions / 17 tasks / 6 plans classified + codecs",
+			"M5: oracle-parity movement, transport, ZOC, hazards, tasks, fog replay",
 			"Platform: SDL3 software renderer verified on dummy video + Xvfb X11",
 			"UI: CPU RGBA framebuffer (960x600) letterboxed to resizable window",
 			"Deferred: Windows package smoke, real-desktop IME/DPI sign-off",
-			"Next: M5 movement, occupancy, transport, terrain, and ZOC rules",
+			"Next: M6 combat and combat actions",
 		}
 		y := 176
 		for line in lines {
@@ -99,7 +101,7 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 
 	// Footer.
 	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
-	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M4 preview build", 170, 184, 204, 255, 1.5)
+	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M5 preview build", 170, 184, 204, 255, 1.5)
 }
 
 fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
@@ -169,7 +171,7 @@ main :: proc() {
 	defer SDL.Quit()
 
 	window := SDL.CreateWindow(
-		cstring("Mercurius - M4 preview"),
+		cstring("Mercurius - M5 preview"),
 		CANVAS_WIDTH,
 		CANVAS_HEIGHT,
 		SDL.WINDOW_RESIZABLE,

@@ -1,0 +1,4 @@
+# @game mercurius/tests/fixtures/m5_people_control.g
+# @seed 12345
+O| (1 1 move 4 5 0)
+F| (1 1 move 4 5 0)

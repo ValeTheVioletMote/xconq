@@ -1,0 +1,10 @@
+# @game test/routing.g
+# @seed 12345
+O| (1 1 move 11 7 0)
+F| (1 1 move 11 7 0)
+O| (1 1 move 12 7 0)
+F| (1 1 move 12 7 0)
+O| (1 1 move 11 6 0)
+F| (1 1 move 11 6 0)
+O| (2 2 move 10 14 0)
+F| (2 2 move 10 14 0)

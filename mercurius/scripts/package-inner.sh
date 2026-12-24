@@ -114,9 +114,11 @@ cat > "$appdir/usr/share/metainfo/xconq-mercurius.appdata.xml" <<'APPDATA_EOF'
   <name>Xconq Mercurius</name>
   <summary>Odin migration preview for classic Xconq/remaster</summary>
   <description>
-    <p>Early progress preview for the native Odin Mercurius implementation.
-    This build demonstrates the pinned Odin toolchain and SDL3/software
-    framebuffer platform layer; game rules are not yet implemented.</p>
+    <p>Progress preview for the native Odin Mercurius implementation.
+    This build demonstrates the pinned Odin toolchain, SDL3/software
+    framebuffer platform layer, historical initialization, command framework,
+    and oracle-parity movement/transport/ZOC rules; combat and later systems
+    are in progress.</p>
   </description>
   <launchable type="desktop-id">xconq-mercurius.desktop</launchable>
 </component>

@@ -99,6 +99,43 @@ grep ' tries ' "$tmp/m4_oracle.txt" | diff -u - <(grep ' tries ' "$tmp/m4_native
 "$bin" query-cell --module duel --x 10 --y 7 \
   | grep -q 'cell 10 7 in-area=true'
 
+echo "== M5 movement, occupancy, transport, terrain, ZOC, tasks, and hazards =="
+: > "$tmp/m5_oracle_actions.txt"
+: > "$tmp/m5_native_actions.txt"
+for trace in \
+  m5_terrain m5_transport m5_transport_full m5_zoc m5_zoc_block \
+  m5_zoc_range2 m5_supply m5_hazards m5_path m5_path_mixed \
+  m5_tasks_occupy m5_tasks_pickup m5_tasks_movedir m5_people_control \
+  m5_fog m5_module_transport m5_module_buildtransp m5_module_around \
+  m5_module_obstacle m5_module_routing m5_duel; do
+  trace_file="mercurius/tests/traces/$trace.ftrace"
+  "$bin" trace-check "$trace_file" | grep -q 'oracle='
+  "$bin" oracle-trace "$trace_file" > "$tmp/m5_one_oracle.txt"
+  grep ' tries ' "$tmp/m5_one_oracle.txt" >> "$tmp/m5_oracle_actions.txt" || true
+  game=$(sed -n 's/^# @game //p' "$trace_file" | head -1)
+  module=$(sed -n 's/^# @module //p' "$trace_file" | head -1)
+  seed=$(sed -n 's/^# @seed //p' "$trace_file" | head -1)
+  sed -n 's/^F|//p' "$trace_file" | sed 's/^[[:space:]]*//' > "$tmp/m5_native_script.txt"
+  if [ -n "$game" ]; then
+    "$bin" run-script --game "$game" --seed "$seed" --script "$tmp/m5_native_script.txt" \
+      > "$tmp/m5_one_native.txt"
+  else
+    "$bin" run-script --module "$module" --seed "$seed" --script "$tmp/m5_native_script.txt" \
+      > "$tmp/m5_one_native.txt"
+  fi
+  grep ' tries ' "$tmp/m5_one_native.txt" >> "$tmp/m5_native_actions.txt" || true
+  if [ "$trace" = "m5_people_control" ]; then
+    # Both people-sides and control-sides rows must change to side 1.
+    test "$(grep -c '"4Xb5X"' "$tmp/m5_one_oracle.txt")" -eq 2
+  fi
+done
+diff -u mercurius/tests/golden/m5_actions.txt "$tmp/m5_oracle_actions.txt"
+diff -u "$tmp/m5_oracle_actions.txt" "$tmp/m5_native_actions.txt"
+
+"$bin" oracle-trace mercurius/tests/traces/m5_path_mixed.ftrace > "$tmp/m5_path_a.txt"
+"$bin" oracle-trace mercurius/tests/traces/m5_path_mixed.ftrace > "$tmp/m5_path_b.txt"
+cmp "$tmp/m5_path_a.txt" "$tmp/m5_path_b.txt"
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -127,4 +164,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M4 verification lane passed"
+echo "OK: Mercurius M0-M5 verification lane passed"
