@@ -661,6 +661,7 @@ cmd_run_script :: proc(args: []string) -> int {
 	opts := Runtime_CLI_Options{}
 	script_path := ""
 	dump_units := false
+	dump_full := false
 	for i := 2; i < len(args); i += 1 {
 		if args[i] == "--script" {
 			v, ok := next_flag_value(args, &i, args[i])
@@ -670,6 +671,10 @@ cmd_run_script :: proc(args: []string) -> int {
 		}
 		if args[i] == "--dump-units" {
 			dump_units = true
+			continue
+		}
+		if args[i] == "--dump-full" {
+			dump_full = true
 			continue
 		}
 		switch args[i] {
@@ -697,7 +702,7 @@ cmd_run_script :: proc(args: []string) -> int {
 			i += 1
 			continue
 		}
-		if args[i] == "--dump-units" { continue }
+		if args[i] == "--dump-units" || args[i] == "--dump-full" { continue }
 		append(&filtered, args[i])
 	}
 	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
@@ -743,16 +748,18 @@ cmd_run_script :: proc(args: []string) -> int {
 			fmt.printf("ok %s\n", cmd.name)
 		}
 		// Mirror the historical post-input run_game loop for pending
-		// task/prepped-action work. Turn-end progression is M8.
-		if !(cmd.verb_kind == .Builtin && (cmd.name == "fin" || cmd.name == "finall")) &&
-			!(cmd.verb_kind == .Named_Command && cmd.name == "end-turn") {
-			_ = engine.runtime_run_turn(&rt)
-		}
+		// task/prepped-action work and turn progression.
+		_ = engine.runtime_run_turn(&rt)
 		engine.command_destroy(&cmd)
 		outcome_seen += 1
 	}
 	if dump_units {
 		text := engine.runtime_format_units(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if dump_full {
+		text := engine.runtime_dump_full(&rt)
 		fmt.print(text)
 		delete(text)
 	}

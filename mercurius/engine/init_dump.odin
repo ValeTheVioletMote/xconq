@@ -28,7 +28,7 @@ dump_escape :: proc(b: ^strings.Builder, s: string) {
 dump_ival :: proc(st: ^Init_State, b: ^strings.Builder, v: I_Val) {
 	#partial switch v.kind {
 	case .Nil:
-		strings.write_string(b, "()")
+		strings.write_string(b, "nil")
 	case .Int, .Fixed, .Roll:
 		fmt.sbprintf(b, "%d", v.int)
 	case .Text:
@@ -315,7 +315,9 @@ dump_full_state :: proc(st: ^Init_State) -> string {
 	}
 	for name in gdl.GLOBAL_LISP_PROPS {
 		if v, ok := st.globals.lisps[name]; ok {
-			if !ival_is_nil(v) {
+			// Historical write_globals emits explicit nil for globals that
+			// have a dynamic default function (synthesis-methods).
+			if !ival_is_nil(v) || name == "synthesis-methods" {
 				fmt.sbprintf(&b, "global lisp %s ", name)
 				dump_ival(st, &b, v)
 				strings.write_byte(&b, '\n')
@@ -591,8 +593,13 @@ dump_full_state :: proc(st: ^Init_State) -> string {
 		} else {
 			fmt.sbprintf(&b, "%d", ev.observers)
 		}
-		for i := 0; i < 4; i += 1 {
-			if ev.data[i] != 0 { fmt.sbprintf(&b, " %d", ev.data[i]) }
+		ndata := 4
+		if ev.type >= 0 && int(ev.type) < len(gdl.HEVT_DEFS) {
+			ndata = len(gdl.HEVT_DEFS[ev.type].datadescs)
+			if ndata > 4 { ndata = 4 }
+		}
+		for i := 0; i < ndata; i += 1 {
+			fmt.sbprintf(&b, " %d", ev.data[i])
 		}
 		strings.write_byte(&b, '\n')
 	}

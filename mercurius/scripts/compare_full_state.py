@@ -1,0 +1,885 @@
+#!/usr/bin/env python3
+"""Compare canonical oracle full-state save text with Mercurius full dump.
+
+This is a test-only canonicalizer/comparator. It checks sides, units,
+plan/task state, world layers, features, past units, events and globals
+while ignoring documented runtime-only/formatting conveniences.
+"""
+import json
+import re
+import sys
+
+
+def parse_sexprs(text):
+    i = 0
+    n = len(text)
+
+    def skip():
+        nonlocal i
+        while i < n:
+            c = text[i]
+            if c in ' \t\r\n':
+                i += 1
+            elif c == ';':
+                while i < n and text[i] != '\n':
+                    i += 1
+            else:
+                break
+
+    def parse():
+        nonlocal i
+        skip()
+        if i >= n:
+            raise ValueError('eof')
+        c = text[i]
+        if c == '(':
+            i += 1
+            out = []
+            while True:
+                skip()
+                if i >= n:
+                    raise ValueError('unbalanced')
+                if text[i] == ')':
+                    i += 1
+                    return out
+                out.append(parse())
+        if c == ')':
+            raise ValueError('unexpected )')
+        if c == '"':
+            i += 1
+            s = []
+            while i < n and text[i] != '"':
+                if text[i] == '\\' and i + 1 < n:
+                    i += 1
+                    ch = text[i]
+                    s.append({'n': '\n', 'r': '\r', 't': '\t', '"': '"', '\\': '\\'}.get(ch, ch))
+                else:
+                    s.append(text[i])
+                i += 1
+            if i < n:
+                i += 1
+            return ('str', ''.join(s))
+        if c == "'":
+            i += 1
+            return parse()
+        j = i
+        while i < n and text[i] not in ' \t\r\n()"':
+            i += 1
+        tok = text[j:i]
+        try:
+            return int(tok)
+        except ValueError:
+            return tok
+
+    out = []
+    while True:
+        skip()
+        if i >= n:
+            break
+        out.append(parse())
+    return out
+
+
+def sval(x):
+    if isinstance(x, tuple) and len(x) == 2 and x[0] == 'str':
+        return x[1]
+    return x
+
+
+def is_list(x):
+    return isinstance(x, list)
+
+
+def decode_rle_row2(s):
+    """Decode historical write_run RLE rows.
+
+    Format: [run] [*] value; value is a letter a-~ (0..29), ':'-'['
+    (30..63), or a decimal number followed by ','. A leading number is a
+    run count only when followed by another value token or '*'.
+    """
+    out = []
+    i = 0
+    n = len(s)
+    while i < n:
+        j = i
+        while j < n and s[j].isdigit():
+            j += 1
+        if j > i and j < n and s[j] == ',':
+            val = int(s[i:j])
+            i = j + 1
+            out.append(val)
+            continue
+        run = int(s[i:j]) if j > i else 1
+        i = j
+        if i >= n:
+            break
+        if s[i] == '*':
+            i += 1
+            k = i
+            while k < n and s[k].isdigit():
+                k += 1
+            if k > i:
+                val = int(s[i:k])
+                i = k
+                if i < n and s[i] == ',':
+                    i += 1
+            else:
+                c = s[i]
+                i += 1
+                if 'a' <= c <= '~':
+                    val = ord(c) - ord('a')
+                elif ':' <= c <= '[':
+                    val = ord(c) - ord(':') + 30
+                else:
+                    val = 0
+        else:
+            c = s[i]
+            i += 1
+            if 'a' <= c <= '~':
+                val = ord(c) - ord('a')
+            elif ':' <= c <= '[':
+                val = ord(c) - ord(':') + 30
+            else:
+                val = 0
+        out.extend([val] * run)
+    return out
+
+
+def parse_oracle(path):
+    forms = parse_sexprs(open(path, encoding='latin1').read())
+    types = {}
+    materials = []
+    advances = []
+    for f in forms:
+        if not is_list(f) or not f:
+            continue
+        h = f[0]
+        if h == 'unit-type':
+            types[sval(f[1])] = {}
+        elif h == 'material-type':
+            materials.append(sval(f[1]))
+        elif h == 'advance-type':
+            advances.append(sval(f[1]))
+    for f in forms:
+        if not is_list(f) or not f or f[0] != 'unit-type':
+            continue
+        d = {}
+        for p in f[2:]:
+            if is_list(p) and len(p) >= 2:
+                d[sval(p[0])] = sval(p[1])
+        types[sval(f[1])] = d
+    nu = len(types)
+    nm = len(materials)
+    na = len(advances)
+    sides = {}
+    units = {}
+    evts = []
+    past = []
+    features = []
+    for f in forms:
+        if not is_list(f) or not f:
+            continue
+        h = f[0]
+        if h == 'side':
+            sid = sval(f[1])
+            props = {}
+            for p in f[2:]:
+                if is_list(p) and p:
+                    props[sval(p[0])] = [sval(v) for v in p[1:]]
+            viewkeys = {
+                'terrain-view', 'terrain-view-dates', 'aux-terrain-view',
+                'material-view', 'material-view-dates', 'temperature-view',
+                'temperature-view-dates', 'cloud-view', 'cloud-view-dates',
+                'wind-view', 'wind-view-dates', 'unit-views',
+            }
+            if set(props.keys()).issubset(viewkeys) and sid in sides:
+                continue
+            sides[sid] = props
+        elif h == 'independent-units':
+            props = {}
+            for p in f[1:]:
+                if is_list(p) and p:
+                    props[sval(p[0])] = [sval(v) for v in p[1:]]
+            sides[0] = props
+        elif h in types:
+            x = f[1]
+            y = f[2]
+            side = sval(f[3])
+            props = {}
+            uid = None
+            for p in f[4:]:
+                if is_list(p) and p:
+                    k = sval(p[0])
+                    vals = [sval(v) for v in p[1:]]
+                    if k == '#':
+                        uid = vals[0]
+                    elif k == 'plan':
+                        props['plan'] = p
+                    else:
+                        props[k] = vals
+            if uid is None:
+                uid = -1
+            units[uid] = {'type': h, 'x': x, 'y': y, 'side': side, 'props': props, 'raw': f}
+        elif h == 'evt':
+            evts.append(f)
+        elif h == 'exu':
+            past.append(f)
+        elif h == 'area' and len(f) > 1 and is_list(f[1]) and f[1] and f[1][0] == 'features':
+            entries = []
+            for arg in f[1][1:]:
+                if is_list(arg):
+                    if arg and is_list(arg[0]):
+                        entries.extend(arg)
+                    elif len(arg) >= 3:
+                        entries.append(arg)
+            for entry in entries:
+                if is_list(entry) and len(entry) >= 3:
+                    features.append((int(entry[0]), sval(entry[1]), sval(entry[2])))
+    return {
+        'types': types, 'materials': materials, 'advances': advances,
+        'sides': sides, 'units': units, 'evts': evts, 'past': past,
+        'features': features, 'nu': nu, 'nm': nm, 'na': na,
+    }
+
+
+def parse_ival_text(text):
+    forms = parse_sexprs(text)
+    return forms[0] if forms else None
+
+
+def parse_native(path):
+    sides = {}
+    units = {}
+    evts = []
+    past = []
+    globals_ = {}
+    features = []
+    cur_unit = None
+    cur_side = None
+    for line in open(path):
+        line = line.rstrip('\n')
+        if line.startswith('side '):
+            cur_side = int(line.split()[1])
+            sides[cur_side] = {}
+            cur_unit = None
+        elif line.startswith('unit ') and len(line.split()) > 1 and line.split()[1].isdigit():
+            parts = line.split()
+            uid = int(parts[1])
+            cur_unit = uid
+            cur_side = None
+            units[uid] = {'type': parts[3], 'props': {}}
+        elif line.startswith('unit-int '):
+            parts = line.split()
+            units[cur_unit]['props'][parts[1]] = int(parts[2])
+        elif line.startswith('unit-str '):
+            m = re.match(r'unit-str (\S+) (.*)', line)
+            s = json.loads(m.group(2)) if m.group(2).startswith('"') else m.group(2)
+            units[cur_unit]['props'][m.group(1)] = s
+        elif line.startswith('unit-list '):
+            parts = line.split()
+            units[cur_unit]['props'][parts[1]] = [int(x) for x in parts[2:]]
+        elif line.startswith('unit-plan-tasks '):
+            txt = line[len('unit-plan-tasks '):].strip()
+            units[cur_unit]['props']['plan-tasks'] = parse_ival_text(txt) if txt else None
+        elif line.startswith('unit-plan-goal '):
+            txt = line[len('unit-plan-goal '):].strip()
+            units[cur_unit]['props']['plan-goal'] = parse_ival_text(txt)
+        elif line.startswith('unit-plan-formation '):
+            txt = line[len('unit-plan-formation '):].strip()
+            units[cur_unit]['props']['plan-formation'] = parse_ival_text(txt)
+        elif line.startswith('side-int '):
+            parts = line.split()
+            sides[cur_side][parts[1]] = int(parts[2])
+        elif line.startswith('side-str '):
+            m = re.match(r'side-str (\S+) (.*)', line)
+            s = json.loads(m.group(2)) if m.group(2).startswith('"') else m.group(2)
+            sides[cur_side][m.group(1)] = s
+        elif line.startswith('side-list '):
+            parts = line.split()
+            k = parts[1]
+            cnt = int(parts[2])
+            sides[cur_side][k] = [int(x) for x in parts[3:3 + cnt]]
+        elif line.startswith('side-i64-list '):
+            parts = line.split()
+            k = parts[1]
+            cnt = int(parts[2])
+            sides[cur_side][k] = [int(x) for x in parts[3:3 + cnt]]
+        elif line.startswith('side-udoctrine'):
+            parts = line.split()
+            sides[cur_side]['__udoctrine'] = [int(x) for x in parts[1:]]
+        elif line.startswith('side-default-doctrine'):
+            pass
+        elif line.startswith('side-namers '):
+            sides[cur_side]['unit-namers'] = [json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', line)]
+        elif line.startswith('hist-event '):
+            evts.append(line)
+        elif line.startswith('past-unit\t'):
+            past.append(line)
+        elif line.startswith('feature '):
+            parts = line[len('feature '):].split('\t')
+            if len(parts) >= 3:
+                fid = int(parts[0])
+                ftype = parts[1]
+                fname = parts[2]
+                nums = [int(x) for x in parts[3].split()] if len(parts) > 3 and parts[3].strip() else []
+                features.append((fid, ftype, fname, nums))
+        elif line.startswith('global '):
+            globals_[line] = None
+    return {
+        'sides': sides, 'units': units, 'evts': evts, 'past': past,
+        'globals': globals_, 'features': features,
+    }
+
+
+def norm_oracle_side(o, sid, nu, na, nsides):
+    p = o['sides'].get(sid, {})
+    d = {}
+    strings = {
+        'name': '', 'long-name': '', 'short-name': '', 'noun': '',
+        'plural-noun': '', 'adjective': '', 'color': '', 'emblem-name': '',
+        'class': '',
+    }
+    for k, v in strings.items():
+        vals = p.get(k, [])
+        d[k] = str(vals[0]) if vals else v
+
+    def getint(k, default):
+        v = p.get(k, [])
+        if not v:
+            return default
+        x = v[0]
+        if x == 'true':
+            return 1
+        if x == 'false':
+            return 0
+        return int(x)
+
+    d['active'] = getint('active', 1)
+    d['priority'] = getint('priority', -1)
+    d['status'] = getint('status', 0)
+    d['finished-turn'] = getint('finished-turn', 0)
+    d['willing-to-draw'] = getint('willing-to-draw', 0)
+    d['advantage'] = getint('advantage', 1)
+    d['advantage-min'] = getint('advantage-min', 1)
+    d['advantage-max'] = getint('advantage-max', 1)
+    d['controlled-by'] = getint('controlled-by', -1)
+    d['self-unit'] = getint('self-unit', 0)
+    d['player'] = getint('player', -1)
+    d['default-doctrine'] = getint('default-doctrine', 0)
+    d['current-advance'] = getint('current-advance', -3 if na > 0 else 0)
+    d['advance-goal'] = getint('advance-goal', -1 if na > 0 else 0)
+
+    def getarr(k, default, length):
+        v = p.get(k)
+        if v is None:
+            return [default] * length
+        return [int(x) for x in v[:length]] + [default] * max(0, length - len(v))
+
+    d['next-numbers'] = getarr('next-numbers', 0, nu)
+    d['advances-done'] = getarr('advances-done', 0, na)
+    d['treasury'] = getarr('treasury', 0, o['nm'])
+    d['scores'] = getarr('scores', 0, 1)
+    d['gain-counts'] = getarr('gain-counts', 0, nu * 4)
+    d['loss-counts'] = getarr('loss-counts', 0, nu * 7)
+    d['could-act-with'] = getarr('could-act-with', 257 if sid != 0 else 0, nu)
+    d['could-construct'] = getarr('could-construct', 257, nu)
+    d['could-develop'] = getarr('could-develop', 257, nu)
+    d['could-research'] = getarr('could-research', 257, na)
+    d['start-with'] = getarr('start-with', 0, nu)
+    d['tech'] = getarr('tech', 0, nu)
+    d['init-tech'] = getarr('init-tech', 0, nu)
+    d['already-seen'] = getarr('already-seen', -1, nu)
+    d['already-seen-independent'] = getarr('already-seen-independent', -1, nu)
+    d['trusts'] = getarr('trusts', 0, nsides)
+    d['trades'] = getarr('trades', 0, nsides)
+    d['unit-namers'] = p.get('unit-namers', [''] * nu)
+    return d
+
+
+def norm_oracle_task(task):
+    out = [sval(x) for x in task]
+    # Keep task names as strings and numeric args as ints.
+    if out and isinstance(out[0], str):
+        return tuple(out)
+    return None
+
+
+def norm_oracle_plan_tasks(plan):
+    if plan is None:
+        return None
+    for q in plan[3:]:
+        if is_list(q) and q and q[0] == 'tasks':
+            return [norm_oracle_task(t) for t in q[1:] if is_list(t)]
+    return None
+
+
+def norm_native_task(task):
+    if not is_list(task) or not task:
+        return None
+    return tuple(sval(x) for x in task)
+
+
+def norm_native_plan_tasks(tasks):
+    if tasks is None:
+        return None
+    if not is_list(tasks):
+        return ['invalid']
+    return [norm_native_task(t) for t in tasks]
+
+
+def norm_unit(o, uid, uform):
+    typ = uform['type']
+    td = o['types'][typ]
+    p = uform['props']
+
+    def getp(k, default):
+        v = p.get(k)
+        if v is None:
+            return default
+        if isinstance(v, list) and v:
+            x = v[0]
+            if x == 'true':
+                return 1
+            if x == 'false':
+                return 0
+            return x
+        return v
+
+    def getarr(k, default, length):
+        v = p.get(k)
+        if v is None:
+            return [default] * length
+        return [int(x) for x in v[:length]] + [default] * max(0, length - len(v))
+
+    d = {}
+    d['x'] = int(uform['x'])
+    d['y'] = int(uform['y'])
+    d['z'] = getp('z', 0)
+    d['side'] = int(uform['side'])
+    d['origside'] = getp('os', int(uform['side']))
+    d['hp'] = getp('hp', int(td.get('hp-max', 1)))
+    d['cp'] = getp('cp', int(td.get('cp', 1)))
+    d['cxp'] = getp('cxp', 0)
+    d['morale'] = getp('mo', 0)
+    d['number'] = getp('nb', 0)
+    d['tracking'] = getp('trk', 0)
+    d['point-value'] = getp('point-value', -1)
+    d['appear'] = getp('appear', -1)
+    d['disappear'] = getp('disappear', -1)
+    d['size'] = getp('size', 0)
+    d['reach'] = getp('reach', int(td.get('reach', 0)))
+    d['usedcells'] = getp('usedcells', 0)
+    d['maxcells'] = getp('maxcells', 1)
+    base_acp = int(td.get('acp-per-turn', 0))
+    d['acp'] = getp('acp', base_acp)
+    d['acp0'] = getp('acp0', base_acp)
+    d['curadvance'] = getp('curadvance', -1)
+    d['population'] = getp('population', 1)
+    d['cp-stash'] = getp('cp-stash', 0)
+    d['creation-id'] = getp('creation-id', 0)
+    d['transport'] = getp('in', 0)
+    d['name'] = str(getp('n', ''))
+    d['image-name'] = str(getp('image-name', ''))
+    d['supply'] = getarr('m', -1, o['nm'])
+    d['prod'] = getarr('prod', 0, o['nm'])
+    d['tooling'] = getarr('tp', 0, o['nu'])
+    plan = None
+    for q in uform['raw'][4:]:
+        if is_list(q) and q and q[0] == 'plan':
+            plan = q
+    if plan is None:
+        d['plan-present'] = 0
+    else:
+        d['plan-present'] = 1
+        pt = plan[1]
+        names = ['None', 'Passive', 'Defensive', 'Exploratory', 'Offensive', 'Improving']
+        d['plan-type'] = names.index(pt) if isinstance(pt, str) and pt in names else -1
+        d['plan-creation-turn'] = int(plan[2])
+        pd = {}
+        for q in plan[3:]:
+            if is_list(q) and len(q) >= 2:
+                pd[q[0]] = q[1]
+
+        def pb(k, df):
+            v = pd.get(k)
+            if v is None:
+                return df
+            return 1 if v == 'true' else (0 if v == 'false' else int(v))
+
+        d['plan-initial-turn'] = pb('initial-turn', 0)
+        d['plan-final-turn'] = pb('final-turn', 0)
+        d['plan-asleep'] = pb('asleep', 0)
+        d['plan-reserve'] = pb('reserve', 0)
+        d['plan-delayed'] = pb('delayed', 0)
+        d['plan-wait'] = pb('wait', 0)
+        d['plan-aicontrol'] = pb('ai-control', 1)
+        d['plan-supply-alarm'] = pb('supply-alarm', 1)
+        d['plan-supply-is-low'] = pb('supply-is-low', 0)
+        d['plan-wait-transport'] = pb('wait-transport', 0)
+        d['plan-tasks'] = norm_oracle_plan_tasks(plan)
+    return d
+
+
+def norm_oracle_past(form):
+    vals = [sval(x) for x in form[1:]]
+    while len(vals) < 5:
+        vals.append(0)
+    pid = int(vals[0])
+    typ = vals[1]
+    x = int(vals[2])
+    y = int(vals[3])
+    side = int(vals[4])
+    z = 0
+    name = ''
+    number = 0
+    for q in form[5:]:
+        if is_list(q) and q:
+            k = q[0]
+            v = sval(q[1]) if len(q) > 1 else None
+            if k == 'z':
+                z = int(v)
+            elif k == 'n':
+                name = str(v)
+            elif k == 'nb':
+                number = int(v)
+    return (pid, typ, x, y, z, side, name, number)
+
+
+def norm_native_past(line):
+    p = line.split('\t')
+    name = json.loads(p[7]) if p[7].startswith('"') else p[7]
+    return (int(p[1]), p[2], int(p[3]), int(p[4]), int(p[5]), int(p[6]), name, int(p[8]))
+
+
+def fmt_val(v):
+    if isinstance(v, tuple) and v[0] == 'str':
+        return json.dumps(v[1])
+    if isinstance(v, list):
+        return '(' + ' '.join(fmt_val(x) for x in v) + ')'
+    return str(v)
+
+
+def norm_globals_oracle(forms):
+    g = {}
+    for f in forms:
+        if isinstance(f, list) and f and f[0] == 'set':
+            k = sval(f[1])
+            v = f[2] if len(f) > 2 else None
+            g[k] = v
+    return g
+
+
+def norm_globals_native(lines):
+    g = {}
+    for line in lines:
+        if line.startswith('global int '):
+            p = line.split()
+            g[p[2]] = int(p[3])
+        elif line.startswith('global str '):
+            m = re.match(r'global str (\S+) (.*)', line)
+            g[m.group(1)] = json.loads(m.group(2))
+        elif line.startswith('global lisp '):
+            m = re.match(r'global lisp (\S+) (.*)', line)
+            g[m.group(1)] = m.group(2)
+    return g
+
+
+def parse_oracle_layers(forms):
+    layers = {}
+
+    def add(kind, idv, args):
+        strings = [a[1] for a in args if isinstance(a, tuple) and a[0] == 'str']
+        if strings:
+            layers[(kind, idv)] = [decode_rle_row2(s) for s in strings]
+
+    for f in forms:
+        if not isinstance(f, list) or not f or f[0] != 'area':
+            continue
+        if len(f) < 2 or not isinstance(f[1], list) or not f[1]:
+            continue
+        kind = f[1][0]
+        args = f[1][1:]
+        if kind == 'terrain':
+            add('terrain', 0, args)
+        elif kind == 'aux-terrain':
+            add('aux', args[0], args[1:])
+        elif kind == 'material':
+            add('material', args[0], args[1:])
+        elif kind == 'people-sides':
+            add('people-sides', 0, args)
+        elif kind == 'control-sides':
+            add('control-sides', 0, args)
+        elif kind == 'elevations':
+            add('elevations', 0, args)
+        elif kind == 'temperatures':
+            add('temperatures', 0, args)
+        elif kind == 'clouds':
+            add('clouds', 0, args)
+        elif kind == 'winds':
+            add('winds', 0, args)
+        elif kind == 'user':
+            add('user', 0, args)
+        elif kind == 'features':
+            # Feature metadata list entries are skipped by add(); rows follow.
+            add('features-map', 0, args)
+    return layers
+
+
+def parse_native_layers(lines):
+    layers = {}
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        parts = line.split()
+        if line.startswith('layer '):
+            kind = parts[1]
+            idv = int(parts[2])
+            w = int(parts[3])
+            h = int(parts[4])
+            rows = []
+            for _ in range(h):
+                i += 1
+                vals = [int(x) for x in lines[i].split()] if lines[i].strip() else []
+                rows.append(vals)
+            layers[(kind, idv)] = rows
+        i += 1
+    return layers
+
+
+def parse_oracle_events(forms):
+    out = []
+    for f in forms:
+        if isinstance(f, list) and f and f[0] == 'evt':
+            date = f[1]
+            name = f[2]
+            obs = f[3]
+            data = f[4:]
+            out.append((date, name, obs, data))
+    return out
+
+
+def parse_native_events(lines):
+    out = []
+    for line in lines:
+        if line.startswith('hist-event '):
+            parts = line.split()
+            date = int(parts[1])
+            name = parts[2]
+            obs = parts[3]
+            data = parts[4:]
+            out.append((date, name, obs, data))
+    return out
+
+
+def compare(oracle_path, native_path):
+    oforms = parse_sexprs(open(oracle_path, encoding='latin1').read())
+    nlines = open(native_path).read().splitlines()
+    o = parse_oracle(oracle_path)
+    n = parse_native(native_path)
+    nsides = len(o['sides'])
+    nu = o['nu']
+    na = o['na']
+    diffs = []
+
+    if set(o['sides'].keys()) != set(n['sides'].keys()):
+        diffs.append(f"side ids oracle={sorted(o['sides'])} native={sorted(n['sides'])}")
+    for sid in sorted(o['sides'].keys() & n['sides'].keys()):
+        od = norm_oracle_side(o, sid, nu, na, nsides)
+        nd = n['sides'][sid]
+        for k, v in od.items():
+            if k == 'unit-namers':
+                continue
+            nv = nd.get(k)
+            if isinstance(v, list):
+                if nv is None:
+                    nv = []
+                if isinstance(nv, list) and len(nv) != len(v) and k in (
+                    'trusts', 'trades', 'advances-done', 'could-research', 'scores'
+                ):
+                    if len(nv) > len(v) and any(x != 0 for x in nv[len(v):]):
+                        diffs.append(f"side {sid} {k}: oracle len{len(v)} {v} native len{len(nv)} {nv}")
+                        continue
+                    nv = nv[:len(v)] + [0] * max(0, len(v) - len(nv))
+                if nv != v:
+                    diffs.append(f"side {sid} {k}: oracle={v} native={nv}")
+            else:
+                if nv is None:
+                    nv = '' if isinstance(v, str) else 0
+                if nv != v:
+                    diffs.append(f"side {sid} {k}: oracle={v} native={nv}")
+
+    if set(o['units'].keys()) != set(n['units'].keys()):
+        diffs.append(f"unit ids oracle={sorted(o['units'])} native={sorted(n['units'])}")
+    for uid in sorted(o['units'].keys() & n['units'].keys()):
+        od = norm_unit(o, uid, o['units'][uid])
+        nd = n['units'][uid]['props']
+        if o['units'][uid]['type'] != n['units'][uid]['type']:
+            diffs.append(f"unit {uid} type: oracle={o['units'][uid]['type']} native={n['units'][uid]['type']}")
+        td = o['types'][o['units'][uid]['type']]
+        is_adv = bool(int(td.get('advanced', 0)) if td.get('advanced') is not None else 0)
+        advkeys = {'size', 'reach', 'usedcells', 'maxcells', 'curadvance', 'population', 'cp-stash', 'creation-id'}
+        native_act = nd.get('act-present', 1)
+        oracle_has_act = any(k in o['units'][uid]['props'] for k in ('acp', 'acp0', 'am')) or any(
+            is_list(q) and q and q[0] == 'a' for q in o['units'][uid]['raw'][4:]
+        )
+        for k, v in od.items():
+            if not is_adv and k in advkeys:
+                continue
+            if k in ('acp', 'acp0') and native_act == 0 and not oracle_has_act:
+                continue
+            nv = nd.get(k)
+            if k in ('supply', 'prod', 'tooling'):
+                if nv is None:
+                    if k == 'prod':
+                        nv = [0] * o['nm']
+                    elif k == 'tooling':
+                        nv = [0] * o['nu']
+                    else:
+                        nv = ['MISSING']
+                if k == 'prod' and nv == []:
+                    nv = [0] * o['nm']
+                if k == 'tooling' and nv == []:
+                    nv = [0] * o['nu']
+                if v != nv:
+                    diffs.append(f"unit {uid} {k}: oracle={v} native={nv}")
+            elif k == 'plan-tasks':
+                if od.get('plan-present', 0) == 0:
+                    continue
+                oracle_tasks = v if v is not None else []
+                native_tasks = norm_native_plan_tasks(nv)
+                if native_tasks is None:
+                    native_tasks = []
+                if oracle_tasks != native_tasks:
+                    diffs.append(f"unit {uid} plan-tasks: oracle={oracle_tasks} native={native_tasks}")
+            elif k.startswith('plan'):
+                if od.get('plan-present', 0) == 0:
+                    if nd.get('plan-present', 0) != 0:
+                        diffs.append(f"unit {uid} plan-present: oracle=0 native={nd.get('plan-present')}")
+                    continue
+                if nv != v:
+                    diffs.append(f"unit {uid} {k}: oracle={v} native={nv}")
+            else:
+                if nv != v:
+                    diffs.append(f"unit {uid} {k}: oracle={v} native={nv}")
+
+    # Features metadata (oracle only stores id/type/name).
+    oracle_features = [(fid, ftype, fname) for fid, ftype, fname in o['features']]
+    native_features = [(fid, ftype, fname) for fid, ftype, fname, _nums in n['features']]
+    if oracle_features != native_features:
+        diffs.append(f"features: oracle={oracle_features[:8]} native={native_features[:8]}")
+
+    # Past units.
+    opast = [norm_oracle_past(f) for f in o['past']]
+    npast = [norm_native_past(line) for line in n['past']]
+    if opast != npast:
+        diffs.append(f"past units: oracle={opast[:8]} native={npast[:8]}")
+
+    # Events (oracle writes game-saved at save time; native has no save event).
+    oe = [e for e in parse_oracle_events(oforms) if e[1] != 'game-saved']
+    ne = parse_native_events(nlines)
+
+    def evnorm_o(e):
+        return (e[0], e[1], 'all' if e[2] in ('all', -1) else str(e[2]), [str(x) for x in e[3]])
+
+    def evnorm_n(e):
+        return (e[0], e[1], e[2], [str(x) for x in e[3]])
+
+    oen = [evnorm_o(e) for e in oe]
+    nen = [evnorm_n(e) for e in ne]
+    if oen != nen:
+        diffs.append(f"events:\n  oracle={oen[:12]}\n  native={nen[:12]}")
+
+    # Globals.
+    og = norm_globals_oracle(oforms)
+    ng = norm_globals_native(nlines)
+    for k in sorted(set(og) | set(ng)):
+        if k in ('filename', 'elapsed-real-time'):
+            continue
+        ov = og.get(k)
+        nv = ng.get(k)
+        if isinstance(ov, list):
+            ov = fmt_val(ov)
+        elif isinstance(ov, tuple):
+            ov = ov[1]
+        elif isinstance(ov, int):
+            pass
+        if k.startswith('zz-run-serial'):
+            continue
+        if ov != nv:
+            diffs.append(f"global {k}: oracle={ov!r} native={nv!r}")
+
+    # Layers.
+    ol = parse_oracle_layers(oforms)
+    nl = parse_native_layers(nlines)
+    geom = None
+    for line in nlines:
+        if line.startswith('geometry '):
+            p = line.split()
+            geom = (int(p[1]), int(p[2]), p[3].split('=')[1] == 'true')
+    if geom:
+        w, h, xwrap = geom
+        hh = h // 2
+        if not xwrap:
+            for key, rows in list(nl.items()):
+                if key[0] in (
+                    'terrain', 'aux', 'material', 'elevations', 'people-sides',
+                    'control-sides', 'temperatures', 'clouds', 'winds', 'user',
+                    'features-map',
+                ):
+                    for yi in range(len(rows)):
+                        for x in range(len(rows[yi])):
+                            y = h - 1 - yi
+                            if not (0 <= x <= w - 1 and hh <= x + y <= w + hh - 1):
+                                rows[yi][x] = 0
+    mats = []
+    terr = []
+    for f in oforms:
+        if isinstance(f, list) and f and f[0] == 'material-type':
+            mats.append(sval(f[1]))
+        elif isinstance(f, list) and f and f[0] == 'terrain-type':
+            terr.append(sval(f[1]))
+    ol2 = {}
+    for (k, idv), rows in ol.items():
+        if k == 'material' and isinstance(idv, str) and idv in mats:
+            idv = mats.index(idv)
+        if k == 'aux' and isinstance(idv, str) and idv in terr:
+            idv = terr.index(idv)
+        ol2[(k, idv)] = rows
+    for key in sorted(set(ol2) | set(nl), key=lambda x: (str(x[0]), str(x[1]))):
+        if key not in nl:
+            diffs.append(f"layer {key} missing in native")
+        elif key not in ol2:
+            diffs.append(f"layer {key} extra in native")
+        else:
+            if ol2[key] != nl[key]:
+                done = False
+                for y, (a, b) in enumerate(zip(ol2[key], nl[key])):
+                    if a != b:
+                        idx = next((i for i, (x, z) in enumerate(zip(a, b)) if x != z), min(len(a), len(b)))
+                        diffs.append(
+                            f"layer {key} row {y} len {len(a)}/{len(b)} idx {idx} "
+                            f"oracle={a[max(0, idx - 3):idx + 8]} native={b[max(0, idx - 3):idx + 8]}"
+                        )
+                        done = True
+                        break
+                if not done:
+                    diffs.append(f"layer {key} shape oracle={len(ol2[key])} native={len(nl[key])}")
+    return diffs
+
+
+def main():
+    if len(sys.argv) != 3:
+        print('usage: compare_full_state.py ORACLE_TRACE NATIVE_DUMP', file=sys.stderr)
+        return 2
+    diffs = compare(sys.argv[1], sys.argv[2])
+    if not diffs:
+        print('MATCH')
+        return 0
+    for d in diffs[:120]:
+        print(d)
+    print(f"{len(diffs)} diffs")
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

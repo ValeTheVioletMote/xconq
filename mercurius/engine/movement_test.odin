@@ -71,7 +71,7 @@ movement_terrain_connection_border_and_coating_costs_match_oracle :: proc(t: ^te
 		testing.expect_value(t, u.acp, e.acp)
 		testing.expect(t, u.alive)
 		testing.expect(t, u.plan_present)
-		testing.expect_value(t, u.plan_wait, true)
+		testing.expect_value(t, u.plan_wait, false)
 	}
 
 	// Direct cost functions use parsed tables/layers and not coarse BFS.

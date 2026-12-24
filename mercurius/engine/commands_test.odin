@@ -245,7 +245,7 @@ headless_action_pipeline_matches_framework_results_and_rejections :: proc(t: ^te
 	q2 := runtime_query_action(&rt, 1, Action_State{kind = i32(Action_Index.Disband)})
 	testing.expect_value(t, q2.result, RESULT_CANNOT_DO)
 	testing.expect(t, q2.check_implemented)
-	testing.expect(t, !q2.do_implemented)
+	testing.expect(t, q2.do_implemented)
 	q3 := runtime_query_action(&rt, 1, Action_State{kind = i32(Action_Index.Attack), args = {2, 100, 0, 0}})
 	testing.expect(t, q3.check_implemented)
 	testing.expect(t, q3.do_implemented)

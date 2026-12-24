@@ -63,6 +63,34 @@ Branch: `mercurius`
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
 
+- **M7 — Economy, production, construction, research, and supply:**
+  - Ported `produce`, `extract`, `transfer`, `create-at`/`create-in`, `build`,
+    `repair`, `disband`, `change-type`, `change-side`, `toolup`, and `develop`
+    checks/effects, incomplete-unit CP/TP/cxp/occupant handling, storage/
+    capacity/cell materials/treasury accounting, and action/task rejection and
+    retry behavior.
+  - Implemented model-0 and model-1 material distribution, terrain/people/unit
+    production and consumption, starvation damage/death, people limits,
+    advanced-unit size/used-cell/conversion/growth tracking, supply-system
+    turns, auto-repair, self-builds, tooling/CP attrition, and research
+    prerequisites/preclusion/cycles, weighted goal selection, RP treasuries,
+    completion, and next-goal selection.
+  - Committed 15 M7 fixtures and 69 seeded traces covering every economy action,
+    task/retry/reserve/resupply/collect branch, model-0/model-1 turns, supply
+    turns (`test/supply.g` plus model-1 fixture), starvation/death/game-end,
+    people limits, advanced units, research across four seeds, intro/standard
+    turn integration, and rejection/overflow cases. Every trace compares full
+    state against the untouched oracle via `mercurius/scripts/compare_full_state.py`;
+    all 69 match, and the `m7_actions.txt` golden matches action lines.
+  - Added leak-checked `economy_test.odin` coverage for prerequisites, direct
+    action effects, task retries, retry-reserve/sync snapshots, resupply/collect,
+    typed `Game_State` serialize/deserialize mid-construction roundtrip,
+    model-1 distribution/consumption and overflow, starvation/people/advanced/
+    supply/phase effects, research graph/goal/treasury/display selection, and
+    deterministic multi-turn state.
+  - Full M0-M7 lane passes, including storage/list normalization fixes and a
+    leak in extra-module loading cleanup.
+
 - **M6 — Combat and combat actions:**
   - Ported `attack`, `overrun`, `fire-at`, `fire-into`, `capture`, and
     `detonate` check/do paths, model-0/model-1 combat, hit/fire/damage/LOS/
@@ -175,11 +203,10 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M7 economy, production, construction, research, and supply: port
-`produce`, `extract`, `transfer`, `create-in`/`create-at`, `build`, `repair`,
-`disband`, `change-type`, `change-side`, `toolup`, `develop`, incomplete-unit
-CP/TP/cxp/occupant models, storage/capacity/cell materials/treasury, costs/
-consumption, turn supply/backdrop/production/consumption, auto-repair/
-self-build/attrition/tooling/cp attrition, advances/prerequisites/crossover/
-leakage, and research goal selection with seeded oracle traces and mid-construction
-save/reload parity.
+Begin M8 turn lifecycle, world simulation, environment, and unit fates: port
+exact side ordering/turn phases, game start/end checks, sequential/simultaneous
+priority, auto-finish, ACP reset/schedule/reserve/sleep, sun/season/weather/
+temperature/cloud/wind, people/control/overcrowding, appearances/disappearances,
+accidents/attrition/revolts/surrenders/spies/tech leakage/fates/detonation
+accidents, extra-turn/end conditions, and side addition requests against seeded
+oracle traces and phase-ordering tests.

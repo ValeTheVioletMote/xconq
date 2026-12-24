@@ -1,0 +1,4 @@
+# @game mercurius/tests/fixtures/m7_economy.g
+# @seed 12345
+O| (1 4 task repair 5 10)
+F| (1 4 task repair 5 10)

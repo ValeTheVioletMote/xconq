@@ -54,7 +54,7 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 	ui.draw_text(fb, 780, 28, "F1 DETAILS", 180, 196, 218, 255, 1.5)
 
 	if !state.details {
-		draw_panel(fb, 36, 118, 888, 300)
+		draw_panel(fb, 36, 118, 888, 340)
 		ui.draw_text(fb, 58, 134, "VERIFIED PROGRESS", 235, 193, 96, 255, 2.0)
 		ui.draw_text(fb, 58, 156, "[DONE] M0  Oracle harness + 808-symbol inventory", 108, 214, 142, 255, 2.0)
 		ui.draw_text(fb, 58, 172, "       deterministic .ftrace traces, canonical events/saves", 170, 184, 204, 255, 1.5)
@@ -70,13 +70,15 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 		ui.draw_text(fb, 58, 362, "       Oracle-parity movement, hazards, tasks, transport, fog", 170, 184, 204, 255, 1.5)
 		ui.draw_text(fb, 58, 384, "[DONE] M6  Combat and combat actions", 108, 214, 142, 255, 2.0)
 		ui.draw_text(fb, 58, 400, "       Fire/detonate, capture, protection, model-1, combat tasks", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 422, "[DONE] M7  Economy, construction, research, supply", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 438, "       Model-0/1 distribution, consumption, starvation, full-state parity", 170, 184, 204, 255, 1.5)
 
-		draw_panel(fb, 36, 438, 888, 110)
-		ui.draw_text(fb, 58, 458, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 2.0)
-		ui.draw_text(fb, 58, 490, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.5)
-		ui.draw_text(fb, 58, 514, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.5)
+		draw_panel(fb, 36, 474, 888, 76)
+		ui.draw_text(fb, 58, 488, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 2.0)
+		ui.draw_text(fb, 58, 510, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.5)
+		ui.draw_text(fb, 58, 532, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.5)
 	} else {
-		draw_panel(fb, 36, 118, 888, 410)
+		draw_panel(fb, 36, 118, 888, 420)
 		ui.draw_text(fb, 58, 138, "VERIFICATION DETAILS", 235, 193, 96, 255, 2.0)
 		lines := []string{
 			"Oracle: untouched skelconq in out/mercurius/oracle/build",
@@ -89,22 +91,23 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			"M4: 104 commands / 24 actions / 17 tasks / 6 plans classified + codecs",
 			"M5: oracle-parity movement, transport, ZOC, hazards, tasks, fog replay",
 			"M6: combat, fire/detonation, protection, capture, model-1, tasks",
+			"M7: economy/production/construction/research/supply, full-state parity",
 			"Platform: SDL3 software renderer verified on dummy video + Xvfb X11",
 			"UI: CPU RGBA framebuffer (960x600) letterboxed to resizable window",
 			"Deferred: Windows package smoke, real-desktop IME/DPI sign-off",
-			"Next: M7 economy, production, construction, research, supply",
+			"Next: M8 turn lifecycle, world simulation, environment, unit fates",
 		}
-		y := 168
+		y := 164
 		for line in lines {
 			ui.draw_text(fb, 58, y, line, 208, 217, 230, 255, 1.5)
 			y += 22
 		}
-		ui.draw_text(fb, 58, 488, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 496, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
 	}
 
 	// Footer.
 	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
-	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M6 preview build", 170, 184, 204, 255, 1.5)
+	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M7 preview build", 170, 184, 204, 255, 1.5)
 }
 
 fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
@@ -174,7 +177,7 @@ main :: proc() {
 	defer SDL.Quit()
 
 	window := SDL.CreateWindow(
-		cstring("Mercurius - M6 preview"),
+		cstring("Mercurius - M7 preview"),
 		CANVAS_WIDTH,
 		CANVAS_HEIGHT,
 		SDL.WINDOW_RESIZABLE,

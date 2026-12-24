@@ -368,6 +368,7 @@ I_Side :: struct {
 	default_doctrine: i32,
 	current_advance: i32,
 	advance_goal:  i32,
+	autoresearch:  bool,
 	advances:      [dynamic]i32,
 	treasury:      [dynamic]i64,
 	c_rates:       [dynamic]i32,
@@ -388,6 +389,11 @@ I_Side :: struct {
 	could_construct: [dynamic]i32,
 	could_develop: [dynamic]i32,
 	could_research: [dynamic]i32,
+	canbuild: [dynamic]i32,
+	cancarry: [dynamic]i32,
+	candevelop: [dynamic]i32,
+	canresearch: [dynamic]i32,
+	research_precluded: [dynamic]i32,
 	uavail: [dynamic]bool,
 	numunits: [dynamic]i32,
 	counts: [dynamic]i32,
@@ -517,6 +523,8 @@ I_Unit :: struct {
 	plan_last_task_outcome: i32,
 	plan_execs_this_turn: i32,
 	plan_funit_id:      i32,
+	s_flow:             i32,
+	s_conn:             i32,
 }
 
 I_Unit_Defaults :: struct {
@@ -583,6 +591,9 @@ Init_State :: struct {
 	units:     [dynamic]I_Unit,
 	unit_order: [dynamic]i32, // newest first slot index
 	side_lists: [dynamic][dynamic]i32,
+	// Historical per-side action vectors live on Side; make_unit_complete
+	// appends newly completed units immediately for the current scan.
+	action_vectors: [dynamic][dynamic]i32,
 	nextunitid: i32,
 	total_created: i64,
 	namer_defs: [dynamic]I_Globals_Entry,
@@ -1748,6 +1759,11 @@ init_side_destroy :: proc(s: ^I_Side) {
 	delete(s.could_construct)
 	delete(s.could_develop)
 	delete(s.could_research)
+	delete(s.canbuild)
+	delete(s.cancarry)
+	delete(s.candevelop)
+	delete(s.canresearch)
+	delete(s.research_precluded)
 	delete(s.raw_scores)
 	delete(s.terrain_view_vals)
 	delete(s.terrain_view_dates)
@@ -1890,6 +1906,8 @@ init_state_destroy :: proc(st: ^Init_State) {
 	delete(st.unit_order)
 	for &sl in st.side_lists { delete(sl) }
 	delete(st.side_lists)
+	for &av in st.action_vectors { delete(av) }
+	delete(st.action_vectors)
 	for &ne in st.namer_defs {
 		delete(ne.name)
 		ival_destroy(&ne.val)
@@ -1970,6 +1988,7 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		units = make([dynamic]I_Unit),
 		unit_order = make([dynamic]i32),
 		side_lists = make([dynamic][dynamic]i32),
+		action_vectors = make([dynamic][dynamic]i32),
 		nextunitid = 1,
 		namer_defs = make([dynamic]I_Globals_Entry),
 		scorekeepers = make([dynamic]I_Scorekeeper),
@@ -3329,6 +3348,11 @@ i_init_side_dynamic_arrays :: proc(st: ^Init_State, s: ^I_Side) {
 	for len(s.could_construct) < nu { append(&s.could_construct, 257) }
 	for len(s.could_develop) < nu { append(&s.could_develop, 257) }
 	for len(s.could_research) < na { append(&s.could_research, 257) }
+	for len(s.canbuild) < nu { append(&s.canbuild, 0) }
+	for len(s.cancarry) < nu { append(&s.cancarry, 0) }
+	for len(s.candevelop) < nu { append(&s.candevelop, 0) }
+	for len(s.canresearch) < na { append(&s.canresearch, 0) }
+	for len(s.research_precluded) < na { append(&s.research_precluded, 0) }
 }
 
 i_init_side_treasury_and_rates :: proc(st: ^Init_State, s: ^I_Side) {
@@ -4493,6 +4517,10 @@ init_unit_set_side :: proc(st: ^Init_State, slot: int, side_idx: int) {
 		ns := &st.sides[side_idx]
 		for len(ns.numunits) < nu { append(&ns.numunits, 0) }
 		if ut < len(ns.numunits) { ns.numunits[ut] += 1 }
+		if ut >= 0 && ut < len(ns.tech) {
+			tfo := i32(i_u_prop_int(st, ut, "tech-from-ownership"))
+			if ns.tech[ut] < tfo { ns.tech[ut] = tfo }
+		}
 	}
 }
 
@@ -4839,6 +4867,10 @@ i_t_prop_str :: proc(st: ^Init_State, t: int, name: string) -> string {
 i_u_prop_lisp :: proc(st: ^Init_State, u: int, name: string) -> I_Val {
 	v, _ := itypes_get_lisp(&st.units_def, i32(u), name)
 	return v
+}
+
+i_a_prop_int :: proc(st: ^Init_State, a: int, name: string) -> i64 {
+	return itypes_get_int(&st.advances, i32(a), name)
 }
 
 i_t_is_cell :: proc(st: ^Init_State, t: int) -> bool { return i_t_prop_int(st, t, "subtype") == 0 }
@@ -5639,6 +5671,13 @@ i_calculate_globals :: proc(st: ^Init_State) {
 		st.any_wind_variation_in_layer = st.minwindforce != st.maxwindforce
 		st.any_clouds = st.minclouds != st.maxclouds
 	}
+	for si := 0; si < len(st.sides); si += 1 {
+		econ_update_canbuild_vector(st, si)
+		econ_update_cancarry_vector(st, si)
+		if len(st.advances.rows) > 0 {
+			econ_update_canresearch_vector(st, si)
+		}
+	}
 }
 
 i_real_side_count :: proc(st: ^Init_State) -> int {
@@ -5954,10 +5993,13 @@ init_load_extra_module_from_root :: proc(st: ^Init_State, name: string) -> bool 
 	// Mark loaded.
 	append(&st.loaded_modules, strings.clone(name))
 	base := name
+	base_owned := false
 	if os.ext(base) == "" {
 		base = fmt.aprintf("%s.g", name)
+		base_owned = true
 	}
 	path, _ := os.join_path({st.root_dir, base}, context.allocator)
+	if base_owned { delete(base) }
 	if !os.exists(path) { delete(path); return false }
 	parsed := gdl.parse_file(path)
 	defer gdl.parsed_source_destroy(&parsed)
@@ -7559,7 +7601,7 @@ i_try_transfer_aux :: proc(st: ^Init_State, from_slot, to_slot, m: int) {
 		if i_hu_completed(st, to_slot) {
 			nd := itable_get(st, "unit-storage-x", u2, m) - i32(to.supply[m])
 			if nd > 0 {
-				if (i_base_production_unit(st, from_slot, m) > i_base_consumption_unit(st, from_slot, m)) ||
+				if (itable_get(st, "base-production", u, m) > itable_get(st, "base-consumption", u, m)) ||
 					(i_survival_time(st, to_slot) < 3) ||
 					(i_will_not_move(st, from_slot) && !i_needs_material_to_survive(st, from_slot, m)) ||
 					(itable_get(st, "unit-storage-x", u, m) >= itable_get(st, "unit-storage-x", u2, m) / 4) {
@@ -7832,7 +7874,10 @@ i_run_economy :: proc(st: ^Init_State) {
 			}
 		}
 	}
-	// Backdrop model 0 (all valid oracle fixtures select this default).
+	if init_globals_get_int(st, "backdrop-model") == 1 {
+		econ_distribute_materials_1(st)
+	} else {
+	// Backdrop model 0 (historical default).
 	for s32 in st.unit_order {
 		slot := int(s32)
 		if slot < 0 || slot >= len(st.units) { continue }
@@ -7855,6 +7900,11 @@ i_run_economy :: proc(st: ^Init_State) {
 				ctx.excess = 0
 			}
 		}
+	}
+	}
+	any_cell_mat = false
+	for m := 0; m < nm; m += 1 {
+		if i_material_cell_defined(st, m) { any_cell_mat = true; break }
 	}
 	if any_cell_mat {
 		for m := 0; m < nm; m += 1 {
@@ -7884,7 +7934,8 @@ i_run_economy :: proc(st: ^Init_State) {
 			u.supply[m] = newamt
 		}
 	}
-	// Share scarce materials (model 0).
+	// Share scarce materials (model 0 only).
+	if init_globals_get_int(st, "backdrop-model") != 1 {
 	for s32 in st.unit_order {
 		slot := int(s32)
 		if slot < 0 || slot >= len(st.units) { continue }
@@ -7901,6 +7952,7 @@ i_run_economy :: proc(st: ^Init_State) {
 				}
 			}
 		}
+	}
 	}
 	// Reset supply alarms.
 	for s32 in st.unit_order {
@@ -7954,7 +8006,8 @@ i_run_population :: proc(st: ^Init_State, slot: int) {
 	if starved && u.size > i32(i_u_prop_int(st, ut, "size-min")) {
 		u.size -= 1
 		if u.size <= 0 {
-			i_unit_kill_simple(st, slot)
+			ph_kill_unit(st, slot, 28)
+			return
 		}
 		return
 	}
@@ -9084,32 +9137,43 @@ init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> s
 	// run_game(0) test_for_game_start records game-started at turn 0.
 	ph_record_event_n(st, 4, -1, nil)
 	// run_game(0) enters the first turn start before the interactive loop.
-	st.globals.ints["turn"] = st.globals.ints["turn"] + 1
+	i_run_turn_start(st)
+	// update_research_display / test_for_game_end happen at the end of turn
+	// start in historical run_game; post-event scorekeepers run at run_game's
+	// return path (e.g. game-started event with when after-event).
+	if !st.endofgame { sc_test_for_game_end(st) }
+	if st.need_post_event_scores { sc_check_post_event_scores(st) }
+	st.globals.ints["zz-run-serial-number"] = init_globals_get_int(st, "zz-run-serial-number") + 1
+	return ""
+}
+
+// Historical run_turn_start (kernel/run2.c). Shared by initialization's
+// initial turn and runtime turn advancement.
+i_run_turn_start :: proc(st: ^Init_State) {
+	curturn := init_globals_get_int(st, "turn")
+	curturn += 1
+	st.globals.ints["turn"] = curturn
 	for si := 0; si < len(st.sides); si += 1 { st.sides[si].finished_turn = false }
 	i_compute_season(st)
 	i_run_sun(st)
 	i_run_environment(st)
-	// Turn 1 start effects that affect initialized state.
 	i_run_advanced_units(st)
-	if init_globals_get_int(st, "economy") != 0 {
-		i_run_economy(st)
-	}
-	// g_supply()/g_people() phases are omitted here only when disabled by globals.
-	if init_globals_get_int(st, "supply") != 0 {
-		// supply phase is implemented in M4 economy/dynamics work.
-	}
+	// run_people is a no-op in the historical kernel.
+	if init_globals_get_int(st, "economy") != 0 { i_run_economy(st) }
+	if init_globals_get_int(st, "supply") != 0 { supply_run_all(st) }
 	ph_run_auto_repair(st)
 	ph_run_self_builds(st)
 	ph_run_morale_recovery(st)
 	ph_run_auto_change_types(st)
-	turn_now := i32(init_globals_get_int(st, "turn"))
-	i_run_appearances(st, turn_now)
+	i_run_appearances(st, i32(curturn))
 	ph_run_accidents(st)
 	ph_run_attrition(st)
 	i_run_revolts(st)
 	i_run_surrenders(st)
 	ph_run_unit_fates(st)
 	ph_run_detonation_accidents(st)
+	// sort_units(TRUE) sorts each side list by id.
+	i_sort_side_lists_by_id(st)
 	i_compute_moves(st)
 	ph_run_spies(st)
 	ph_run_tech_leakage(st)
@@ -9118,13 +9182,13 @@ init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> s
 	ph_cache_init_tech_levels(st)
 	ph_reset_all_reserves(st)
 	i_init_movement(st)
-	// update_research_display crash emulation: historical skeleton UI
-	// dereferences a null display-side pointer when side research is enabled.
-	if init_globals_get_int(st, "side-can-research") != 0 && len(st.advances.rows) > 0 {
-		return ""
+	// run_game's update_research_display loop. Headless single-display games
+	// pick side research for displayed sides here.
+	for si := 0; si < len(st.sides); si += 1 {
+		if sc_side_has_display(st, si) {
+			econ_update_research_display(st, si)
+		}
 	}
-	st.globals.ints["zz-run-serial-number"] = init_globals_get_int(st, "zz-run-serial-number") + 1
-	return ""
 }
 // ---- Conversion to typed Game_State ----
 

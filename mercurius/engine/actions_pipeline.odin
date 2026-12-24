@@ -178,7 +178,9 @@ action_check_change_side :: proc(st: ^Init_State, actor_slot, actee_slot, side_s
 action_check_implemented :: proc(kind: i32) -> bool {
 	#partial switch Action_Index(kind) {
 	case .None, .Move, .Enter, .Attack, .Overrun, .Fire_At, .Fire_Into,
-		.Capture, .Detonate, .Disband, .Change_Side:
+		.Capture, .Detonate, .Produce, .Extract, .Transfer, .Develop,
+		.Tool_Up, .Create_In, .Create_At, .Build, .Repair, .Disband,
+		.Change_Type, .Change_Side:
 		return true
 	case:
 		return false
@@ -188,7 +190,9 @@ action_check_implemented :: proc(kind: i32) -> bool {
 action_do_implemented :: proc(kind: i32) -> bool {
 	#partial switch Action_Index(kind) {
 	case .None, .Move, .Enter, .Attack, .Overrun, .Fire_At, .Fire_Into,
-		.Capture, .Detonate:
+		.Capture, .Detonate, .Produce, .Extract, .Transfer, .Develop,
+		.Tool_Up, .Create_In, .Create_At, .Build, .Repair, .Disband,
+		.Change_Type, .Change_Side:
 		return true
 	case:
 		return false
@@ -223,8 +227,28 @@ action_check_dispatch :: proc(
 	case .Detonate:
 		return cm_check_detonate_action(st, actor_slot, actee_slot,
 			data.args[0], data.args[1], data.args[2])
+	case .Produce:
+		return econ_check_produce_action(st, actor_slot, actee_slot, data.args[0], data.args[1])
+	case .Extract:
+		return econ_check_extract_action(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Transfer:
+		return econ_check_transfer_action(st, actor_slot, actee_slot, data.units[2], data.args[0], data.args[1])
+	case .Develop:
+		return econ_check_develop_action(st, actor_slot, actee_slot, int(data.args[0]))
+	case .Tool_Up:
+		return econ_check_toolup_action(st, actor_slot, actee_slot, int(data.args[0]))
+	case .Create_In:
+		return econ_check_create_in_action(st, actor_slot, actee_slot, int(data.args[0]), data.units[1])
+	case .Create_At:
+		return econ_check_create_at_action(st, actor_slot, actee_slot, int(data.args[0]), data.args[1], data.args[2], data.args[3])
+	case .Build:
+		return econ_check_build_action(st, actor_slot, actee_slot, data.units[0])
+	case .Repair:
+		return econ_check_repair_action(st, actor_slot, actee_slot, data.units[0])
 	case .Disband:
 		return action_check_disband(st, actor_slot, actee_slot)
+	case .Change_Type:
+		return econ_check_change_type_action(st, actor_slot, actee_slot, int(data.args[0]))
 	case .Change_Side:
 		return action_check_change_side(st, actor_slot, actee_slot, data.aside)
 	case:
@@ -262,6 +286,30 @@ action_do_dispatch :: proc(
 	case .Detonate:
 		return cm_do_detonate_action(st, actor_slot, actee_slot,
 			data.args[0], data.args[1], data.args[2])
+	case .Produce:
+		return econ_do_produce_action(st, actor_slot, actee_slot, data.args[0], data.args[1])
+	case .Extract:
+		return econ_do_extract_action(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Transfer:
+		return econ_do_transfer_action(st, actor_slot, actee_slot, data.units[2], data.args[0], data.args[1])
+	case .Develop:
+		return econ_do_develop_action(st, actor_slot, actee_slot, int(data.args[0]))
+	case .Tool_Up:
+		return econ_do_toolup_action(st, actor_slot, actee_slot, int(data.args[0]))
+	case .Create_In:
+		return econ_do_create_in_action(st, actor_slot, actee_slot, int(data.args[0]), data.units[1])
+	case .Create_At:
+		return econ_do_create_at_action(st, actor_slot, actee_slot, int(data.args[0]), data.args[1], data.args[2], data.args[3])
+	case .Build:
+		return econ_do_build_action(st, actor_slot, actee_slot, data.units[0])
+	case .Repair:
+		return econ_do_repair_action(st, actor_slot, actee_slot, data.units[0])
+	case .Disband:
+		return econ_do_disband_action(st, actor_slot, actee_slot)
+	case .Change_Type:
+		return econ_do_change_type_action(st, actor_slot, actee_slot, int(data.args[0]))
+	case .Change_Side:
+		return econ_do_change_side_action(st, actor_slot, actee_slot, data.aside)
 	case:
 		return RESULT_ERROR
 	}
@@ -600,10 +648,8 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 			if st.sides[sidx].finished_turn {
 				return command_reject(.OutOfTurn, &out)
 			}
-			if cmd.side_id >= 0 && cmd.unit_id >= 0 {
-				_, ok := command_validate_actor_side(st, cmd, &out)
-				if !ok { return out }
-			}
+			// Historical skelconq `fin` ignores any unit argument; dead or
+			// missing units must not prevent finishing a live side.
 			st.sides[sidx].finished_turn = true
 			st.sides[sidx].finished_by_user = true
 			out.status = .Accepted
@@ -621,6 +667,47 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 			out.status = .Accepted
 			return out
 		case "units", "sides", "actors", "cells":
+			out.status = .Accepted
+			return out
+		case "eval":
+			// Minimal historical `eval` form support for `(set NAME VALUE)`
+			// scalar global changes used by headless scripted setups.
+			parsed := gdl.parse_source("eval", cmd.raw_args)
+			defer gdl.parsed_source_destroy(&parsed)
+			if len(parsed.diagnostics) == 0 && len(parsed.exprs) == 1 &&
+				parsed.exprs[0].kind == .List {
+				items := parsed.exprs[0].items
+				if len(items) >= 3 && items[0].kind == .Atom &&
+					items[0].atom.kind == .Symbol && items[0].atom.text == "set" &&
+					items[1].kind == .Atom && items[1].atom.kind == .Symbol {
+					name := items[1].atom.text
+					val := items[2]
+					if val.kind == .Atom {
+						#partial switch val.atom.kind {
+						case .Number:
+							st.globals.ints[strings.clone(name)] = val.atom.number
+							out.status = .Accepted
+							return out
+						case .String:
+							st.globals.strs[strings.clone(name)] = strings.clone(val.atom.text)
+							out.status = .Accepted
+							return out
+						case .Symbol:
+							if val.atom.text == "true" {
+								st.globals.ints[strings.clone(name)] = 1
+							} else if val.atom.text == "false" || val.atom.text == "nil" {
+								st.globals.ints[strings.clone(name)] = 0
+							} else {
+								ev := init_eval_symbol(st, val.atom.text)
+								init_globals_set_lisp(st, strings.clone(name), ev)
+							}
+							out.status = .Accepted
+							return out
+						case:
+						}
+					}
+				}
+			}
 			out.status = .Accepted
 			return out
 		}

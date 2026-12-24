@@ -294,8 +294,9 @@ ph_side_has_ai :: proc(st: ^Init_State, side_slot: int) -> bool {
 
 ph_task_handler_implemented :: proc(kind: i32) -> bool {
 	#partial switch Task_Index(kind) {
-	case .None, .Capture, .Hit_Pos, .Hit_Unit, .Move_Dir, .Move_To,
-		.Occupy, .Pickup, .Sentry:
+	case .None, .Build, .Capture, .Collect, .Construct, .Develop, .Disband,
+		.Hit_Pos, .Hit_Unit, .Move_Dir, .Move_To, .Occupy, .Pickup,
+		.Produce, .Repair, .Resupply, .Sentry:
 		return true
 	case:
 		return false
@@ -310,6 +311,22 @@ ph_task_execute_dispatch :: proc(st: ^Init_State, slot: int, task: ^Task_State) 
 	#partial switch Task_Index(task.kind) {
 	case .None:
 		return .Complete
+	case .Build:
+		return econ_do_build_task(st, slot, task)
+	case .Collect:
+		return econ_do_collect_task(st, slot, task)
+	case .Construct:
+		return econ_do_construct_task(st, slot, task)
+	case .Develop:
+		return econ_do_develop_task(st, slot, task)
+	case .Disband:
+		return econ_do_disband_task(st, slot, task)
+	case .Produce:
+		return econ_do_produce_task(st, slot, task)
+	case .Repair:
+		return econ_do_repair_task(st, slot, task)
+	case .Resupply:
+		return econ_do_resupply_task(st, slot, task)
 	case .Capture:
 		return cm_do_capture_task(st, slot, task)
 	case .Hit_Pos:
@@ -388,6 +405,9 @@ ph_execute_task :: proc(st: ^Init_State, slot: int) -> Task_Outcome {
 	case .Complete:
 		ph_pop_task(st, slot)
 	}
+	// Keep the serialized plan-task image synchronized with live task
+	// execution counters/arguments (historical write.c derives it from Plan).
+	ph_sync_plan_tasks_ival(st, slot)
 	return rslt
 }
 
@@ -403,6 +423,32 @@ ph_plan_passive :: proc(st: ^Init_State, slot: int) {
 		}
 		ph_force_replan(st, slot)
 		return
+	}
+	// Special-case human cities/towns in the intro game to automatically
+	// start producing infantry initially (kernel/plan.c plan_passive).
+	if init_globals_get_int(st, "turn") <= 1 && st.module == "intro" {
+		ut := int(u.utype)
+		if ut >= 0 && ut < len(st.units_def.rows) {
+			tname := st.units_def.rows[ut].name
+			if tname == "city" || tname == "town" {
+				econ_push_construct_task(st, slot, 0, 99, st.units[slot].id, -1, -1)
+			}
+		}
+		u = &st.units[slot]
+	}
+	// Historical low-supply alarm handling.
+	if u.plan_supply_is_low && u.plan_supply_alarm {
+		u.plan_supply_alarm = false
+		if len(u.tasks) > 0 && (u.tasks[0].kind == i32(Task_Index.Resupply) ||
+			(u.tasks[0].kind == i32(Task_Index.Move_To) && len(u.tasks) > 1 &&
+			 u.tasks[1].kind == i32(Task_Index.Resupply))) {
+			// Kept agenda; proceed to task execution below.
+		} else {
+			ph_set_waiting_for_tasks(st, slot, false)
+			ph_plan_clear_tasks(st, slot)
+			ph_set_waiting_for_tasks(st, slot, true)
+		}
+		u = &st.units[slot]
 	}
 	if len(u.tasks) > 0 {
 		_ = ph_execute_task(st, slot)

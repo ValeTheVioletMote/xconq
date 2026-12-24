@@ -246,7 +246,7 @@ alive before rules grow sideways.
   damage/hit path.
 
 ### M7 — Economy, production, construction, research, and supply
-- **Status:** `[ ]` **Depends:** M5, M6
+- **Status:** `[x]` **Depends:** M5, M6
 - **Work:** Port `produce`, `extract`, `transfer`, `create-in`/`create-at`,
   `build`, `repair`, `disband`, `change-type`, `change-side`, `toolup`,
   `develop`, incomplete-unit CP/TP/cxp/occupant models, storage/capacity/cell
@@ -364,6 +364,13 @@ alive before rules grow sideways.
   input edge cases; no rule logic duplicated in UI code.
 - **Exit:** playable native UI covers remaster interactions and passes manual
   sign-off notes.
+- **Later optional graphical mode (post-playable backlog, user request):** an
+  alternate isometric map rendering mode in the Civilization V style, keeping
+  the original sprites/unit/town pictures as upright billboards that always
+  face the camera (Doom-style vertical sprites, without tilting toward the
+  camera). This is a presentation layer over the same framebuffer/headless
+  APIs; classic rendering remains the default and its parity scope is
+  unchanged.
 
 ### M16 — Full corpus playthrough parity, performance, and release gate
 - **Status:** `[ ]` **Depends:** M0–M15

@@ -3,6 +3,8 @@ package engine
 import "core:fmt"
 import "core:strings"
 
+import "mercurius:gdl"
+
 // Additional historical turn-start phase ports. The routines here mirror the
 // control flow and RNG usage of kernel/run2.c, kernel/unit.c, kernel/combat.c,
 // and kernel/actions.c for the initialization snapshot.
@@ -636,34 +638,8 @@ ph_spy_on_location :: proc(st: ^Init_State, x, y: i32, spy_slot: int) {
 }
 
 ph_make_unit_complete :: proc(st: ^Init_State, slot: int) {
-	if slot < 0 || slot >= len(st.units) { return }
-	u := &st.units[slot]
-	if !i_hu_in_play(st, slot) { return }
-	ut := int(u.utype)
-	u.cp = i32(i_u_prop_int(st, ut, "cp"))
-	maxhp := i32(i_u_prop_int(st, ut, "hp-max"))
-	u.hp = maxhp
-	u.hp2 = maxhp
-	i_make_up_unit_name(st, slot)
-	if st.view_sim.active && i_inside_area(st, u.x, u.y) {
-		i_sim_cover_area(st, &st.view_sim, int(u.side), slot, int(u.transport_id), -1, -1, u.x, u.y)
-	}
-	i_kick_out_enemy_users(st, int(u.side), u.x, u.y)
-	nm := len(st.materials.rows)
-	for m := 0; m < nm; m += 1 {
-		cs := i64(itable_get(st, "supply-on-completion", ut, m))
-		if u.supply[m] < cs { u.supply[m] = cs }
-		cap := i64(itable_get(st, "unit-storage-x", ut, m))
-		if u.supply[m] > cap { u.supply[m] = cap }
-	}
-	i_grant_initial_occs(st, slot)
-	i_init_unit_actorstate_turnstart(st, slot)
-	i_init_unit_plan(st, slot)
-	if u.act_present {
-		i_set_unit_acp_for_turn(st, slot)
-	}
+	econ_make_unit_complete(st, slot)
 }
-
 ph_run_self_builds :: proc(st: ^Init_State) {
 	nu := len(st.units_def.rows)
 	any := false
@@ -725,54 +701,8 @@ ph_run_auto_change_types :: proc(st: ^Init_State) {
 }
 
 ph_check_change_type_action :: proc(st: ^Init_State, actor_slot, morpher_slot, u3: int, at_turn_start: bool) -> bool {
-	if actor_slot < 0 || actor_slot >= len(st.units) { return false }
-	if morpher_slot < 0 || morpher_slot >= len(st.units) { return false }
-	if !i_hu_in_play(st, actor_slot) || !i_hu_in_play(st, morpher_slot) { return false }
-	if u3 < 0 || u3 >= len(st.units_def.rows) { return false }
-	if !ph_can_act(st, actor_slot, morpher_slot) { return false }
-	u := int(st.units[actor_slot].utype)
-	u2 := int(st.units[morpher_slot].utype)
-	if !at_turn_start && itable_get(st, "can-change-type-to", u2, u3) == 0 { return false }
-	if at_turn_start && u3 != int(i_u_prop_int(st, u2, "auto-upgrade-to")) { return false }
-	// can_change_type_to(u2,u3,side)
-	side_i := int(st.units[actor_slot].side)
-	if i_u_prop_int(st, u3, "tech-to-change-type-to") > 0 {
-		tech := st.sides[side_i].tech[u3] if side_i >= 0 && side_i < len(st.sides) && u3 < len(st.sides[side_i].tech) else 0
-		if tech < i32(i_u_prop_int(st, u3, "tech-to-change-type-to")) { return false }
-	}
-	if !i_type_allowed_on_side(st, u3, side_i) { return false }
-	if i_hu_in_play(st, actor_slot) && i_hu_in_play(st, morpher_slot) {
-		// materials
-		nm := len(st.materials.rows)
-		avail := make([dynamic]i64); defer delete(avail)
-		availmax := make([dynamic]i64); defer delete(availmax)
-		ph_get_materials_availability(st, actor_slot, morpher_slot, &avail, &availmax, false)
-		req := make([dynamic]i64, nm); defer delete(req)
-		for m := 0; m < nm; m += 1 {
-			req[m] = max(i64(itable_get(st, "material-to-change-type", u2, m)),
-				i64(itable_get(st, "consumption-per-change-type", u2, m)))
-		}
-		if !ph_can_meet_materials_requirement(req[:], avail[:], availmax[:]) { return false }
-	}
-	if st.units[morpher_slot].size < i32(itable_get(st, "size-to-change-type", u2, u3)) { return false }
-	if st.units[morpher_slot].cxp < i32(itable_get(st, "cxp-to-change-type", u2, u3)) { return false }
-	// occupants requirement
-	nu := len(st.units_def.rows)
-	needed := make([]i32, nu); defer delete(needed)
-	for u4 := 0; u4 < nu; u4 += 1 {
-		needed[u4] = itable_get(st, "occupants-to-change-type", u2, u4)
-	}
-	occ := int(st.units[morpher_slot].occupant)
-	for occ >= 0 && occ < len(st.units) {
-		u4 := int(st.units[occ].utype)
-		if needed[u4] > 0 { needed[u4] -= 1 }
-		occ = int(st.units[occ].nexthere)
-	}
-	for b in needed { if b > 0 { return false } }
-	_ = u
-	return true
+	return econ_can_change_type(st, actor_slot, morpher_slot, u3, at_turn_start) == RESULT_OK
 }
-
 ph_run_unit_fates :: proc(st: ^Init_State) {
 	nu := len(st.units_def.rows)
 	any_wreck := false; any_vanish := false; any_surrender := false; any_revolt := false
@@ -950,7 +880,12 @@ ph_record_event_n :: proc(st: ^Init_State, hevt: i32, observers: i32, data: []i3
 	if !st.history_started || st.history_ended { return }
 	date := i32(init_globals_get_int(st, "turn"))
 	ev := I_Hist_Event{type = hevt, startdate = date, enddate = date, observers = observers}
-	for i := 0; i < len(data) && i < 4; i += 1 { ev.data[i] = data[i] }
+	max_data := 4
+	if hevt >= 0 && int(hevt) < len(gdl.HEVT_DEFS) {
+		max_data = len(gdl.HEVT_DEFS[hevt].datadescs)
+		if max_data > 4 { max_data = 4 }
+	}
+	for i := 0; i < len(data) && i < max_data; i += 1 { ev.data[i] = data[i] }
 	append(&st.hist_events, ev)
 	if !st.endofgame && ph_has_post_event_scorekeeper(st) {
 		st.need_post_event_scores = true
@@ -1082,6 +1017,9 @@ ph_change_unit_side :: proc(st: ^Init_State, slot: int, new_side_slot: int, hevt
 		}
 		if int(st.sides[old_side].self_unit) == slot { lostself = true }
 		init_unit_set_side(st, slot, new_side_slot)
+		if econ_u_is_transport(st, ut) {
+			econ_update_cancarry_vector(st, new_side_slot)
+		}
 		u.number = 0
 		i_assign_unit_number(st, slot)
 		if i_u_prop_int(st, ut, "tech-from-ownership") > 0 {

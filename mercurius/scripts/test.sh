@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0/M1 verification lane: build Odin app, run package tests, inventory golden,
+# M0-M7 verification lane: build Odin app, run package tests, inventory golden,
 # historical oracle init/trace goldens, and the SDL3 headless/X11 platform spike.
 set -euo pipefail
 
@@ -91,7 +91,7 @@ grep ' tries ' "$tmp/m4_oracle.txt" | diff -u - <(grep ' tries ' "$tmp/m4_native
 "$bin" query-action --module duel --actor 1 --action none \
   | grep -q 'result=action-done legal=true check-implemented=true do-implemented=true'
 "$bin" query-action --module duel --actor 1 --action disband \
-  | grep -q 'result=cannot-do legal=false check-implemented=true do-implemented=false'
+  | grep -q 'result=cannot-do legal=false check-implemented=true do-implemented=true'
 "$bin" query-unit --module duel --unit 1 \
   | grep -q 'unit 1 type=tank side=1 x=10 y=7 z=0 hp=10 acp=2'
 "$bin" query-plan --module duel --unit 1 \
@@ -162,6 +162,46 @@ diff -u "$tmp/m6_oracle_actions.txt" "$tmp/m6_native_actions.txt"
 "$bin" run-script --game mercurius/tests/fixtures/m6_miss.g --seed 12345   --script <(printf '(1 1 attack 2 100)\n') > "$tmp/m6_replay_b.txt"
 cmp "$tmp/m6_replay_a.txt" "$tmp/m6_replay_b.txt"
 
+echo "== M7 economy, supply, research, turn lifecycle, and full-state parity =="
+: > "$tmp/m7_oracle_actions.txt"
+: > "$tmp/m7_native_actions.txt"
+while IFS= read -r trace_file; do
+  trace=$(basename "$trace_file" .ftrace)
+  "$bin" trace-check "$trace_file" | grep -q 'oracle=[1-9]'
+  "$bin" oracle-trace "$trace_file" > "$tmp/m7_one_oracle.txt"
+  grep ' tries ' "$tmp/m7_one_oracle.txt" >> "$tmp/m7_oracle_actions.txt" || true
+  game=$(sed -n 's/^# @game //p' "$trace_file" | head -1)
+  module=$(sed -n 's/^# @module //p' "$trace_file" | head -1)
+  seed=$(sed -n 's/^# @seed //p' "$trace_file" | head -1)
+  sed -n 's/^F|//p' "$trace_file" | sed 's/^[[:space:]]*//' > "$tmp/m7_native_script.txt"
+  if [ -n "$game" ]; then
+    "$bin" run-script --game "$game" --seed "$seed" --script "$tmp/m7_native_script.txt" \
+      --dump-full > "$tmp/m7_one_native.txt"
+  else
+    "$bin" run-script --module "$module" --seed "$seed" --script "$tmp/m7_native_script.txt" \
+      --dump-full > "$tmp/m7_one_native.txt"
+  fi
+  grep ' tries ' "$tmp/m7_one_native.txt" >> "$tmp/m7_native_actions.txt" || true
+  if ! python3 mercurius/scripts/compare_full_state.py \
+      "$tmp/m7_one_oracle.txt" "$tmp/m7_one_native.txt" > "$tmp/m7_cmp.txt"; then
+    echo "full-state mismatch for $trace" >&2
+    cat "$tmp/m7_cmp.txt" >&2
+    exit 1
+  fi
+  grep -qx 'MATCH' "$tmp/m7_cmp.txt"
+done < <(LC_ALL=C ls mercurius/tests/traces/m7_*.ftrace)
+diff -u mercurius/tests/golden/m7_actions.txt "$tmp/m7_oracle_actions.txt"
+diff -u "$tmp/m7_oracle_actions.txt" "$tmp/m7_native_actions.txt"
+
+"$bin" oracle-trace mercurius/tests/traces/m7_research_1.ftrace > "$tmp/m7_replay_a.txt"
+"$bin" oracle-trace mercurius/tests/traces/m7_research_1.ftrace > "$tmp/m7_replay_b.txt"
+cmp "$tmp/m7_replay_a.txt" "$tmp/m7_replay_b.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m7_model1.g --seed 12345 \
+  --script <(printf '(1 1 none)\n(1 1 fin)\n(2 2 fin)\n') > "$tmp/m7_script_replay_a.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m7_model1.g --seed 12345 \
+  --script <(printf '(1 1 none)\n(1 1 fin)\n(2 2 fin)\n') > "$tmp/m7_script_replay_b.txt"
+cmp "$tmp/m7_script_replay_a.txt" "$tmp/m7_script_replay_b.txt"
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -190,4 +230,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M6 verification lane passed"
+echo "OK: Mercurius M0-M7 verification lane passed"

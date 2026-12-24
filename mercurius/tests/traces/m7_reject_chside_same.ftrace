@@ -1,0 +1,4 @@
+# @game mercurius/tests/fixtures/m7_reject.g
+# @seed 12345
+O| (1 3 change-side 1)
+F| (1 3 change-side 1)

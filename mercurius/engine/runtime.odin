@@ -11,22 +11,68 @@ import "mercurius:gdl"
 
 Runtime :: struct {
 	st: Init_State,
+	// Persistent per-side action vectors matching historical compose_actionvectors.
+	cur_unit_priority: i64,
+	highest_unit_priority: i64,
+	lowest_unit_priority: i64,
+	at_turn_start: bool,
 }
 
 runtime_init :: proc(lib_root, module: string, seed: u64, variants: []string) -> (rt: Runtime, err: string) {
 	rt.st = init_state_new(seed)
 	err = init_run(&rt.st, lib_root, module, seed, variants)
+	if err == "" { runtime_compose_actionvectors(&rt, true) }
 	return rt, err
 }
 
 runtime_init_game :: proc(lib_root, game_path: string, seed: u64) -> (rt: Runtime, err: string) {
 	rt.st = init_state_new(seed)
 	err = init_run_game_file(&rt.st, lib_root, game_path, seed)
+	if err == "" { runtime_compose_actionvectors(&rt, true) }
 	return rt, err
 }
 
 runtime_destroy :: proc(rt: ^Runtime) {
 	init_state_destroy(&rt.st)
+}
+
+runtime_unit_priority :: proc(st: ^Init_State, slot: int) -> i64 {
+	u := &st.units[slot]
+	return i_u_prop_int(st, int(u.utype), "action-priority")
+}
+
+runtime_compose_actionvectors :: proc(rt: ^Runtime, turn_start: bool) {
+	st := &rt.st
+	if turn_start {
+		hi: i64 = 9999
+		lo: i64 = -1
+		for ui := 0; ui < len(st.units_def.rows); ui += 1 {
+			p := i_u_prop_int(st, ui, "action-priority")
+			if p < hi { hi = p }
+			if p > lo { lo = p }
+		}
+		rt.highest_unit_priority = hi
+		rt.lowest_unit_priority = lo
+		rt.cur_unit_priority = hi
+	}
+	for len(st.action_vectors) < len(st.sides) { append(&st.action_vectors, make([dynamic]i32)) }
+	for si := 0; si < len(st.sides); si += 1 {
+		vec := &st.action_vectors[si]
+		clear(vec)
+		if si >= len(st.side_lists) { continue }
+		for s32 in st.side_lists[si] {
+			slot := int(s32)
+			if slot < 0 || slot >= len(st.units) { continue }
+			u := &st.units[slot]
+			if !u.used { continue }
+			if u.act_present && (u.initacp > 0 || i_u_prop_int(st, int(u.utype), "acp-independent") != 0) &&
+				runtime_unit_priority(st, slot) == rt.cur_unit_priority {
+				append(vec, i32(slot))
+				if u.plan_present { u.plan_delayed = false }
+			}
+			if u.plan_present { u.plan_execs_this_turn = 0 }
+		}
+	}
 }
 
 runtime_to_state :: proc(rt: ^Runtime) -> Game_State {
@@ -71,7 +117,7 @@ runtime_unit_is_active :: proc(st: ^Init_State, slot: int) -> bool {
 // Mirrors kernel/run.c move_one_unit_multiple for the headless command lane.
 // This is deterministic and bounded; turn-end/phase progression is owned by
 // M8 and is not advanced here.
-runtime_move_unit_multiple :: proc(rt: ^Runtime, slot: int, lim: int) -> int {
+runtime_move_unit_multiple :: proc(rt: ^Runtime, slot: int, lim: int, plan_execs: ^int) -> int {
 	st := &rt.st
 	if slot < 0 || slot >= len(st.units) { return 0 }
 	u := &st.units[slot]
@@ -98,7 +144,8 @@ runtime_move_unit_multiple :: proc(rt: ^Runtime, slot: int, lim: int) -> int {
 			num += 1
 		} else if u.plan_present {
 			if u.plan_wait || u.plan_asleep || u.plan_reserve || u.plan_delayed { break }
-			_ = ph_execute_plan(st, slot)
+			rslt := ph_execute_plan(st, slot)
+			if rslt > 0 && plan_execs != nil { plan_execs^ += rslt }
 			buzz += 1
 		} else {
 			break
@@ -112,79 +159,169 @@ runtime_move_unit_multiple :: proc(rt: ^Runtime, slot: int, lim: int) -> int {
 	return num
 }
 
+runtime_all_sides_finished :: proc(st: ^Init_State) -> bool {
+	for si := 0; si < len(st.sides); si += 1 {
+		s := &st.sides[si]
+		if s.ingame && !s.finished_turn { return false }
+	}
+	return true
+}
+
+runtime_unit_still_acting :: proc(st: ^Init_State, slot: int) -> bool {
+	if slot < 0 || slot >= len(st.units) { return false }
+	u := &st.units[slot]
+	if !runtime_unit_is_active(st, slot) { return false }
+	if int(u.side) < 0 || int(u.side) >= len(st.sides) { return false }
+	s := &st.sides[int(u.side)]
+	if !s.ingame || s.finished_turn { return false }
+	if !runtime_unit_has_acp_left(st, slot) { return false }
+	ut := int(u.utype)
+	if ut >= 0 && ut < len(s.could_act_with) && s.could_act_with[ut] == 0 { return false }
+	if u.plan_present && (u.plan_asleep || u.plan_reserve) { return false }
+	if i_u_prop_int(st, ut, "acp-independent") != 0 { return true }
+	if runtime_unit_has_pending_action(st, slot) { return true }
+	if u.plan_present { return true }
+	return false
+}
+
+runtime_unit_still_acting_no_plan :: proc(st: ^Init_State, slot: int) -> bool {
+	if slot < 0 || slot >= len(st.units) { return false }
+	u := &st.units[slot]
+	if !runtime_unit_is_active(st, slot) { return false }
+	if int(u.side) < 0 || int(u.side) >= len(st.sides) { return false }
+	s := &st.sides[int(u.side)]
+	if !s.ingame || s.finished_turn { return false }
+	if !runtime_unit_has_acp_left(st, slot) { return false }
+	ut := int(u.utype)
+	if ut >= 0 && ut < len(s.could_act_with) && s.could_act_with[ut] == 0 { return false }
+	if i_u_prop_int(st, ut, "acp-independent") != 0 { return true }
+	if runtime_unit_has_pending_action(st, slot) { return true }
+	return false
+}
+
+runtime_side_units_still_acting :: proc(st: ^Init_State, side_slot: int) -> bool {
+	if side_slot < 0 || side_slot >= len(st.sides) { return false }
+	s := &st.sides[side_slot]
+	if !s.ingame { return false }
+	if side_slot < len(st.side_lists) {
+		for s32 in st.side_lists[side_slot] {
+			slot := int(s32)
+			if runtime_unit_still_acting(st, slot) { return true }
+		}
+	}
+	if len(st.advances.rows) > 0 && init_globals_get_int(st, "side-can-research") != 0 &&
+		s.current_advance == -3 && s.advance_goal < 0 {
+		return true
+	}
+	return false
+}
+
 runtime_run_turn :: proc(rt: ^Runtime) -> int {
 	st := &rt.st
 	total := 0
-	for iter := 0; iter < 1000; iter += 1 {
-		progress := 0
-		use_pri := init_globals_get_int(st, "use-side-priority") != 0
-		target_pri: i32 = 999999
-		if use_pri {
+	for pass := 0; pass < 2000; pass += 1 {
+		if st.endofgame { break }
+		numdone := 0
+		if rt.at_turn_start {
+			i_run_turn_start(st)
+			runtime_compose_actionvectors(rt, true)
+			rt.at_turn_start = false
+			numdone += 1
+			sc_test_for_game_end(st)
+		} else if runtime_all_sides_finished(st) {
+			i_run_turn_end(st)
+			rt.at_turn_start = true
+			numdone += 1
+			sc_test_for_game_end(st)
+		} else {
+			econ_run_side_research(st)
+			moved := 0
+			use_pri := init_globals_get_int(st, "use-side-priority") != 0
+			target_pri: i32 = 999999
+			if use_pri {
+				for si := 0; si < len(st.sides); si += 1 {
+					s := &st.sides[si]
+					if s.ingame && !s.finished_turn && s.priority >= 0 && s.priority < target_pri {
+						target_pri = s.priority
+					}
+				}
+			}
 			for si := 0; si < len(st.sides); si += 1 {
 				s := &st.sides[si]
-				if s.ingame && !s.finished_turn && s.priority >= 0 && s.priority < target_pri {
-					target_pri = s.priority
+				if !s.ingame || s.finished_turn { continue }
+				if use_pri && s.priority != target_pri { continue }
+				if si >= len(st.action_vectors) { continue }
+				// Historical side_move_some_units iterates the live action
+				// vector; units completed mid-scan are appended and processed
+				// in the same scan.
+				idx := 0
+				for idx < len(st.action_vectors[si]) {
+					if idx >= len(st.action_vectors[si]) { break }
+					slot := int(st.action_vectors[si][idx])
+					idx += 1
+					if slot < 0 || slot >= len(st.units) { continue }
+					u := &st.units[slot]
+					if !u.used || !u.alive || !u.act_present { continue }
+					if !runtime_unit_has_acp_left(st, slot) { continue }
+					if u.plan_present && u.plan_delayed {
+						// Delayed units skipped; delay clearing is handled by
+						// the rescan approximation below.
+						continue
+					}
+					if runtime_unit_still_acting(st, slot) && u.plan_present && !u.plan_wait {
+						plans := 0
+						moved += runtime_move_unit_multiple(rt, slot, 99 - moved, &plans)
+						moved += plans
+					} else if runtime_unit_still_acting_no_plan(st, slot) {
+						if runtime_unit_has_pending_action(st, slot) ||
+							(u.plan_present && len(u.tasks) > 0) {
+							plans := 0
+							moved += runtime_move_unit_multiple(rt, slot, 99 - moved, &plans)
+							moved += plans
+						}
+					}
+					if moved >= 99 { break }
+				}
+				if moved >= 99 { break }
+			}
+			numdone += moved
+			if rt.cur_unit_priority < rt.lowest_unit_priority {
+				bump := true
+				for si := 0; si < len(st.sides); si += 1 {
+					s := &st.sides[si]
+					if !s.finished_turn && runtime_side_units_still_acting(st, si) {
+						bump = false
+					}
+				}
+				if bump {
+					rt.cur_unit_priority += 1
+					runtime_compose_actionvectors(rt, false)
+					numdone += 1
+				}
+			} else {
+				for si := 0; si < len(st.sides); si += 1 {
+					s := &st.sides[si]
+					if s.finished_turn { continue }
+					if (!runtime_side_units_still_acting(st, si) && s.autofinish) ||
+						(!sc_side_has_display(st, si) && !sc_side_has_ai(st, si)) {
+						sc_finish_turn(st, si)
+						numdone += 1
+					}
 				}
 			}
+			sc_test_for_game_end(st)
 		}
-		// Default unit action priority is the highest (numerically lowest)
-		// declared among unit types.
-		unit_pri: i64 = 999999
-		for ui := 0; ui < len(st.units_def.rows); ui += 1 {
-			p := i_u_prop_int(st, ui, "action-priority")
-			if p < unit_pri { unit_pri = p }
+		if st.need_post_event_scores {
+			sc_check_post_event_scores(st)
 		}
-		for si := 0; si < len(st.sides); si += 1 {
-			s := &st.sides[si]
-			if !s.ingame || s.finished_turn { continue }
-			if use_pri && s.priority != target_pri { continue }
-			if si >= len(st.side_lists) { continue }
-			list := make([dynamic]i32, len(st.side_lists[si]))
-			copy(list[:], st.side_lists[si][:])
-			defer delete(list)
-			for s32 in list {
-				slot := int(s32)
-				if slot < 0 || slot >= len(st.units) { continue }
-				u := &st.units[slot]
-				if !u.used || !u.alive || !u.act_present { continue }
-				if i_u_prop_int(st, int(u.utype), "action-priority") != unit_pri { continue }
-				if u.plan_present { u.plan_delayed = false }
-				if u.initacp > 0 || i_u_prop_int(st, int(u.utype), "acp-independent") != 0 {
-					progress += runtime_move_unit_multiple(rt, slot, 99)
-				}
-			}
-		}
-		if progress == 0 { break }
-		total += progress
-	}
-	if !st.endofgame {
-		// Mirror the historical auto-finish rule for sides with no display
-		// and no AI (the headless oracle has a single stdio display side).
-		for si := 0; si < len(st.sides); si += 1 {
-			s := &st.sides[si]
-			if s.finished_turn { continue }
-			if !sc_side_has_display(st, si) && !sc_side_has_ai(st, si) {
-				sc_finish_turn(st, si)
-			}
-		}
-		sc_test_for_game_end(st)
-	}
-	if st.need_post_event_scores && !st.endofgame {
-		sc_check_post_event_scores(st)
-	}
-	// The historical run_game loop invokes another pass after side-loss/win
-	// events, where test_for_game_end records game-ended/log-ended.
-	if !st.endofgame {
-		any_displayed := false
-		for si := 0; si < len(st.sides); si += 1 {
-			if st.sides[si].ingame && sc_side_has_display(st, si) {
-				any_displayed = true
-				break
-			}
-		}
-		if !any_displayed { sc_test_for_game_end(st) }
+		total += numdone
+		if st.endofgame || numdone == 0 { break }
 	}
 	return total
+}
+
+runtime_dump_full :: proc(rt: ^Runtime) -> string {
+	return dump_full_state(&rt.st)
 }
 
 runtime_action_line :: proc(rt: ^Runtime, actor_id: i32, action: Action_State, result: i32) -> string {
