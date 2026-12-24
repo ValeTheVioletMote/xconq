@@ -650,14 +650,14 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 			}
 			// Historical skelconq `fin` ignores any unit argument; dead or
 			// missing units must not prevent finishing a live side.
-			st.sides[sidx].finished_turn = true
+			sc_finish_turn(st, sidx)
 			st.sides[sidx].finished_by_user = true
 			out.status = .Accepted
 			return out
 		case "finall":
 			for si := 0; si < len(st.sides); si += 1 {
+				sc_finish_turn(st, si)
 				if st.sides[si].id > 0 {
-					st.sides[si].finished_turn = true
 					st.sides[si].finished_by_user = true
 				}
 			}
@@ -858,6 +858,17 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		}
 		out.status = .Accepted
 		return out
+	case "add-player":
+		if st.endofgame {
+			return command_reject(.GameOver, &out)
+		}
+		spec := strings.trim_space(cmd.raw_args)
+		if len(spec) >= 2 && spec[0] == '"' && spec[len(spec) - 1] == '"' {
+			spec = spec[1:len(spec) - 1]
+		}
+		i_request_additional_side(st, spec)
+		out.status = .Accepted
+		return out
 	case "end-turn":
 		return command_execute_named_finish(st, cmd, &out)
 	}
@@ -883,7 +894,7 @@ command_execute_named_finish :: proc(st: ^Init_State, cmd: ^Command_State, out: 
 	if st.sides[sidx].finished_turn && st.sides[sidx].finished_by_user {
 		return command_reject(.OutOfTurn, out)
 	}
-	st.sides[sidx].finished_turn = true
+	sc_finish_turn(st, sidx)
 	st.sides[sidx].finished_by_user = true
 	out.status = .Accepted
 	return out^

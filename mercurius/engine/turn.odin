@@ -5,21 +5,6 @@ package engine
 // ported here in historical order.
 
 turn_flush_dead_units :: proc(st: ^Init_State) {
-	w := 0
-	for i := 0; i < len(st.unit_order); i += 1 {
-		slot := int(st.unit_order[i])
-		if slot >= 0 && slot < len(st.units) {
-			u := &st.units[slot]
-			if u.used && u.alive {
-				st.unit_order[w] = st.unit_order[i]
-				w += 1
-			} else {
-				u.used = false
-				u.id = -1
-			}
-		}
-	}
-	resize(&st.unit_order, w)
 	i_flush_dead_units(st)
 }
 

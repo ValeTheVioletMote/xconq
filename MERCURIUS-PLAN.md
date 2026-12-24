@@ -260,7 +260,7 @@ alive before rules grow sideways.
 - **Exit:** economy and construction/research behavior matches oracle state.
 
 ### M8 — Turn lifecycle, world simulation, environment, and unit fates
-- **Status:** `[ ]` **Depends:** M6, M7
+- **Status:** `[x]` **Depends:** M6, M7
 - **Work:** Port exact side ordering/turn phases from `run.c`/`run2.c`: game
   start/end checks, sequential/simultaneous priority, auto-finish, turn-start
   and turn-end phases, ACP reset/schedule/reserve/sleep, research timing,

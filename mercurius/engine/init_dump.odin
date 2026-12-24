@@ -567,9 +567,20 @@ dump_full_state :: proc(st: ^Init_State) -> string {
 			strings.write_byte(&b, '\n')
 		}
 		if len(u.opinions) > 0 {
-			strings.write_string(&b, "unit-list opinions")
-			for v in u.opinions { fmt.sbprintf(&b, " %d", v) }
-			strings.write_byte(&b, '\n')
+			nsides := len(st.sides)
+			writeany := false
+			for i := 0; i < nsides; i += 1 {
+				val := u.opinions[i] if i < len(u.opinions) else 0
+				if val != 0 { writeany = true; break }
+			}
+			if writeany {
+				strings.write_string(&b, "unit-list opinions")
+				for i := 0; i < nsides; i += 1 {
+					val := u.opinions[i] if i < len(u.opinions) else 0
+					fmt.sbprintf(&b, " %d", val)
+				}
+				strings.write_byte(&b, '\n')
+			}
 		}
 		if !ival_is_nil(u.sym) {
 			strings.write_string(&b, "unit-lisp sym ")

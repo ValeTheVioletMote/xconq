@@ -62,6 +62,15 @@ def parse_sexprs(text):
         if c == "'":
             i += 1
             return parse()
+        if c == '|':
+            i += 1
+            start = i
+            while i < n and text[i] != '|':
+                i += 1
+            tok = text[start:i]
+            if i < n:
+                i += 1
+            return tok
         j = i
         while i < n and text[i] not in ' \t\r\n()"':
             i += 1
@@ -91,59 +100,65 @@ def is_list(x):
 
 
 def decode_rle_row2(s):
-    """Decode historical write_run RLE rows.
-
-    Format: [run] [*] value; value is a letter a-~ (0..29), ':'-'['
-    (30..63), or a decimal number followed by ','. A leading number is a
-    run count only when followed by another value token or '*'.
-    """
+    """Decode historical write_run RLE rows (including signed numerics)."""
     out = []
     i = 0
     n = len(s)
-    while i < n:
-        j = i
+
+    def read_signed(pos):
+        sign = 1
+        if pos < n and s[pos] == '-':
+            sign = -1
+            pos += 1
+        j = pos
         while j < n and s[j].isdigit():
             j += 1
-        if j > i and j < n and s[j] == ',':
-            val = int(s[i:j])
-            i = j + 1
-            out.append(val)
-            continue
-        run = int(s[i:j]) if j > i else 1
-        i = j
-        if i >= n:
-            break
-        if s[i] == '*':
-            i += 1
-            k = i
-            while k < n and s[k].isdigit():
-                k += 1
-            if k > i:
-                val = int(s[i:k])
-                i = k
-                if i < n and s[i] == ',':
-                    i += 1
-            else:
-                c = s[i]
+        if j == pos:
+            return None, pos
+        return sign * int(s[pos:j]), j
+
+    def char_value(c):
+        if 'a' <= c <= '~':
+            return ord(c) - ord('a')
+        if ':' <= c <= '[':
+            return ord(c) - ord(':') + 30
+        return 0
+
+    while i < n:
+        start = i
+        num, j = read_signed(i)
+        if num is not None:
+            if j < n and s[j] == ',':
+                out.append(num)
+                i = j + 1
+                continue
+            run = num if num > 0 else 1
+            i = j
+            if i < n and s[i] == '*':
                 i += 1
-                if 'a' <= c <= '~':
-                    val = ord(c) - ord('a')
-                elif ':' <= c <= '[':
-                    val = ord(c) - ord(':') + 30
+                val, k = read_signed(i)
+                if val is not None:
+                    i = k
+                    if i < n and s[i] == ',':
+                        i += 1
+                elif i < n:
+                    val = char_value(s[i])
+                    i += 1
                 else:
                     val = 0
+            elif i < n:
+                val = char_value(s[i])
+                i += 1
+            else:
+                break
+            out.extend([val] * run)
         else:
+            if i >= n:
+                break
             c = s[i]
             i += 1
-            if 'a' <= c <= '~':
-                val = ord(c) - ord('a')
-            elif ':' <= c <= '[':
-                val = ord(c) - ord(':') + 30
-            else:
-                val = 0
-        out.extend([val] * run)
+            out.append(char_value(c))
     return out
-
 
 def parse_oracle(path):
     forms = parse_sexprs(open(path, encoding='latin1').read())
@@ -173,6 +188,28 @@ def parse_oracle(path):
     na = len(advances)
     sides = {}
     units = {}
+    players = {}
+    side_symbols = {}
+    for f in forms:
+        if is_list(f) and len(f) >= 2 and f[0] == 'player':
+            try:
+                pid = int(sval(f[1]))
+            except (TypeError, ValueError):
+                continue
+            pd = {'name': '', 'config-name': '', 'display-name': '', 'ai-type-name': ''}
+            for p in f[2:]:
+                if is_list(p) and p:
+                    k = sval(p[0])
+                    if k in pd:
+                        v = sval(p[1]) if len(p) > 1 else ''
+                        pd[k] = '' if v is None else str(v)
+            players[pid] = pd
+    for f in forms:
+        if is_list(f) and len(f) >= 3 and f[0] == 'side':
+            sid = sval(f[1])
+            sym = sval(f[2])
+            if isinstance(sid, int) and isinstance(sym, str):
+                side_symbols[sym] = sid
     evts = []
     past = []
     features = []
@@ -205,6 +242,8 @@ def parse_oracle(path):
             x = f[1]
             y = f[2]
             side = sval(f[3])
+            if isinstance(side, str) and side in side_symbols:
+                side = side_symbols[side]
             props = {}
             uid = None
             for p in f[4:]:
@@ -237,7 +276,8 @@ def parse_oracle(path):
                     features.append((int(entry[0]), sval(entry[1]), sval(entry[2])))
     return {
         'types': types, 'materials': materials, 'advances': advances,
-        'sides': sides, 'units': units, 'evts': evts, 'past': past,
+        'sides': sides, 'units': units, 'players': players,
+        'evts': evts, 'past': past,
         'features': features, 'nu': nu, 'nm': nm, 'na': na,
     }
 
@@ -254,10 +294,21 @@ def parse_native(path):
     past = []
     globals_ = {}
     features = []
+    players = {}
     cur_unit = None
     cur_side = None
-    for line in open(path):
+    for line in open(path, encoding='latin1'):
         line = line.rstrip('\n')
+        if line.startswith('player '):
+            m = re.match(r'^player (-?\d+) ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")(?: -?\d+ -?\d+)?$', line)
+            if m:
+                players[int(m.group(1))] = {
+                    'name': json.loads(m.group(2)),
+                    'config-name': json.loads(m.group(3)),
+                    'display-name': json.loads(m.group(4)),
+                    'ai-type-name': json.loads(m.group(5)),
+                }
+            continue
         if line.startswith('side '):
             cur_side = int(line.split()[1])
             sides[cur_side] = {}
@@ -267,7 +318,7 @@ def parse_native(path):
             uid = int(parts[1])
             cur_unit = uid
             cur_side = None
-            units[uid] = {'type': parts[3], 'props': {}}
+            units[uid] = {'type': ' '.join(parts[3:]), 'props': {}}
         elif line.startswith('unit-int '):
             parts = line.split()
             units[cur_unit]['props'][parts[1]] = int(parts[2])
@@ -326,7 +377,8 @@ def parse_native(path):
         elif line.startswith('global '):
             globals_[line] = None
     return {
-        'sides': sides, 'units': units, 'evts': evts, 'past': past,
+        'sides': sides, 'units': units, 'players': players,
+        'evts': evts, 'past': past,
         'globals': globals_, 'features': features,
     }
 
@@ -427,7 +479,9 @@ def norm_native_plan_tasks(tasks):
     return [norm_native_task(t) for t in tasks]
 
 
-def norm_unit(o, uid, uform):
+def norm_unit(o, uid, uform, nsides=None):
+    if nsides is None:
+        nsides = len(o['sides'])
     typ = uform['type']
     td = o['types'][typ]
     p = uform['props']
@@ -483,6 +537,7 @@ def norm_unit(o, uid, uform):
     d['supply'] = getarr('m', -1, o['nm'])
     d['prod'] = getarr('prod', 0, o['nm'])
     d['tooling'] = getarr('tp', 0, o['nu'])
+    d['opinions'] = getarr('opinions', 0, nsides)
     plan = None
     for q in uform['raw'][4:]:
         if is_list(q) and q and q[0] == 'plan':
@@ -590,7 +645,15 @@ def parse_oracle_layers(forms):
     def add(kind, idv, args):
         strings = [a[1] for a in args if isinstance(a, tuple) and a[0] == 'str']
         if strings:
-            layers[(kind, idv)] = [decode_rle_row2(s) for s in strings]
+            rows = [decode_rle_row2(s) for s in strings]
+            mult, adder = 1, 0
+            for a in args:
+                if is_list(a) and a and a[0] == 'xform' and len(a) >= 3:
+                    mult = int(a[1])
+                    adder = int(a[2])
+            if mult != 1 or adder != 0:
+                rows = [[v * mult + adder for v in row] for row in rows]
+            layers[(kind, idv)] = rows
 
     for f in forms:
         if not isinstance(f, list) or not f or f[0] != 'area':
@@ -673,7 +736,7 @@ def parse_native_events(lines):
 
 def compare(oracle_path, native_path):
     oforms = parse_sexprs(open(oracle_path, encoding='latin1').read())
-    nlines = open(native_path).read().splitlines()
+    nlines = open(native_path, encoding='latin1').read().splitlines()
     o = parse_oracle(oracle_path)
     n = parse_native(native_path)
     nsides = len(o['sides'])
@@ -708,10 +771,18 @@ def compare(oracle_path, native_path):
                 if nv != v:
                     diffs.append(f"side {sid} {k}: oracle={v} native={nv}")
 
+    for pid, pd in sorted(o['players'].items()):
+        nd = n['players'].get(pid)
+        if nd is None:
+            diffs.append(f"player {pid}: missing in native (oracle={pd})")
+            continue
+        for k, v in pd.items():
+            if nd.get(k, '') != v:
+                diffs.append(f"player {pid} {k}: oracle={v!r} native={nd.get(k, '')!r}")
     if set(o['units'].keys()) != set(n['units'].keys()):
         diffs.append(f"unit ids oracle={sorted(o['units'])} native={sorted(n['units'])}")
     for uid in sorted(o['units'].keys() & n['units'].keys()):
-        od = norm_unit(o, uid, o['units'][uid])
+        od = norm_unit(o, uid, o['units'][uid], nsides)
         nd = n['units'][uid]['props']
         if o['units'][uid]['type'] != n['units'][uid]['type']:
             diffs.append(f"unit {uid} type: oracle={o['units'][uid]['type']} native={n['units'][uid]['type']}")
@@ -728,12 +799,14 @@ def compare(oracle_path, native_path):
             if k in ('acp', 'acp0') and native_act == 0 and not oracle_has_act:
                 continue
             nv = nd.get(k)
-            if k in ('supply', 'prod', 'tooling'):
+            if k in ('supply', 'prod', 'tooling', 'opinions'):
                 if nv is None:
                     if k == 'prod':
                         nv = [0] * o['nm']
                     elif k == 'tooling':
                         nv = [0] * o['nu']
+                    elif k == 'opinions':
+                        nv = [0] * nsides
                     else:
                         nv = ['MISSING']
                 if k == 'prod' and nv == []:
@@ -820,17 +893,19 @@ def compare(oracle_path, native_path):
         w, h, xwrap = geom
         hh = h // 2
         if not xwrap:
-            for key, rows in list(nl.items()):
-                if key[0] in (
-                    'terrain', 'aux', 'material', 'elevations', 'people-sides',
-                    'control-sides', 'temperatures', 'clouds', 'winds', 'user',
-                    'features-map',
-                ):
-                    for yi in range(len(rows)):
-                        for x in range(len(rows[yi])):
-                            y = h - 1 - yi
-                            if not (0 <= x <= w - 1 and hh <= x + y <= w + hh - 1):
-                                rows[yi][x] = 0
+            layer_keys = (
+                'terrain', 'aux', 'material', 'elevations', 'people-sides',
+                'control-sides', 'temperatures', 'clouds', 'winds', 'user',
+                'features-map',
+            )
+            for layers in (ol, nl):
+                for key, rows in list(layers.items()):
+                    if key[0] in layer_keys:
+                        for yi in range(len(rows)):
+                            for x in range(len(rows[yi])):
+                                y = h - 1 - yi
+                                if not (0 <= x <= w - 1 and hh <= x + y <= w + hh - 1):
+                                    rows[yi][x] = 0
     mats = []
     terr = []
     for f in oforms:

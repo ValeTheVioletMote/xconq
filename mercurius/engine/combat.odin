@@ -2793,24 +2793,7 @@ cm_do_hit_unit_task :: proc(st: ^Init_State, slot: int, task: ^Task_State) -> Ta
 // ---- Occupant defense / threat assessment helpers ----
 
 cm_side_sees_image :: proc(st: ^Init_State, side_slot, unit_slot: int) -> bool {
-	if side_slot < 0 || side_slot >= len(st.sides) { return false }
-	if unit_slot < 0 || unit_slot >= len(st.units) { return false }
-	u := &st.units[unit_slot]
-	if !u.used || !cm_alive(st, unit_slot) { return false }
-	if init_globals_get_int(st, "see-all") != 0 { return true }
-	if i_u_prop_int(st, int(u.utype), "see-always") != 0 && i_inside_area(st, u.x, u.y) &&
-		i_terrain_view_val(st, side_slot, u.x, u.y) != 0 {
-		return true
-	}
-	if i_side_controls_side(st, side_slot, int(u.side)) { return true }
-	uv := i_uv_find(st, side_slot, unit_slot)
-	if uv >= 0 {
-		v := &st.sides[side_slot].unit_views[uv]
-		if v.utype == u.utype && v.siden == cm_side_id(st, int(u.side)) && v.uid == u.id {
-			return true
-		}
-	}
-	return false
+	return i_side_sees_image(st, side_slot, unit_slot)
 }
 
 cm_occ_can_defend_transport :: proc(st: ^Init_State, o, t: int) -> bool {

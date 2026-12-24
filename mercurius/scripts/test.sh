@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0-M7 verification lane: build Odin app, run package tests, inventory golden,
+# M0-M8 verification lane: build Odin app, run package tests, inventory golden,
 # historical oracle init/trace goldens, and the SDL3 headless/X11 platform spike.
 set -euo pipefail
 
@@ -202,6 +202,42 @@ cmp "$tmp/m7_replay_a.txt" "$tmp/m7_replay_b.txt"
   --script <(printf '(1 1 none)\n(1 1 fin)\n(2 2 fin)\n') > "$tmp/m7_script_replay_b.txt"
 cmp "$tmp/m7_script_replay_a.txt" "$tmp/m7_script_replay_b.txt"
 
+echo "== M8 turn lifecycle, environment, world simulation, and unit fates =="
+while IFS= read -r trace_file; do
+  trace=$(basename "$trace_file" .ftrace)
+  "$bin" trace-check "$trace_file" | grep -q 'oracle=[1-9]'
+  "$bin" oracle-trace "$trace_file" > "$tmp/m8_one_oracle.txt"
+  game=$(sed -n 's/^# @game //p' "$trace_file" | head -1)
+  module=$(sed -n 's/^# @module //p' "$trace_file" | head -1)
+  seed=$(sed -n 's/^# @seed //p' "$trace_file" | head -1)
+  sed -n 's/^F|//p' "$trace_file" | sed 's/^[[:space:]]*//' > "$tmp/m8_native_script.txt"
+  if [ -n "$game" ]; then
+    "$bin" run-script --game "$game" --seed "$seed" --script "$tmp/m8_native_script.txt" \
+      --dump-full > "$tmp/m8_one_native.txt"
+  else
+    "$bin" run-script --module "$module" --seed "$seed" --script "$tmp/m8_native_script.txt" \
+      --dump-full > "$tmp/m8_one_native.txt"
+  fi
+  if ! python3 mercurius/scripts/compare_full_state.py \
+      "$tmp/m8_one_oracle.txt" "$tmp/m8_one_native.txt" > "$tmp/m8_cmp.txt"; then
+    echo "full-state mismatch for $trace" >&2
+    cat "$tmp/m8_cmp.txt" >&2
+    exit 1
+  fi
+  grep -qx 'MATCH' "$tmp/m8_cmp.txt"
+done < <(LC_ALL=C ls mercurius/tests/traces/m8_*.ftrace)
+
+"$bin" oracle-trace mercurius/tests/traces/m8_fates.ftrace > "$tmp/m8_replay_o1.txt"
+"$bin" oracle-trace mercurius/tests/traces/m8_fates.ftrace > "$tmp/m8_replay_o2.txt"
+cmp "$tmp/m8_replay_o1.txt" "$tmp/m8_replay_o2.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m8_fates.g --seed 12345 \
+  --script <(printf '(1 1 finall)\n(1 1 finall)\n(1 1 finall)\n') \
+  --dump-full > "$tmp/m8_replay_n1.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m8_fates.g --seed 12345 \
+  --script <(printf '(1 1 finall)\n(1 1 finall)\n(1 1 finall)\n') \
+  --dump-full > "$tmp/m8_replay_n2.txt"
+cmp "$tmp/m8_replay_n1.txt" "$tmp/m8_replay_n2.txt"
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -230,4 +266,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M7 verification lane passed"
+echo "OK: Mercurius M0-M8 verification lane passed"

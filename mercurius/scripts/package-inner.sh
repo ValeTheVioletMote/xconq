@@ -117,8 +117,9 @@ cat > "$appdir/usr/share/metainfo/xconq-mercurius.appdata.xml" <<'APPDATA_EOF'
     <p>Progress preview for the native Odin Mercurius implementation.
     This build demonstrates the pinned Odin toolchain, SDL3/software
     framebuffer platform layer, historical initialization, command framework,
-    oracle-parity movement/transport/ZOC rules, combat, and economy/production/
-    construction/research/supply; turn lifecycle/world simulation are next.</p>
+    oracle-parity movement/transport/ZOC rules, combat, economy/production/
+    construction/research/supply, and turn lifecycle/world simulation;
+    plans, doctrines, agreements, scorekeepers, and setup are next.</p>
   </description>
   <launchable type="desktop-id">xconq-mercurius.desktop</launchable>
 </component>

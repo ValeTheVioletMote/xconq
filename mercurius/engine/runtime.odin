@@ -16,6 +16,8 @@ Runtime :: struct {
 	highest_unit_priority: i64,
 	lowest_unit_priority: i64,
 	at_turn_start: bool,
+	side_cursor_pos: [dynamic]int,
+	side_cursor_id: [dynamic]i32,
 }
 
 runtime_init :: proc(lib_root, module: string, seed: u64, variants: []string) -> (rt: Runtime, err: string) {
@@ -33,6 +35,8 @@ runtime_init_game :: proc(lib_root, game_path: string, seed: u64) -> (rt: Runtim
 }
 
 runtime_destroy :: proc(rt: ^Runtime) {
+	delete(rt.side_cursor_pos)
+	delete(rt.side_cursor_id)
 	init_state_destroy(&rt.st)
 }
 
@@ -219,72 +223,133 @@ runtime_side_units_still_acting :: proc(st: ^Init_State, side_slot: int) -> bool
 runtime_run_turn :: proc(rt: ^Runtime) -> int {
 	st := &rt.st
 	total := 0
-	for pass := 0; pass < 2000; pass += 1 {
+	for pass := 0; pass < 4000; pass += 1 {
 		if st.endofgame { break }
-		numdone := 0
+		progress := 0
 		if rt.at_turn_start {
 			i_run_turn_start(st)
 			runtime_compose_actionvectors(rt, true)
 			rt.at_turn_start = false
-			numdone += 1
+			progress += 1
 			sc_test_for_game_end(st)
 		} else if runtime_all_sides_finished(st) {
 			i_run_turn_end(st)
 			rt.at_turn_start = true
-			numdone += 1
+			progress += 1
 			sc_test_for_game_end(st)
 		} else {
 			econ_run_side_research(st)
-			moved := 0
+			numacted := 0
+			planexecs := 0
 			use_pri := init_globals_get_int(st, "use-side-priority") != 0
-			target_pri: i32 = 999999
-			if use_pri {
-				for si := 0; si < len(st.sides); si += 1 {
-					s := &st.sides[si]
-					if s.ingame && !s.finished_turn && s.priority >= 0 && s.priority < target_pri {
-						target_pri = s.priority
-					}
-				}
-			}
 			for si := 0; si < len(st.sides); si += 1 {
 				s := &st.sides[si]
-				if !s.ingame || s.finished_turn { continue }
-				if use_pri && s.priority != target_pri { continue }
+				if use_pri && s.priority != st.curpriority { continue }
 				if si >= len(st.action_vectors) { continue }
 				// Historical side_move_some_units iterates the live action
 				// vector; units completed mid-scan are appended and processed
-				// in the same scan.
-				idx := 0
-				for idx < len(st.action_vectors[si]) {
-					if idx >= len(st.action_vectors[si]) { break }
-					slot := int(st.action_vectors[si][idx])
-					idx += 1
-					if slot < 0 || slot >= len(st.units) { continue }
-					u := &st.units[slot]
-					if !u.used || !u.alive || !u.act_present { continue }
-					if !runtime_unit_has_acp_left(st, slot) { continue }
-					if u.plan_present && u.plan_delayed {
-						// Delayed units skipped; delay clearing is handled by
-						// the rescan approximation below.
+				// in the same scan. The action limit (99) applies per side
+				// and counts acted/pending actions, not plan executions.
+				for len(rt.side_cursor_pos) <= si {
+					append(&rt.side_cursor_pos, 0)
+					append(&rt.side_cursor_id, 0)
+				}
+				side_num := 0
+				cursor0 := 0
+				if rt.side_cursor_pos[si] >= 0 && rt.side_cursor_pos[si] < len(st.action_vectors[si]) {
+					cslot := int(st.action_vectors[si][rt.side_cursor_pos[si]])
+					if cslot >= 0 && cslot < len(st.units) && st.units[cslot].id == rt.side_cursor_id[si] {
+						cursor0 = rt.side_cursor_pos[si]
+					}
+				}
+				found_any := false
+				num_following := 0
+				stopped_at_limit := false
+				for retry := 0; retry < 3; retry += 1 {
+					found_any = false
+					num_following = 0
+					side_num = 0
+					num_could_act := 0
+					num_delayed := 0
+					idx := cursor0
+					for idx < len(st.action_vectors[si]) {
+						slot := int(st.action_vectors[si][idx])
+						if slot < 0 || slot >= len(st.units) { idx += 1; continue }
+						u := &st.units[slot]
+						if !u.used || !u.alive || !u.act_present { idx += 1; continue }
+						if !runtime_unit_has_acp_left(st, slot) { idx += 1; continue }
+						if u.plan_present && u.plan_delayed {
+							num_could_act += 1
+							num_delayed += 1
+							idx += 1
+							continue
+						}
+						if u.plan_present && !ival_is_nil(u.plan_formation) && runtime_unit_still_acting(st, slot) {
+							num_following += 1
+						}
+						if runtime_unit_still_acting(st, slot) && u.plan_present && !u.plan_wait {
+							plans := 0
+							acted := runtime_move_unit_multiple(rt, slot, 99 - side_num, &plans)
+							side_num += acted
+							planexecs += plans
+							found_any = true
+						} else if runtime_unit_still_acting_no_plan(st, slot) {
+							if runtime_unit_has_pending_action(st, slot) ||
+								(u.plan_present && len(u.tasks) > 0) {
+								plans := 0
+								acted := runtime_move_unit_multiple(rt, slot, 99 - side_num, &plans)
+								side_num += acted
+								planexecs += plans
+								found_any = true
+							}
+						}
+						if side_num >= 99 {
+							rt.side_cursor_pos[si] = idx
+							rt.side_cursor_id[si] = u.id if found_any else 0
+							stopped_at_limit = true
+							break
+						}
+						num_could_act += 1
+						idx += 1
+					}
+					if stopped_at_limit { break }
+					if !found_any && cursor0 > 0 && retry == 0 {
+						cursor0 = 0
 						continue
 					}
-					if runtime_unit_still_acting(st, slot) && u.plan_present && !u.plan_wait {
-						plans := 0
-						moved += runtime_move_unit_multiple(rt, slot, 99 - moved, &plans)
-						moved += plans
-					} else if runtime_unit_still_acting_no_plan(st, slot) {
-						if runtime_unit_has_pending_action(st, slot) ||
-							(u.plan_present && len(u.tasks) > 0) {
-							plans := 0
-							moved += runtime_move_unit_multiple(rt, slot, 99 - moved, &plans)
-							moved += plans
+					if num_could_act == 0 { break }
+					if !found_any && num_could_act - num_delayed <= 0 {
+						if retry < 2 {
+							for s32 in st.action_vectors[si] {
+								sslot := int(s32)
+								if sslot >= 0 && sslot < len(st.units) && st.units[sslot].plan_present {
+									st.units[sslot].plan_delayed = false
+								}
+							}
+							cursor0 = 0
+							continue
 						}
 					}
-					if moved >= 99 { break }
+					break
 				}
-				if moved >= 99 { break }
+				if !stopped_at_limit {
+					rt.side_cursor_pos[si] = 0
+					rt.side_cursor_id[si] = 0
+				}
+				if num_following > 0 {
+					for s32 in st.action_vectors[si] {
+						sslot := int(s32)
+						if sslot < 0 || sslot >= len(st.units) { continue }
+						uu := &st.units[sslot]
+						if uu.plan_present && !ival_is_nil(uu.plan_formation) &&
+							runtime_unit_still_acting(st, sslot) && len(uu.tasks) == 0 {
+							ph_set_waiting_for_tasks(st, sslot, true)
+						}
+					}
+				}
+				numacted += side_num
 			}
-			numdone += moved
+			progress = numacted + planexecs
 			if rt.cur_unit_priority < rt.lowest_unit_priority {
 				bump := true
 				for si := 0; si < len(st.sides); si += 1 {
@@ -296,7 +361,7 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 				if bump {
 					rt.cur_unit_priority += 1
 					runtime_compose_actionvectors(rt, false)
-					numdone += 1
+					progress += 1
 				}
 			} else {
 				for si := 0; si < len(st.sides); si += 1 {
@@ -305,7 +370,7 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 					if (!runtime_side_units_still_acting(st, si) && s.autofinish) ||
 						(!sc_side_has_display(st, si) && !sc_side_has_ai(st, si)) {
 						sc_finish_turn(st, si)
-						numdone += 1
+						progress += 1
 					}
 				}
 			}
@@ -314,8 +379,8 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 		if st.need_post_event_scores {
 			sc_check_post_event_scores(st)
 		}
-		total += numdone
-		if st.endofgame || numdone == 0 { break }
+		total += progress
+		if st.endofgame || progress == 0 { break }
 	}
 	return total
 }

@@ -63,6 +63,29 @@ Branch: `mercurius`
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
 
+- **M8 — Turn lifecycle, world simulation, environment, and unit fates:**
+  - Ported historical turn-start/turn-end phase ordering, ACP/schedule/reserve/
+    sleep reset paths, annual temperature modulation/elevation moderation,
+    clouds/winds/coatings updates, environment temperature attrition, accidents/
+    attrition/detonation accidents, spies/tech leakage/tooling/CP attrition,
+    people side changes and limits, appearances/disappearances, revolts/
+    surrenders/lost fates/wrecks/type changes, side loss, game end, extra turn,
+    draw handling, score/event ordering, and deferred additional-side requests.
+  - Dynamic side addition creates sides/players/doctrines/priorities/self-units
+    and view/coverage state with historical behavior; player-spec parsing
+    (names/config/display/AI/advantage, malformed/empty `*` cases), side limits,
+    pending-request capacity, and game-over rejection are covered by leak-checked
+    native lifecycle tests.
+  - Hardened `i_flush_dead_units` to compact `unit_order` and clear dead slots in
+    addition to side lists, matching historical `flush_dead_units` at each call
+    site without reusing native pool slots.
+  - Committed 10 M8 fixtures/traces (including a 14-turn weather/year-cycle soak
+    plus separate draw, extra-turn, environment-effect, hazard, people, spy,
+    fate, and end-turn cases) that all compare full state against the untouched
+    oracle. The M0-M8 lane, deterministic replay checks, 77-module two-turn probe
+    (63 MATCH, 13 known historical-oracle crashes, 1 `lord-rings` AI-plan delta
+    deferred to M11), and AppImage package smoke pass.
+
 - **M7 — Economy, production, construction, research, and supply:**
   - Ported `produce`, `extract`, `transfer`, `create-at`/`create-in`, `build`,
     `repair`, `disband`, `change-type`, `change-side`, `toolup`, and `develop`
@@ -203,10 +226,10 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M8 turn lifecycle, world simulation, environment, and unit fates: port
-exact side ordering/turn phases, game start/end checks, sequential/simultaneous
-priority, auto-finish, ACP reset/schedule/reserve/sleep, sun/season/weather/
-temperature/cloud/wind, people/control/overcrowding, appearances/disappearances,
-accidents/attrition/revolts/surrenders/spies/tech leakage/fates/detonation
-accidents, extra-turn/end conditions, and side addition requests against seeded
-oracle traces and phase-ordering tests.
+Begin M9 plans, doctrines, agreements, events, scorekeepers, setup, and victory:
+port plan selection/execution, standing orders/auto-plan/auto-finish, doctrine
+constraints/crossover, agreement lifecycle, event/notice forms/narratives,
+scorekeeper evaluation/scoping/victory/loss/draw/elimination, setup rules
+(classes, possible sides, advantage, trust/trade, start-with, additional sides,
+resignation, validation), and the expression evaluator surface they require
+against seeded oracle traces.

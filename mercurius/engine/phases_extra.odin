@@ -187,6 +187,9 @@ ph_kill_unit :: proc(st: ^Init_State, slot: int, hevt: i32) {
 		}
 		occ = next
 	}
+	if i_u_prop_int(st, int(st.units[slot].utype), "advanced") != 0 {
+		mv_free_used_cells(st, slot)
+	}
 	if side_idx >= 0 && side_idx < len(st.sides) && int(st.sides[side_idx].self_unit) == slot {
 		ph_resurrect_self_unit(st, slot, side_idx, -1)
 	}
@@ -368,7 +371,6 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 	}
 	u = &st.units[slot]
 	transfer_slot := int(u.transport_id)
-	u.number = 0
 	i_assign_unit_number(st, slot)
 	i_make_up_unit_name(st, slot)
 	if int(u.side) >= 0 && int(u.side) < len(st.sides) &&
@@ -376,6 +378,11 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 		i_u_prop_int(st, newtype, "can-be-self") == 0 {
 		ph_resurrect_self_unit(st, slot, int(u.side), newside_slot)
 	}
+	u = &st.units[slot]
+	if econ_u_is_transport(st, newtype) {
+		econ_update_cancarry_vector(st, int(u.side))
+	}
+	i_init_unit_opinions(st, slot, len(st.sides))
 	u = &st.units[slot]
 	nm := len(st.materials.rows)
 	for m := 0; m < nm; m += 1 {
@@ -619,6 +626,7 @@ ph_run_spies :: proc(st: ^Init_State) {
 }
 
 ph_spy_on_location :: proc(st: ^Init_State, x, y: i32, spy_slot: int) {
+	if spy_slot < 0 || spy_slot >= len(st.units) { return }
 	spy := &st.units[spy_slot]
 	cur := i_stack_at(st, x, y)
 	for cur >= 0 {
@@ -627,10 +635,15 @@ ph_spy_on_location :: proc(st: ^Init_State, x, y: i32, spy_slot: int) {
 		if int(u2.side) != int(spy.side) {
 			qual := itable_get(st, "spy-quality", int(spy.utype), int(u2.utype))
 			if init_rng_probability(st, qual) {
-				// see exact would affect views; approximated via sim cover refresh later.
-				if init_rng_xrandom(st, 10000) < itable_get(st, "spy-track-chance", int(spy.utype), int(u2.utype)) {
-					u2.tracking |= i32(1) << uint(spy.side)
+				// Historical see_exact affects the spying side's exact view.
+				if st.view_sim.active {
+					i_sim_see_exact(st, &st.view_sim, int(spy.side), x, y)
 				}
+				// Historical caller discards the mask expression
+				// add_side_to_set(tmpunit->side, unit2->tracking), so the
+				// RNG draw still occurs but tracking is not mutated.
+				_ = init_rng_xrandom(st, 10000) <
+					itable_get(st, "spy-track-chance", int(spy.utype), int(u2.utype))
 			}
 		}
 		cur = next
@@ -706,12 +719,17 @@ ph_check_change_type_action :: proc(st: ^Init_State, actor_slot, morpher_slot, u
 ph_run_unit_fates :: proc(st: ^Init_State) {
 	nu := len(st.units_def.rows)
 	any_wreck := false; any_vanish := false; any_surrender := false; any_revolt := false
+	any_lost_surrenders := make([]bool, nu)
+	defer delete(any_lost_surrenders)
 	for u := 0; u < nu; u += 1 {
-		if i_u_prop_int(st, u, "lost-wreck") > 0 { any_wreck = true }
-		if i_u_prop_int(st, u, "lost-vanish") > 0 { any_vanish = true }
-		if i_u_prop_int(st, u, "lost-revolt") > 0 { any_revolt = true }
+		if i_u_prop_int(st, u, "lost-wreck-chance") > 0 { any_wreck = true }
+		if i_u_prop_int(st, u, "lost-vanish-chance") > 0 { any_vanish = true }
+		if i_u_prop_int(st, u, "lost-revolt-chance") > 0 { any_revolt = true }
 		for u2 := 0; u2 < nu; u2 += 1 {
-			if itable_get(st, "lost-surrender", u, u2) > 0 { any_surrender = true }
+			if itable_get(st, "lost-surrender-chance", u, u2) > 0 {
+				any_surrender = true
+				any_lost_surrenders[u] = true
+			}
 		}
 	}
 	if !(any_wreck || any_vanish || any_surrender || any_revolt) { return }
@@ -727,50 +745,58 @@ ph_run_unit_fates :: proc(st: ^Init_State) {
 		if slot < 0 || slot >= len(st.units) { continue }
 		if !ph_side_lost(st, int(st.units[slot].side)) { continue }
 		if i_hu_in_play(st, slot) && any_wreck {
-			chance := i_u_prop_int(st, int(st.units[slot].utype), "lost-wreck")
+			chance := i_u_prop_int(st, int(st.units[slot].utype), "lost-wreck-chance")
 			if chance > 0 && init_rng_xrandom(st, 10000) < i32(chance) {
 				ph_wreck_unit(st, slot, PH_H_UNIT_WRECKED, PH_WRECK_SIDE_LOST, -1, -1)
 			}
 		}
 		if i_hu_in_play(st, slot) && any_vanish {
-			chance := i_u_prop_int(st, int(st.units[slot].utype), "lost-vanish")
+			chance := i_u_prop_int(st, int(st.units[slot].utype), "lost-vanish-chance")
 			if chance > 0 && init_rng_xrandom(st, 10000) < i32(chance) {
 				ph_kill_unit(st, slot, PH_H_UNIT_VANISHED)
 			}
 		}
 		if i_hu_in_play(st, slot) {
-			if any_surrender {
-				// lost_unit_surrender checks stack and adjacent cells
+			origside := int(st.units[slot].side)
+			if any_surrender && any_lost_surrenders[int(st.units[slot].utype)] {
+				// Historical lost_unit_surrender(unit): cache unit type and
+				// scan same-cell stack then adjacent stacks.
+				u_cache := int(st.units[slot].utype)
 				cur := i_stack_at(st, st.units[slot].x, st.units[slot].y)
 				for cur >= 0 {
 					next := int(st.units[cur].nexthere)
-					if i_hu_in_play(st, cur) && int(st.units[cur].side) != int(st.units[slot].side) {
-						ch := itable_get(st, "lost-surrender", int(st.units[slot].utype), int(st.units[cur].utype))
-						if ch > 0 && i_visible_to(st, slot, cur) && init_rng_xrandom(st, 10000) < ch {
-							i_capture_unit_turnstart(st, cur, slot)
+					if i_hu_in_play(st, cur) && int(st.units[cur].side) != int(st.units[slot].side) &&
+						itable_get(st, "lost-surrender-chance", u_cache, int(st.units[cur].utype)) > 0 &&
+						i_visible_to(st, slot, cur) {
+						chance := itable_get(st, "lost-surrender-chance",
+							int(st.units[slot].utype), int(st.units[cur].utype))
+						if init_rng_xrandom(st, 10000) < chance {
+							i_capture_unit_turnstart(st, slot, cur)
 						}
 					}
 					cur = next
 				}
 				for dir := i32(0); dir < NUMDIRS; dir += 1 {
-					if !i_hu_in_play(st, slot) { break }
 					x1, y1, ok := i_interior_point_in_dir(st, st.units[slot].x, st.units[slot].y, dir)
 					if !ok { continue }
 					cur = i_stack_at(st, x1, y1)
 					for cur >= 0 {
 						next := int(st.units[cur].nexthere)
-						if i_hu_in_play(st, cur) && int(st.units[cur].side) != int(st.units[slot].side) {
-							ch := itable_get(st, "lost-surrender", int(st.units[slot].utype), int(st.units[cur].utype))
-							if ch > 0 && i_visible_to(st, slot, cur) && init_rng_xrandom(st, 10000) < ch {
-								i_capture_unit_turnstart(st, cur, slot)
+						if i_hu_in_play(st, cur) && int(st.units[cur].side) != int(st.units[slot].side) &&
+							itable_get(st, "surrender-chance", u_cache, int(st.units[cur].utype)) > 0 &&
+							i_visible_to(st, slot, cur) {
+							chance := itable_get(st, "lost-surrender-chance",
+								int(st.units[slot].utype), int(st.units[cur].utype))
+							if init_rng_xrandom(st, 10000) < chance {
+								i_capture_unit_turnstart(st, slot, cur)
 							}
 						}
 						cur = next
 					}
 				}
 			}
-			if any_revolt && i_hu_in_play(st, slot) {
-				chance := i_u_prop_int(st, int(st.units[slot].utype), "lost-revolt")
+			if any_revolt && int(st.units[slot].side) == origside {
+				chance := i_u_prop_int(st, int(st.units[slot].utype), "lost-revolt-chance")
 				if chance > 0 && init_rng_xrandom(st, 10000) < i32(chance) {
 					i_unit_revolt_one(st, slot, true)
 				}
@@ -1030,7 +1056,9 @@ ph_change_unit_side :: proc(st: ^Init_State, slot: int, new_side_slot: int, hevt
 		}
 		if st.view_sim.active {
 			i_sim_cover_area(st, &st.view_sim, new_side_slot, slot, int(u.transport_id), -1, -1, u.x, u.y)
-			i_sim_see_exact(st, &st.view_sim, old_side, u.x, u.y)
+			if hevt != 9 { // H_SIDE_LOST skips old-side see_exact
+				i_sim_see_exact(st, &st.view_sim, old_side, u.x, u.y)
+			}
 		}
 	}
 	if lostself && hevt != 9 { // H_SIDE_LOST

@@ -71,14 +71,17 @@ sc_finish_turn :: proc(st: ^Init_State, side_slot: int) {
 	if side_slot < 0 || side_slot >= len(st.sides) { return }
 	s := &st.sides[side_slot]
 	s.finished_turn = true
-	priority := i32(9999)
-	use_pri := init_globals_get_int(st, "use-side-priority") != 0
-	if use_pri {
+	if init_globals_get_int(st, "use-side-priority") != 0 {
+		nextpriority: i32 = 9999
 		for s2 in st.sides {
-			if !s2.finished_turn && s2.priority < priority { priority = s2.priority }
+			if !s2.finished_turn && s2.priority < nextpriority {
+				nextpriority = s2.priority
+			}
+		}
+		if nextpriority > st.curpriority {
+			st.curpriority = nextpriority
 		}
 	}
-	_ = priority
 }
 
 sc_side_wins :: proc(st: ^Init_State, side_slot: int, why: i32) {
@@ -225,7 +228,6 @@ sc_test_for_game_end :: proc(st: ^Init_State) {
 	for i := 0; i < len(st.sides); i += 1 {
 		if st.sides[i].ingame && sc_side_has_display(st, i) { return }
 	}
-	sc_all_sides_draw(st)
 	sc_end_the_game(st)
 }
 
@@ -335,6 +337,10 @@ sc_check_post_turn_scores :: proc(st: ^Init_State) {
 	for ski := 0; ski < len(st.scorekeepers); ski += 1 {
 		sk := &st.scorekeepers[ski]
 		if sk.when_val.kind != .Nil && !sc_sk_when_matches(sk, "after-turn") { continue }
+		if sk.body.kind == .Sym && sk.body.text == "last-side-wins" {
+			sc_eval_last_side_wins(st, sk)
+			continue
+		}
 		for si := 0; si < len(st.sides); si += 1 {
 			if sc_sk_applicable(st, si, sk) {
 				sc_run_scorekeeper(st, si, sk)

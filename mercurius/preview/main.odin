@@ -54,29 +54,31 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 	ui.draw_text(fb, 780, 28, "F1 DETAILS", 180, 196, 218, 255, 1.5)
 
 	if !state.details {
-		draw_panel(fb, 36, 118, 888, 340)
+		draw_panel(fb, 36, 118, 888, 352)
 		ui.draw_text(fb, 58, 134, "VERIFIED PROGRESS", 235, 193, 96, 255, 2.0)
 		ui.draw_text(fb, 58, 156, "[DONE] M0  Oracle harness + 808-symbol inventory", 108, 214, 142, 255, 2.0)
 		ui.draw_text(fb, 58, 172, "       deterministic .ftrace traces, canonical events/saves", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 194, "[DONE] M1  Pinned Odin toolchain + SDL3 platform", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 210, "       CPU RGBA framebuffer, software renderer, input hooks", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 232, "[DONE] M2  GDL lexer/parser/model + typed state", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 248, "       336 kernel properties, 321 tables, 174 lib files validated", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 270, "[DONE] M3  Historical initialization parity", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 286, "       Full layers + exact side views parity on 77 modules", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 308, "[DONE] M4  Command/action/task/plan framework", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 324, "       Typed codecs, rejection taxonomy, headless query API", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 346, "[DONE] M5  Movement, occupancy, transport, terrain, ZOC", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 362, "       Oracle-parity movement, hazards, tasks, transport, fog", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 384, "[DONE] M6  Combat and combat actions", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 400, "       Fire/detonate, capture, protection, model-1, combat tasks", 170, 184, 204, 255, 1.5)
-		ui.draw_text(fb, 58, 422, "[DONE] M7  Economy, construction, research, supply", 108, 214, 142, 255, 2.0)
-		ui.draw_text(fb, 58, 438, "       Model-0/1 distribution, consumption, starvation, full-state parity", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 192, "[DONE] M1  Pinned Odin toolchain + SDL3 platform", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 208, "       CPU RGBA framebuffer, software renderer, input hooks", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 228, "[DONE] M2  GDL lexer/parser/model + typed state", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 244, "       336 kernel properties, 321 tables, 174 lib files validated", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 264, "[DONE] M3  Historical initialization parity", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 280, "       Full layers + exact side views parity on 77 modules", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 300, "[DONE] M4  Command/action/task/plan framework", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 316, "       Typed codecs, rejection taxonomy, headless query API", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 336, "[DONE] M5  Movement, occupancy, transport, terrain, ZOC", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 352, "       Oracle-parity movement, hazards, tasks, transport, fog", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 372, "[DONE] M6  Combat and combat actions", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 388, "       Fire/detonate, capture, protection, model-1, combat tasks", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 408, "[DONE] M7  Economy, construction, research, supply", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 424, "       Model-0/1 distribution, consumption, starvation, full-state parity", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 444, "[DONE] M8  Turn lifecycle, world simulation, unit fates", 108, 214, 142, 255, 2.0)
+		ui.draw_text(fb, 58, 460, "       Environment, weather, people, fates, side addition, game end", 170, 184, 204, 255, 1.5)
 
-		draw_panel(fb, 36, 474, 888, 76)
-		ui.draw_text(fb, 58, 488, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 2.0)
-		ui.draw_text(fb, 58, 510, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.5)
-		ui.draw_text(fb, 58, 532, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.5)
+		draw_panel(fb, 36, 476, 888, 76)
+		ui.draw_text(fb, 58, 490, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 2.0)
+		ui.draw_text(fb, 58, 512, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.5)
+		ui.draw_text(fb, 58, 534, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.5)
 	} else {
 		draw_panel(fb, 36, 118, 888, 420)
 		ui.draw_text(fb, 58, 138, "VERIFICATION DETAILS", 235, 193, 96, 255, 2.0)
@@ -92,22 +94,23 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			"M5: oracle-parity movement, transport, ZOC, hazards, tasks, fog replay",
 			"M6: combat, fire/detonation, protection, capture, model-1, tasks",
 			"M7: economy/production/construction/research/supply, full-state parity",
+			"M8: turn lifecycle, environment, people, fates, side addition",
 			"Platform: SDL3 software renderer verified on dummy video + Xvfb X11",
 			"UI: CPU RGBA framebuffer (960x600) letterboxed to resizable window",
 			"Deferred: Windows package smoke, real-desktop IME/DPI sign-off",
-			"Next: M8 turn lifecycle, world simulation, environment, unit fates",
+			"Next: M9 plans, doctrines, agreements, scorekeepers, setup, victory",
 		}
-		y := 164
+		y := 162
 		for line in lines {
 			ui.draw_text(fb, 58, y, line, 208, 217, 230, 255, 1.5)
-			y += 22
+			y += 21
 		}
-		ui.draw_text(fb, 58, 496, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 500, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
 	}
 
 	// Footer.
 	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
-	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M7 preview build", 170, 184, 204, 255, 1.5)
+	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M8 preview build", 170, 184, 204, 255, 1.5)
 }
 
 fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
@@ -177,7 +180,7 @@ main :: proc() {
 	defer SDL.Quit()
 
 	window := SDL.CreateWindow(
-		cstring("Mercurius - M7 preview"),
+		cstring("Mercurius - M8 preview"),
 		CANVAS_WIDTH,
 		CANVAS_HEIGHT,
 		SDL.WINDOW_RESIZABLE,

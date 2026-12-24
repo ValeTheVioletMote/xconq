@@ -582,6 +582,9 @@ Init_State :: struct {
 	doctrines: [dynamic]I_Doctrine,
 	next_doctrine_id: i32,
 	players:   [dynamic]I_Player,
+	pending_side_specs: [dynamic]string,
+	need_ai_for_new_side: bool,
+	curpriority: i32,
 	next_player_id: i32,
 	indep_created: bool,
 	nextsideid: i32,
@@ -1897,6 +1900,8 @@ init_state_destroy :: proc(st: ^Init_State) {
 		if len(pl.aitypename) > 0 { delete(pl.aitypename) }
 	}
 	delete(st.players)
+	for spec in st.pending_side_specs { if len(spec) > 0 { delete(spec) } }
+	delete(st.pending_side_specs)
 	ival_destroy(&st.side_defaults)
 	ival_destroy(&st.unit_defaults.raw)
 	for &sp in st.unit_specs { ival_destroy(&sp) }
@@ -1982,6 +1987,7 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		doctrines = make([dynamic]I_Doctrine),
 		next_doctrine_id = 1,
 		players = make([dynamic]I_Player),
+		pending_side_specs = make([dynamic]string),
 		next_player_id = 0,
 		side_defaults = ival_nil(),
 		unit_specs = make([dynamic]I_Val),
@@ -3396,6 +3402,7 @@ init_side_create :: proc(st: ^Init_State) -> int {
 		st.sides[0].self_unit = -1
 		st.sides[0].controlled_by_id = -1
 		st.sides[0].default_doctrine = 0
+		st.sides[0].autofinish = true
 		if len(st.advances.rows) > 0 {
 			st.sides[0].current_advance = -3
 			st.sides[0].advance_goal = -1
@@ -3440,6 +3447,7 @@ init_side_create :: proc(st: ^Init_State) -> int {
 		startx = -1, starty = -1,
 		priority = -1,
 		willingtodraw = false,
+		autofinish = true,
 		finished_by_user = false,
 		default_doctrine = 0,
 		current_advance = -3 if len(st.advances.rows) > 0 else 0,
@@ -5428,12 +5436,212 @@ i_compute_moves :: proc(st: ^Init_State) {
 	}
 }
 
+i_replace_owned_string_existing :: proc(dst: ^string, src: string) {
+	if len(dst^) > 0 { delete(dst^) }
+	dst^ = strings.clone(src)
+}
+
+i_c_strtol_i32 :: proc(s: string) -> i32 {
+	i := 0
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') { i += 1 }
+	sign: i64 = 1
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		if s[i] == '-' { sign = -1 }
+		i += 1
+	}
+	start := i
+	val: i64 = 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		if val < (1 << 40) { val = val * 10 + i64(s[i] - '0') }
+		i += 1
+	}
+	if i == start { return 1 } // C uses end==start -> advance 1
+	val *= sign
+	if val < 1 { return 1 }
+	if val > 32767 { return 32767 }
+	return i32(val)
+}
+
+i_parse_player_spec :: proc(st: ^Init_State, pidx: int, spec_in: string) {
+	if pidx < 0 || pidx >= len(st.players) { return }
+	if spec_in == "*" { return }
+	spec := spec_in
+	pl := &st.players[pidx]
+	pluspos := strings.index_byte(spec, '+')
+	if pluspos >= 0 {
+		adv := i_c_strtol_i32(spec[pluspos + 1:])
+		if adv < 1 { adv = 1 }
+		if adv > 32767 { adv = 32767 }
+		pl.advantage = adv
+		spec = spec[:pluspos]
+	}
+	atpos := strings.index_byte(spec, '@')
+	if atpos >= 0 {
+		i_replace_owned_string_existing(&pl.displayname, spec[atpos + 1:])
+		spec = spec[:atpos]
+	}
+	slashpos := strings.index_byte(spec, '/')
+	if slashpos >= 0 {
+		i_replace_owned_string_existing(&pl.configname, spec[slashpos + 1:])
+		spec = spec[:slashpos]
+	}
+	commapos := strings.index_byte(spec, ',')
+	if commapos >= 0 {
+		i_replace_owned_string_existing(&pl.aitypename, spec[commapos + 1:])
+		spec = spec[:commapos]
+	}
+	if len(spec) > 0 {
+		if atpos >= 0 {
+			i_replace_owned_string_existing(&pl.name, spec)
+		} else {
+			i_replace_owned_string_existing(&pl.displayname, spec)
+		}
+	}
+	// canonicalize_player: empty displayname/aitypename become NULL. Native
+	// player fields represent NULL as an empty (already allocated) string.
+}
+
+i_request_additional_side :: proc(st: ^Init_State, playerspec: string) {
+	real := i_real_side_count(st)
+	smax := int(init_globals_get_int(st, "sides-max"))
+	if real + len(st.pending_side_specs) + 1 <= smax {
+		spec := playerspec
+		if len(spec) == 0 { spec = ",ai" }
+		append(&st.pending_side_specs, strings.clone(spec))
+	}
+}
+
+i_init_self_unit :: proc(st: ^Init_State, si: int) {
+	if si <= 0 || si >= len(st.sides) { return }
+	if init_globals_get_int(st, "self-required") == 0 { return }
+	if st.sides[si].self_unit >= 0 { return }
+	if si >= len(st.side_lists) { return }
+	for s32 in st.side_lists[si] {
+		slot := int(s32)
+		if slot < 0 || slot >= len(st.units) { continue }
+		u := &st.units[slot]
+		if !u.used || !u.alive { continue }
+		if i_u_prop_int(st, int(u.utype), "can-be-self") == 0 { continue }
+		if !i_hu_in_play(st, slot) || !i_hu_completed(st, slot) { continue }
+		st.sides[si].self_unit = i32(slot)
+		break
+	}
+}
+
+i_add_new_sides_to_game :: proc(st: ^Init_State) {
+	if len(st.pending_side_specs) == 0 { return }
+	smax := int(init_globals_get_int(st, "sides-max"))
+	added := 0
+	for pi := 0; pi < len(st.pending_side_specs); pi += 1 {
+		if i_real_side_count(st) >= smax { break }
+		si := i_make_up_a_side(st)
+		// Grow side-referencing objects for existing units.
+		for ui := 0; ui < len(st.units); ui += 1 {
+			if len(st.units[ui].opinions) > 0 {
+				i_init_unit_opinions(st, ui, len(st.sides))
+			}
+		}
+		pidx := i_add_player(st)
+		i_parse_player_spec(st, pidx, st.pending_side_specs[pi])
+		pl := &st.players[pidx]
+		pl.side_id = st.sides[si].id
+		st.sides[si].player_id = pl.id
+		st.sides[si].has_player = true
+		if pl.advantage == 0 {
+			pl.advantage = st.sides[si].advantage
+		}
+		// run_synth_methods with gameinited=true: flush dead units and sort
+		// side lists only; synthesis methods are not rerun.
+		i_flush_dead_units(st)
+		i_sort_side_lists_by_id(st)
+		i_init_doctrine(st, si)
+		i_init_self_unit(st, si)
+		if init_globals_get_int(st, "use-side-priority") != 0 {
+			maxpri: i32 = 0
+			for s in st.sides {
+				if s.priority > maxpri { maxpri = s.priority }
+			}
+			st.sides[si].priority = maxpri + 1
+			if len(st.sides) > 0 && st.sides[0].priority == st.sides[si].priority {
+				st.sides[0].priority += 1
+			}
+		}
+		if si < len(st.side_lists) {
+			for s32 in st.side_lists[si] {
+				slot := int(s32)
+				if slot < 0 || slot >= len(st.units) { continue }
+				if !st.units[slot].used || !st.units[slot].alive { continue }
+				i_count_gain(st, si, int(st.units[slot].utype), 0)
+			}
+		}
+		if len(pl.aitypename) > 0 {
+			st.need_ai_for_new_side = true
+		}
+		// Newly-created historical sides have no init_view/coverage layer.
+		sim := &st.view_sim
+		for len(sim.cover) < len(st.sides) {
+			append(&sim.cover, make([dynamic]i16))
+			append(&sim.terrain_known, make([dynamic]bool))
+			append(&sim.terrview_null, true)
+			append(&sim.side_has_view, false)
+		}
+		added += 1
+	}
+	if added > 0 {
+		i_really_reset_coverage(st)
+		i_reset_all_views(st)
+		i_compute_all_feature_centroids(st)
+	}
+	for spec in st.pending_side_specs { if len(spec) > 0 { delete(spec) } }
+	clear(&st.pending_side_specs)
+}
+
+i_really_reset_coverage :: proc(st: ^Init_State) {
+	if st.view_sim.see_all { return }
+	for si := 0; si < len(st.sides); si += 1 {
+		i_sim_calc_coverage(st, &st.view_sim, si)
+	}
+}
+
+i_reset_view :: proc(st: ^Init_State, side_slot: int) {
+	if side_slot < 0 || side_slot >= len(st.sides) { return }
+	if !st.sides[side_slot].unit_views_alloc { return }
+	for x := i32(0); x < st.area.width; x += 1 {
+		for y := i32(0); y < st.area.height; y += 1 {
+			if !i_x_in_area(st, x, y) { continue }
+			if i_sim_cover_at(&st.view_sim, st, side_slot, x, y) >= 1 { continue }
+			for {
+				found := -1
+				uv := i_uv_first_at(st, side_slot, x, y)
+				for uv >= 0 {
+					v := &st.sides[side_slot].unit_views[uv]
+					if v.alive && v.siden == st.sides[side_slot].id {
+						found = uv
+						break
+					}
+					uv = i_uv_traversal_next(st, side_slot, uv, x, y)
+				}
+				if found < 0 { break }
+				if !i_uv_remove(st, side_slot, found) { break }
+			}
+		}
+	}
+}
+
+i_reset_all_views :: proc(st: ^Init_State) {
+	if st.view_sim.see_all { return }
+	for si := 0; si < len(st.sides); si += 1 {
+		i_reset_view(st, si)
+	}
+}
+
 i_init_movement :: proc(st: ^Init_State) {
 	if init_globals_get_int(st, "indepside-has-ai") == 0 && len(st.sides) > 0 {
 		st.sides[0].finished_turn = true
 	}
 	i: i32 = 1
 	use_pri := init_globals_get_int(st, "use-side-priority") != 0
+	st.curpriority = 9999
 	for si := 0; si < len(st.sides); si += 1 {
 		s := &st.sides[si]
 		if s.ingame { s.everingame = true }
@@ -5444,6 +5652,14 @@ i_init_movement :: proc(st: ^Init_State) {
 	}
 	if use_pri && len(st.sides) > 0 && st.sides[0].priority < 0 {
 		st.sides[0].priority = i
+	}
+	if use_pri {
+		for si := 0; si < len(st.sides); si += 1 {
+			s := &st.sides[si]
+			if !s.finished_turn && s.priority >= 0 && s.priority < st.curpriority {
+				st.curpriority = s.priority
+			}
+		}
 	}
 }
 
@@ -5984,6 +6200,10 @@ i_make_trial_assignments :: proc(st: ^Init_State) {
 			}
 		}
 	}
+	// Historical init_ui disables autofinish for sides with a display.
+	for si := 0; si < len(st.sides); si += 1 {
+		st.sides[si].autofinish = !sc_side_has_display(st, si)
+	}
 }
 
 init_load_extra_module_from_root :: proc(st: ^Init_State, name: string) -> bool {
@@ -6416,8 +6636,9 @@ i_sim_limited_search_around :: proc(
 }
 
 i_sim_side_sees_unit :: proc(st: ^Init_State, sim: ^View_Sim, side: int, target_slot: int) -> bool {
+	if side < 0 || side >= len(st.sides) { return false }
+	if target_slot < 0 || target_slot >= len(st.units) { return false }
 	u := &st.units[target_slot]
-	if !u.used || !u.alive { return false }
 	if sim.see_all || sim.show_all { return true }
 	if i_u_prop_int(st, int(u.utype), "see-always") != 0 &&
 		i_inside_area(st, u.x, u.y) &&
@@ -6426,6 +6647,7 @@ i_sim_side_sees_unit :: proc(st: ^Init_State, sim: ^View_Sim, side: int, target_
 	}
 	if i_side_controls_side(st, side, int(u.side)) { return true }
 	if i_trusted_side(st, int(u.side), side) { return true }
+	if st.endofgame { return true }
 	if sim.people_always_see && st.people_def && i_people_side_at(st, u.x, u.y) == i8(st.sides[side].id) {
 		return true
 	}
@@ -6830,6 +7052,7 @@ i_sim_cover_area :: proc(
 }
 
 i_sim_calc_coverage :: proc(st: ^Init_State, sim: ^View_Sim, side: int) {
+	if side < 0 || side >= len(sim.side_has_view) || !sim.side_has_view[side] { return }
 	// calc_coverage resets coverage cells first.
 	for x := i32(0); x < st.area.width; x += 1 {
 		for y := i32(0); y < st.area.height; y += 1 {
@@ -8185,19 +8408,11 @@ i_trusted_side :: proc(st: ^Init_State, a, b: int) -> bool {
 
 i_side_controls_side :: proc(st: ^Init_State, controller, controlled: int) -> bool {
 	if controller < 0 || controller >= len(st.sides) { return false }
-	// Follow controlled_by chain (stored as side id).
-	cur := controlled
-	guard := 0
-	for guard < 8 {
-		guard += 1
-		if cur < 0 || cur >= len(st.sides) { return false }
-		cb := st.sides[cur].controlled_by
-		if cb < 0 { return false }
-		if cb == st.sides[controller].id { return true }
-		cur = init_side_index_by_id(st, cb)
-		if cur < 0 { return false }
-	}
-	return false
+	if controlled < 0 || controlled >= len(st.sides) { return false }
+	if controller == controlled { return true }
+	// Historical side_controls_side checks direct control (and pointer
+	// equality for the same side), not a transitive chain.
+	return st.sides[controlled].controlled_by == st.sides[controller].id
 }
 
 i_unit_allowed_on_side :: proc(st: ^Init_State, slot: int, side_idx: int) -> bool {
@@ -8227,18 +8442,23 @@ i_side_sees_image :: proc(st: ^Init_State, side_idx: int, unit_slot: int) -> boo
 	if side_idx < 0 || side_idx >= len(st.sides) { return false }
 	if unit_slot < 0 || unit_slot >= len(st.units) { return false }
 	u := &st.units[unit_slot]
-	if !u.used || !u.alive { return false }
-	see_all := init_globals_get_int(st, "see-all") != 0
-	terrain_seen := init_globals_get_int(st, "terrain-seen") != 0
-	if see_all { return true }
-	if int(u.side) == side_idx { return true }
-	if i_side_controls_side(st, side_idx, int(u.side)) { return true }
-	if i_trusted_side(st, int(u.side), side_idx) { return true }
+	if st.view_sim.see_all || st.view_sim.show_all { return true }
 	if i_u_prop_int(st, int(u.utype), "see-always") != 0 &&
-		i_inside_area(st, u.x, u.y) && terrain_seen {
+		i_inside_area(st, u.x, u.y) &&
+		i_terrain_view_val(st, side_idx, u.x, u.y) != 0 {
 		return true
 	}
-	if terrain_seen && i_u_prop_int(st, int(u.utype), "see-always") != 0 { return true }
+	if i_side_controls_side(st, side_idx, int(u.side)) { return true }
+	if int(u.side) < 0 || int(u.side) >= len(st.sides) { return false }
+	usid := st.sides[int(u.side)].id
+	uv := i_uv_first_at(st, side_idx, u.x, u.y)
+	for uv >= 0 {
+		v := &st.sides[side_idx].unit_views[uv]
+		if v.alive && v.utype == u.utype && v.siden == usid && v.uid == u.id {
+			return true
+		}
+		uv = i_uv_traversal_next(st, side_idx, uv, u.x, u.y)
+	}
 	return false
 }
 
@@ -8246,22 +8466,26 @@ i_side_sees_unit :: proc(st: ^Init_State, side_idx: int, unit_slot: int) -> bool
 	if side_idx < 0 || side_idx >= len(st.sides) { return false }
 	if unit_slot < 0 || unit_slot >= len(st.units) { return false }
 	u := &st.units[unit_slot]
-	if !u.used || !u.alive { return false }
-	see_all := init_globals_get_int(st, "see-all") != 0
-	terrain_seen := init_globals_get_int(st, "terrain-seen") != 0
-	if see_all { return true }
+	if st.view_sim.see_all || st.view_sim.show_all { return true }
 	if i_u_prop_int(st, int(u.utype), "see-always") != 0 &&
 		i_inside_area(st, u.x, u.y) &&
-		(terrain_seen || init_globals_get_int(st, "see-terrain-always") != 0) {
+		i_terrain_view_val(st, side_idx, u.x, u.y) != 0 {
 		return true
 	}
 	if i_side_controls_side(st, side_idx, int(u.side)) { return true }
 	if i_trusted_side(st, int(u.side), side_idx) { return true }
+	if st.endofgame { return true }
+	if st.view_sim.people_always_see && st.people_def &&
+		i_people_side_at(st, u.x, u.y) == i8(st.sides[side_idx].id) {
+		return true
+	}
 	return false
 }
 
 i_visible_to :: proc(st: ^Init_State, viewer_slot, target_slot: int) -> bool {
 	if init_globals_get_int(st, "see-all") != 0 { return true }
+	if viewer_slot < 0 || viewer_slot >= len(st.units) ||
+		target_slot < 0 || target_slot >= len(st.units) { return false }
 	v := &st.units[viewer_slot]
 	if i_side_sees_unit(st, int(v.side), target_slot) { return true }
 	t := &st.units[target_slot]
@@ -8343,51 +8567,25 @@ i_set_unit_side_change :: proc(st: ^Init_State, slot: int, new_side_idx: int, re
 }
 
 i_capture_unit_turnstart :: proc(st: ^Init_State, initiator_slot, pris_slot: int) {
-	if initiator_slot < 0 || initiator_slot >= len(st.units) { return }
-	if pris_slot < 0 || pris_slot >= len(st.units) { return }
-	initiator := &st.units[initiator_slot]
-	pris := &st.units[pris_slot]
-	if !initiator.used || !initiator.alive || !pris.used || !pris.alive { return }
-	us := int(initiator.side)
-	px := pris.x; py := pris.y
-	prev_side := int(pris.side)
-	newside := us
-	if pris.origside != st.sides[newside].id &&
-		i_trusted_side(st, us, init_side_index_by_id(st, pris.origside)) {
-		os := init_side_index_by_id(st, pris.origside)
-		if os >= 0 { newside = os }
-	}
-	scuttle_chance := itable_get(st, "scuttle-chance", int(pris.utype), int(initiator.utype))
-	if init_rng_probability(st, i32(scuttle_chance)) {
-		ph_kill_unit(st, pris_slot, 27)
-	}
-	newtype := itable_get(st, "changed-type-if-captured", int(pris.utype), int(initiator.utype))
-	if newtype >= 0 && int(newtype) < len(st.units_def.rows) {
-		if !i_type_allowed_on_side(st, int(newtype), newside) {
-			ph_kill_unit(st, pris_slot, 21)
-		} else {
-			_ = ph_change_unit_type(st, pris_slot, int(newtype), PH_H_UNIT_TYPE_CHANGED, newside)
+	cm_capture_unit(st, initiator_slot, pris_slot, CM_H_UNIT_SURRENDERED)
+}
+
+// Historical init_unit_opinions: clear opinions when the type has a fixed
+// opinion range, otherwise allocate or grow the per-side opinion array while
+// preserving existing entries.
+i_init_unit_opinions :: proc(st: ^Init_State, slot: int, nsides: int) {
+	if slot < 0 || slot >= len(st.units) { return }
+	u := &st.units[slot]
+	ut := int(u.utype)
+	n := max(nsides, 0)
+	if i_u_prop_int(st, ut, "opinion-min") != i_u_prop_int(st, ut, "opinion-max") {
+		if len(u.opinions) == 0 {
+			for _i := 0; _i < n; _i += 1 { append(&u.opinions, 0) }
+		} else if n > len(u.opinions) {
+			for len(u.opinions) < n { append(&u.opinions, 0) }
 		}
-	}
-	if st.units[pris_slot].alive && !i_unit_allowed_on_side(st, pris_slot, newside) {
-		ph_kill_unit(st, pris_slot, 21)
-	}
-	if st.units[pris_slot].alive {
-		ph_change_unit_side(st, pris_slot, newside, PH_H_UNIT_SURRENDERED, initiator_slot)
-		// garrison_unit: historical builder is absorbed if hp_to_garrison >= builder hp.
-		hp_to := itable_get(st, "hp-to-garrison", int(st.units[initiator_slot].utype),
-			int(st.units[pris_slot].utype))
-		if hp_to >= st.units[initiator_slot].hp {
-			ph_kill_unit(st, initiator_slot, 26)
-		}
-		if st.units[pris_slot].alive {
-			i_capture_unit_2(st, initiator_slot, pris_slot, prev_side)
-		}
-	}
-	// Update everybody's view of the situation.
-	if st.view_sim.active && i_in_area(st, px, py) {
-		i_sim_see_exact(st, &st.view_sim, prev_side, px, py)
-		i_sim_all_see_cell(st, &st.view_sim, px, py)
+	} else {
+		clear(&u.opinions)
 	}
 }
 
@@ -8396,6 +8594,19 @@ i_unit_revolt_one :: proc(st: ^Init_State, slot: int, force: bool) {
 	u := &st.units[slot]
 	ut := int(u.utype)
 	chance := i32(i_u_prop_int(st, ut, "revolt-chance"))
+	opinion_min := i32(i_u_prop_int(st, ut, "opinion-min"))
+	if len(u.opinions) > 0 && opinion_min < 0 {
+		revop := i32(i_u_prop_int(st, ut, "revolt-at-opinion-min"))
+		if revop > 0 {
+			old_sid := st.sides[int(u.side)].id if int(u.side) >= 0 && int(u.side) < len(st.sides) else 0
+			if int(old_sid) >= 0 && int(old_sid) < len(u.opinions) {
+				opin := (u.opinions[int(old_sid)] & 0xff) - 128
+				if opin < 0 {
+					chance += ((revop - chance) * (0 - opin)) / (0 - opinion_min)
+				}
+			}
+		}
+	}
 	if !(force || init_rng_xrandom(st, 10000) < chance) { return }
 	oldside := int(u.side)
 	newside := oldside
@@ -8406,10 +8617,12 @@ i_unit_revolt_one :: proc(st: ^Init_State, slot: int, force: bool) {
 		i_unit_allowed_on_side(st, slot, orig_idx) {
 		newside = orig_idx
 	} else {
-		// No opinions in initialization; weight sides by count of same-type units.
+		// Opinion-weighted selection when an opinions array exists; otherwise
+		// weight sides by count of same-type units present.
 		weights := make([]i32, len(st.sides))
 		defer delete(weights)
 		sum: i32 = 0
+		has_op := len(u.opinions) > 0
 		for si := 0; si < len(st.sides); si += 1 {
 			weights[si] = 0
 			eligible := (si == 0 || st.sides[si].ingame) && si != oldside &&
@@ -8417,17 +8630,26 @@ i_unit_revolt_one :: proc(st: ^Init_State, slot: int, force: bool) {
 				i_unit_allowed_on_side(st, slot, si) &&
 				i_side_sees_image(st, si, slot)
 			if eligible {
-				w: i32 = 1
-				if si < len(st.side_lists) {
-					for s32 in st.side_lists[si] {
-						s := int(s32)
-						if s >= 0 && s < len(st.units) && st.units[s].used &&
-							i_hu_in_play(st, s) && int(st.units[s].utype) == ut {
-							w += 1
+				if has_op {
+					sid := int(st.sides[si].id)
+					opval := i32(0)
+					if sid >= 0 && sid < len(u.opinions) {
+						opval = (u.opinions[sid] & 0xff) - 128
+					}
+					weights[si] = opval + opinion_min
+				} else {
+					w: i32 = 1
+					if si < len(st.side_lists) {
+						for s32 in st.side_lists[si] {
+							s := int(s32)
+							if s >= 0 && s < len(st.units) && st.units[s].used &&
+								i_hu_in_play(st, s) && int(st.units[s].utype) == ut {
+								w += 1
+							}
 						}
 					}
+					weights[si] = w
 				}
-				weights[si] = w
 			}
 			sum += weights[si]
 		}
@@ -8475,7 +8697,8 @@ i_run_revolts :: proc(st: ^Init_State) {
 		u := &st.units[slot]
 		if !u.used || !i_hu_in_play(st, slot) { continue }
 		if i_u_prop_int(st, int(u.utype), "revolt-chance") > 0 ||
-			i_u_prop_int(st, int(u.utype), "revolt-at-opinion-min") > 0 {
+			(len(u.opinions) > 0 &&
+				i_u_prop_int(st, int(u.utype), "revolt-at-opinion-min") > 0) {
 			i_unit_revolt_one(st, slot, false)
 		}
 	}
@@ -9153,7 +9376,13 @@ i_run_turn_start :: proc(st: ^Init_State) {
 	curturn := init_globals_get_int(st, "turn")
 	curturn += 1
 	st.globals.ints["turn"] = curturn
-	for si := 0; si < len(st.sides); si += 1 { st.sides[si].finished_turn = false }
+	// Add any sides requested during the previous turn, before turn warnings
+	// and before resetting finished-turn flags.
+	i_add_new_sides_to_game(st)
+	for si := 0; si < len(st.sides); si += 1 {
+		st.sides[si].finished_turn = false
+		st.sides[si].finished_by_user = false
+	}
 	i_compute_season(st)
 	i_run_sun(st)
 	i_run_environment(st)
@@ -11832,6 +12061,9 @@ i_make_initial_materials :: proc(st: ^Init_State) -> bool {
 }
 
 i_flush_dead_units :: proc(st: ^Init_State) {
+	// Historical flush_dead_units removes dead units from both side lists and
+	// the global unit list, then drops their handles. Slots are not reused by
+	// the native pool, so clearing used/id is the observable equivalent.
 	for &sl in st.side_lists {
 		keep := make([dynamic]i32, 0, len(sl))
 		for v in sl {
@@ -11842,6 +12074,27 @@ i_flush_dead_units :: proc(st: ^Init_State) {
 		}
 		delete(sl)
 		sl = keep
+	}
+	w := 0
+	for i := 0; i < len(st.unit_order); i += 1 {
+		slot := int(st.unit_order[i])
+		if slot >= 0 && slot < len(st.units) {
+			u := &st.units[slot]
+			if u.used && u.alive {
+				st.unit_order[w] = st.unit_order[i]
+				w += 1
+			} else {
+				u.used = false
+				u.id = -1
+			}
+		}
+	}
+	resize(&st.unit_order, w)
+	for &u in st.units {
+		if u.used && !u.alive {
+			u.used = false
+			u.id = -1
+		}
 	}
 }
 
