@@ -157,6 +157,33 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 		if progress == 0 { break }
 		total += progress
 	}
+	if !st.endofgame {
+		// Mirror the historical auto-finish rule for sides with no display
+		// and no AI (the headless oracle has a single stdio display side).
+		for si := 0; si < len(st.sides); si += 1 {
+			s := &st.sides[si]
+			if s.finished_turn { continue }
+			if !sc_side_has_display(st, si) && !sc_side_has_ai(st, si) {
+				sc_finish_turn(st, si)
+			}
+		}
+		sc_test_for_game_end(st)
+	}
+	if st.need_post_event_scores && !st.endofgame {
+		sc_check_post_event_scores(st)
+	}
+	// The historical run_game loop invokes another pass after side-loss/win
+	// events, where test_for_game_end records game-ended/log-ended.
+	if !st.endofgame {
+		any_displayed := false
+		for si := 0; si < len(st.sides); si += 1 {
+			if st.sides[si].ingame && sc_side_has_display(st, si) {
+				any_displayed = true
+				break
+			}
+		}
+		if !any_displayed { sc_test_for_game_end(st) }
+	}
 	return total
 }
 
@@ -167,6 +194,10 @@ runtime_action_line :: proc(rt: ^Runtime, actor_id: i32, action: Action_State, r
 }
 
 runtime_action_line_outcome :: proc(rt: ^Runtime, out: ^Command_Outcome) -> string {
+	if out.pre_action_valid {
+		prefix := string(out.pre_action_text[:out.pre_action_len])
+		return fmt.aprintf("%s - %s", prefix, action_result_name(out.result_code))
+	}
 	slot := action_find_unit_alive(&rt.st, out.actor_id)
 	if slot < 0 { slot = mv_find_unit_dead_or_alive(&rt.st, out.actor_id) }
 	if slot < 0 { return fmt_aprintf_noop() }

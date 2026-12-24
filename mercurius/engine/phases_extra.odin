@@ -121,48 +121,42 @@ ph_eject_excess_occupants :: proc(st: ^Init_State, slot: int) {
 }
 
 ph_rescue_one_occupant :: proc(st: ^Init_State, occ_slot: int) {
-	occ := &st.units[occ_slot]
-	// Try another transport/unit in the cell.
-	cur := i_stack_at(st, occ.x, occ.y)
-	for cur >= 0 {
-		next := int(st.units[cur].nexthere)
-		if cur != int(occ.transport_id) {
-			if ph_can_enter_action(st, occ_slot, occ_slot, cur) {
-				ph_do_enter_action(st, occ_slot, cur)
-				return
-			}
-		}
-		cur = next
-	}
-	// Try random adjacent directions (historical retreat).
-	for _i := i32(0); _i < NUMDIRS; _i += 1 {
-		dir := init_rng_random_dir(st)
-		nx, ny, ok := i_interior_point_in_dir(st, occ.x, occ.y, dir)
-		if !ok { continue }
-		if i_type_survives_in_cell(st, int(occ.utype), nx, ny) &&
-			i_type_can_occupy_cell(st, int(occ.utype), nx, ny) {
-			i_leave_cell(st, occ_slot)
-			if i_enter_cell(st, occ_slot, nx, ny) { return }
-		}
-	}
+	cm_rescue_one_occupant(st, occ_slot)
 }
 
 ph_rescue_occupants :: proc(st: ^Init_State, slot: int) {
-	// Collect snapshot; recursion can mutate occupant list.
-	occs := make([dynamic]int)
-	defer delete(occs)
-	occ := int(st.units[slot].occupant)
-	for occ >= 0 && occ < len(st.units) {
-		append(&occs, occ)
-		occ = int(st.units[occ].nexthere)
-	}
+	cm_rescue_occupants(st, slot)
+}
+
+ph_resurrect_self_unit :: proc(st: ^Init_State, slot: int, old_side_slot: int, new_side_slot_in: int) {
+	if old_side_slot < 0 || old_side_slot >= len(st.sides) { return }
+	if slot < 0 || slot >= len(st.units) { return }
+	new_side_slot := new_side_slot_in
+	if new_side_slot < 0 || new_side_slot >= len(st.sides) { new_side_slot = old_side_slot }
+	oldside := &st.sides[old_side_slot]
+	oldside.self_unit = -1
 	u := &st.units[slot]
-	for oi in occs {
-		if !st.units[oi].alive || !st.units[oi].used { continue }
-		chance := itable_get(st, "occupant-escape-chance", int(u.utype), int(st.units[oi].utype))
-		if init_rng_probability(st, chance) {
-			ph_rescue_one_occupant(st, oi)
+	if i_u_prop_int(st, int(u.utype), "self-resurrects") != 0 {
+		if old_side_slot < len(st.side_lists) {
+			cands := make([dynamic]i32, len(st.side_lists[old_side_slot]))
+			copy(cands[:], st.side_lists[old_side_slot][:])
+			defer delete(cands)
+			for s32 in cands {
+				u2slot := int(s32)
+				if u2slot < 0 || u2slot >= len(st.units) { continue }
+				u2 := &st.units[u2slot]
+				if !u2.used || !u2.alive || !i_hu_in_play(st, u2slot) { continue }
+				if !i_hu_completed(st, u2slot) { continue }
+				if i_u_prop_int(st, int(u2.utype), "can-be-self") == 0 { continue }
+				oldside.self_unit = i32(u2slot)
+				break
+			}
 		}
+	}
+	if oldside.ingame && oldside.self_unit < 0 && init_globals_get_int(st, "self-required") != 0 {
+		loser := old_side_slot
+		winner := new_side_slot if new_side_slot != old_side_slot else -1
+		sc_side_loses(st, loser, winner, -2)
 	}
 }
 
@@ -181,7 +175,6 @@ ph_kill_unit :: proc(st: ^Init_State, slot: int, hevt: i32) {
 	}
 	u = &st.units[slot]
 	u.hp = 0
-	u.hp2 = 0
 	u.alive = false
 	u.plan_present = false
 	occ := int(u.occupant)
@@ -191,6 +184,9 @@ ph_kill_unit :: proc(st: ^Init_State, slot: int, hevt: i32) {
 			ph_kill_unit(st, occ, hevt)
 		}
 		occ = next
+	}
+	if side_idx >= 0 && side_idx < len(st.sides) && int(st.sides[side_idx].self_unit) == slot {
+		ph_resurrect_self_unit(st, slot, side_idx, -1)
 	}
 }
 
@@ -219,7 +215,9 @@ ph_wreck_unit :: proc(st: ^Init_State, slot: int, hevt: i32, wrecktype: i32, wre
 			}
 		}
 	}
-	_ = ph_change_unit_type(st, slot, wrecked, hevt, agent_slot)
+	newside_slot := -1
+	if agent_slot >= 0 && agent_slot < len(st.units) { newside_slot = int(st.units[agent_slot].side) }
+	_ = ph_change_unit_type(st, slot, wrecked, hevt, newside_slot)
 	if st.units[slot].alive {
 		u = &st.units[slot]
 		maxhp := i32(i_u_prop_int(st, int(u.utype), "hp-max"))
@@ -229,12 +227,63 @@ ph_wreck_unit :: proc(st: ^Init_State, slot: int, hevt: i32, wrecktype: i32, wre
 	}
 }
 
+ph_type_acp_max :: proc(st: ^Init_State, ut: int) -> i32 {
+	am := i32(i_u_prop_int(st, ut, "acp-max"))
+	if am >= 0 { return am }
+	return i32(i_u_prop_int(st, ut, "acp-per-turn"))
+}
+
+ph_try_changing_side_of_changed_unit :: proc(st: ^Init_State, slot: int, newside_slot: int, newtype: int, hevt: i32) -> bool {
+	u := &st.units[slot]
+	if i_type_allowed_on_side(st, newtype, int(u.side)) { return false }
+	fnewside := false
+	tr := int(u.transport_id)
+	if newside_slot >= 0 && i_type_allowed_on_side(st, newtype, newside_slot) {
+		ok := tr < 0
+		if !ok && tr < len(st.units) {
+			trside := int(st.units[tr].side)
+			if trside >= 0 && trside < len(st.sides) {
+				ok = i_trusted_side(st, trside, newside_slot) ||
+					(cm_is_indep_slot(st, trside) &&
+						itable_get(st, "can-enter-independent", newtype, int(st.units[tr].utype)) != 0)
+			}
+		}
+		if ok {
+			ph_change_unit_side(st, slot, newside_slot, hevt, -1)
+			fnewside = true
+		}
+	}
+	indep := cm_indep_side_slot(st)
+	if !fnewside && indep >= 0 && i_type_allowed_on_side(st, newtype, indep) {
+		ok := tr < 0
+		if !ok && tr < len(st.units) {
+			trside := int(st.units[tr].side)
+			if trside >= 0 && trside < len(st.sides) {
+				ok = i_trusted_side(st, trside, indep) || cm_is_indep_slot(st, trside)
+			}
+		}
+		if ok {
+			ph_change_unit_side(st, slot, indep, hevt, -1)
+			fnewside = true
+		}
+	}
+	return fnewside
+}
+
 ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32, newside_slot: int) -> bool {
 	if slot < 0 || slot >= len(st.units) { return false }
 	u := &st.units[slot]
 	oldtype := int(u.utype)
 	if oldtype == newtype { return true }
 	if newtype < 0 || newtype >= len(st.units_def.rows) { return false }
+	oldhp := u.hp
+	oldacp: i32 = 0
+	oldacpuser := true
+	if u.act_present {
+		oldacp = u.acp
+	} else {
+		oldacpuser = false
+	}
 	// budget_space_for_changed_type
 	if int(u.transport_id) >= 0 {
 		tr := int(u.transport_id)
@@ -248,7 +297,6 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 			}
 			i_leave_cell(st, slot)
 			_ = i_enter_cell(st, slot, x, y)
-			u = &st.units[slot]
 		}
 	} else {
 		if !i_type_can_occupy_cell_without(st, newtype, u.x, u.y, slot) ||
@@ -258,6 +306,8 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 			return false
 		}
 	}
+	u = &st.units[slot]
+	transport_slot := int(u.transport_id)
 	// Consume materials if in play.
 	if i_hu_in_play(st, slot) {
 		nm := len(st.materials.rows)
@@ -269,20 +319,15 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 		ph_consume_materials_req(st, slot, slot, req[:])
 	}
 	oldside := int(u.side)
-	oldhp := u.hp
-	oldacp := u.acp
-	oldacpuser := u.act_present
-	// Historical past unit and type-change event.
 	pastid := ph_unit_to_past(st, slot)
 	if hevt >= 0 {
 		ph_record_event_n(st, hevt, -1, []i32{ pastid, u.id, i32(newtype) })
 	}
-	// viewing coverage removal
-	if st.view_sim.active && i_hu_in_play(st, slot) {
-		ux := u.x; uy := u.y
-		i_sim_cover_area(st, &st.view_sim, oldside, slot, int(u.transport_id), u.x, u.y, -1, -1)
-		i_sim_all_see_leave(st, &st.view_sim, slot, ux, uy, int(u.transport_id) < 0)
+	if st.view_sim.active {
+		i_sim_cover_area(st, &st.view_sim, oldside, slot, transport_slot, u.x, u.y, -1, -1)
+		i_sim_all_see_leave(st, &st.view_sim, slot, u.x, u.y, transport_slot < 0)
 	}
+	u = &st.units[slot]
 	u.utype = i32(newtype)
 	u.cp = i32(i_u_prop_int(st, newtype, "cp"))
 	oldmax := i32(i_u_prop_int(st, oldtype, "hp-max"))
@@ -294,19 +339,18 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 	}
 	if u.hp < 1 { u.hp = 1 }
 	u.hp2 = u.hp
-	// actorstate/acp adjustments
+	// Alter actor state/ACP.
 	if !oldacpuser || i_u_prop_int(st, newtype, "acp-per-turn") <= 0 {
-		i_init_unit_actorstate_turnstart(st, slot)
+		i_init_unit_actorstate_reset(st, slot)
+		u = &st.units[slot]
 		if u.act_present {
 			u.acp = i_total_acp_for_turn(st, slot)
 			u.initacp = u.acp
 		}
 	} else {
 		if oldacp > 0 {
-			oldmaxacp := i32(i_u_prop_int(st, oldtype, "acp-per-turn"))
-			newmaxacp := i32(i_u_prop_int(st, newtype, "acp-per-turn"))
-			if newmaxacp <= 0 { newmaxacp = 1 }
-			if oldmaxacp <= 0 { oldmaxacp = 1 }
+			oldmaxacp := ph_type_acp_max(st, oldtype)
+			newmaxacp := ph_type_acp_max(st, newtype)
 			u.acp = (oldacp * newmaxacp) / oldmaxacp
 			u.initacp = i_total_acp_for_turn(st, slot)
 		} else {
@@ -314,43 +358,30 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 			u.acp = u.initacp
 		}
 	}
-	u.actualmoves = 0
-	// side validity and possible side change
-	if !i_unit_allowed_on_side(st, slot, int(u.side)) {
-		nside := newside_slot
-		changed := false
-		if nside >= 0 && i_type_allowed_on_side(st, newtype, nside) {
-			if int(u.transport_id) < 0 || i_trusted_side(st, int(st.units[u.transport_id].side), nside) {
-				ph_change_unit_side(st, slot, nside, hevt, -1)
-				changed = true
-			}
-		}
-		if !changed {
-			// try independent side 0
-			ind := init_side_index_by_id(st, 0)
-			if ind >= 0 && i_type_allowed_on_side(st, newtype, ind) {
-				ph_change_unit_side(st, slot, ind, hevt, -1)
-				changed = true
-			}
-		}
-		if !i_unit_allowed_on_side(st, slot, int(u.side)) {
-			ph_rescue_occupants(st, slot)
-			ph_kill_unit(st, slot, PH_H_UNIT_VANISHED)
-			return false
-		}
+	u = &st.units[slot]
+	if u.act_present { u.nextaction = Action_State{} }
+	fnewside := false
+	if !i_type_allowed_on_side(st, newtype, int(u.side)) {
+		fnewside = ph_try_changing_side_of_changed_unit(st, slot, newside_slot, newtype, hevt)
 	}
-	// number/name
+	u = &st.units[slot]
+	transfer_slot := int(u.transport_id)
 	u.number = 0
 	i_assign_unit_number(st, slot)
 	i_make_up_unit_name(st, slot)
-	// supply clamp
+	if int(u.side) >= 0 && int(u.side) < len(st.sides) &&
+		int(st.sides[int(u.side)].self_unit) == slot &&
+		i_u_prop_int(st, newtype, "can-be-self") == 0 {
+		ph_resurrect_self_unit(st, slot, int(u.side), newside_slot)
+	}
+	u = &st.units[slot]
 	nm := len(st.materials.rows)
 	for m := 0; m < nm; m += 1 {
 		cap := i64(itable_get(st, "unit-storage-x", newtype, m))
 		if u.supply[m] > cap { u.supply[m] = cap }
 	}
 	i_init_unit_plan(st, slot)
-	// advanced fields
+	u = &st.units[slot]
 	if i_u_prop_int(st, newtype, "advanced") != 0 {
 		if i_u_prop_int(st, oldtype, "advanced") == 0 {
 			u.size = 1
@@ -366,11 +397,33 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 			if u.reach > r { u.reach = r }
 		}
 	}
-	// coverage add
-	if st.view_sim.active && i_hu_in_play(st, slot) {
-		i_sim_cover_area(st, &st.view_sim, int(u.side), slot, int(u.transport_id), -1, -1, u.x, u.y)
-		i_sim_all_see_occupy(st, &st.view_sim, slot, u.x, u.y, int(u.transport_id) < 0)
+	if !fnewside && !i_type_allowed_on_side(st, newtype, int(u.side)) {
+		ph_rescue_occupants(st, slot)
+		ph_kill_unit(st, slot, PH_H_UNIT_VANISHED)
+		return false
 	}
+	u = &st.units[slot]
+	if len(u.image_name) > 0 { delete(u.image_name) }
+	u.image_name = strings.clone("")
+	if st.view_sim.active && i_hu_in_play(st, slot) {
+		transfer_slot = int(u.transport_id)
+		i_sim_cover_area(st, &st.view_sim, int(u.side), slot, transfer_slot, -1, -1, u.x, u.y)
+		if i_u_prop_int(st, newtype, "vision-range") == 0 && transfer_slot < 0 &&
+			!st.view_sim.see_all && !st.view_sim.terrain_seen {
+			side_idx := int(u.side)
+			if side_idx >= 0 && side_idx < len(st.sides) {
+				for dir := i32(0); dir < NUMDIRS; dir += 1 {
+					x1, y1, ok := i_point_in_dir(st, u.x, u.y, dir)
+					if ok && i_terrain_view_val(st, side_idx, x1, y1) == 0 {
+						i_set_tview_val(st, &st.view_sim, side_idx, x1, y1,
+							i_terrain_at(st, x1, y1) + 1)
+					}
+				}
+			}
+		}
+		i_sim_all_see_occupy(st, &st.view_sim, slot, u.x, u.y, transfer_slot < 0)
+	}
+	u = &st.units[slot]
 	if hevt == PH_H_UNIT_WRECKED {
 		i_count_loss(st, oldside, oldtype, 0)
 	} else {
@@ -381,81 +434,7 @@ ph_change_unit_type :: proc(st: ^Init_State, slot: int, newtype: int, hevt: i32,
 }
 
 ph_damage_unit :: proc(st: ^Init_State, slot: int, dmgreason: i32, agent_slot: int) {
-	if slot < 0 || slot >= len(st.units) { return }
-	u := &st.units[slot]
-	if !u.used || !u.alive { return }
-	ut := int(u.utype)
-	terr := int(i_terrain_at(st, u.x, u.y))
-	starve_m: int = -1
-	nm := len(st.materials.rows)
-	for m := 0; m < nm; m += 1 {
-		if u.supply[m] <= 0 && itable_get(st, "hp-per-starve", ut, m) > 0 {
-			starve_m = m
-			break
-		}
-	}
-	// Occupants first (snapshot to avoid mutation problems).
-	occs := make([dynamic]int)
-	defer delete(occs)
-	occ := int(u.occupant)
-	for occ >= 0 && occ < len(st.units) {
-		append(&occs, occ)
-		occ = int(st.units[occ].nexthere)
-	}
-	for oi in occs { ph_damage_unit(st, oi, dmgreason, agent_slot) }
-	u = &st.units[slot]
-	if !u.used || !u.alive { return }
-	if u.hp2 == u.hp { return }
-	if u.hp2 <= 0 {
-		// determine destruction result: only explicit VANISH option is rare.
-		fkill := i_u_prop_int(st, int(u.utype), "wrecked-type") < 0
-		if dmgreason == PH_DMG_STARVATION && starve_m >= 0 {
-			if itable_get(st, "wrecked-type-if-starved", int(u.utype), starve_m) >= 0 {
-				fkill = false
-			}
-		} else if dmgreason == PH_DMG_COMBAT && agent_slot >= 0 && agent_slot < len(st.units) {
-			if itable_get(st, "wrecked-type-if-killed", int(u.utype), int(st.units[agent_slot].utype)) >= 0 {
-				fkill = false
-			}
-		} else if dmgreason == PH_DMG_ATTRITION {
-			if itable_get(st, "wrecked-type-if-attrited", int(u.utype), terr) >= 0 {
-				fkill = false
-			}
-		}
-		if fkill {
-			ph_rescue_occupants(st, slot)
-			hevt: i32 = 21
-			switch dmgreason {
-			case PH_DMG_COMBAT: hevt = PH_H_UNIT_KILLED
-			case PH_DMG_ACCIDENT: hevt = PH_H_UNIT_DIED_IN_ACCIDENT
-			case PH_DMG_ATTRITION: hevt = PH_H_UNIT_DIED_FROM_ATTRITION
-			case PH_DMG_STARVATION: hevt = PH_H_UNIT_STARVED
-			}
-			ph_kill_unit(st, slot, hevt)
-		} else {
-			agent_type := int(st.units[agent_slot].utype) if agent_slot >= 0 && agent_slot < len(st.units) else -1
-			switch dmgreason {
-			case PH_DMG_COMBAT:
-				ph_wreck_unit(st, slot, PH_H_UNIT_WRECKED, PH_WRECK_KILLED, agent_type, agent_slot)
-			case PH_DMG_ACCIDENT:
-				ph_wreck_unit(st, slot, PH_H_UNIT_WRECKED_IN_ACCIDENT, PH_WRECK_UNSPECIFIED, -1, -1)
-			case PH_DMG_ATTRITION:
-				ph_wreck_unit(st, slot, PH_H_UNIT_WRECKED_FROM_ATTRITION, PH_WRECK_ATTRITED, terr, -1)
-			case PH_DMG_STARVATION:
-				ph_wreck_unit(st, slot, PH_H_UNIT_STARVED, PH_WRECK_STARVED, starve_m, -1)
-			}
-		}
-	} else {
-		// Record damage event.
-		ph_record_event4(st, PH_H_UNIT_DAMAGED, 1 << uint(st.units[slot].side), int(st.units[slot].id), int(st.units[slot].hp), int(st.units[slot].hp2), 0)
-		u.hp = u.hp2
-		// ACP damage effect
-		eff := i_u_prop_lisp(st, int(u.utype), "acp-damage-effect")
-		if u.act_present && u.acp > 0 && eff.kind != .Nil {
-			newacp := i_damaged_acp(st, slot, eff)
-			if u.acp > newacp { u.acp = newacp }
-		}
-	}
+	cm_damage_unit(st, slot, dmgreason, agent_slot)
 }
 
 ph_run_attrition :: proc(st: ^Init_State) {
@@ -897,54 +876,17 @@ ph_run_detonation_accidents :: proc(st: ^Init_State) {
 }
 
 ph_detonate_urange_max :: proc(st: ^Init_State) -> i32 {
-	nu := len(st.units_def.rows)
-	best: i32 = -1
-	for u := 0; u < nu; u += 1 {
-		for u2 := 0; u2 < nu; u2 += 1 {
-			r := itable_get(st, "detonation-unit-range", u, u2)
-			if r > best { best = r }
-		}
-	}
-	return best
+	return cm_detonate_urange_max(st)
 }
 
 ph_detonate_unit :: proc(st: ^Init_State, slot: int) {
-	// Minimal detonation core; terrain damage is not modeled in this snapshot.
+	if slot < 0 || slot >= len(st.units) { return }
 	u := &st.units[slot]
-	ut := int(u.utype)
-	hit := i_roll_dice1(st, i16(itable_get(st, "detonation-damage-at", ut, ut)))
-	u.hp2 -= hit
-	ph_damage_unit(st, slot, PH_DMG_COMBAT, -1)
-	_ = u
+	cm_detonate_unit(st, slot, u.x, u.y, u.z)
 }
 
 ph_reckon_damage_around :: proc(st: ^Init_State, cx, cy, r: i32, detonator_slot: int) {
-	// Simplified area walk: damage all units in same cell (r<=0) || within r.
-	dist := min(r, st.area.maxdim)
-	y1 := cy - dist; y2 := cy + dist
-	y := y1
-	for y <= y2 {
-		if i_between(1, y, st.area.height - 2) {
-			x1 := cx - (y < cy ? (y - y1) : dist)
-			x2 := cx + (y > cy ? (y2 - y) : dist)
-			x := x1
-			for x <= x2 {
-				if i_in_area(st, x, y) {
-					xx := i_wrapx(st, x)
-					if ph_detonate_urange_max(st) <= 0 || i_distance(st, cx, cy, xx, y) <= r {
-						cur := i_stack_at(st, xx, y)
-						for cur >= 0 {
-							next := int(st.units[cur].nexthere)
-							ph_damage_unit(st, cur, PH_DMG_COMBAT, detonator_slot)
-							cur = next
-						}
-					}
-				}
-				x += 1
-			}
-		}
-		y += 1
-	}
+	cm_reckon_damage_around(st, cx, cy, r, detonator_slot)
 }
 
 ph_can_enter_action :: proc(st: ^Init_State, actor_slot, agent_slot, dest_slot: int) -> bool {
@@ -981,21 +923,38 @@ ph_hevt_u_mask :: proc(hevt: i32) -> u32 {
 	return 0
 }
 
+ph_has_post_event_scorekeeper :: proc(st: ^Init_State) -> bool {
+	for sk in st.scorekeepers {
+		if sk.when_val.kind == .Sym && sk.when_val.text == "after-event" { return true }
+		if sk.when_val.kind == .List && len(sk.when_val.list) > 0 &&
+			sk.when_val.list[0].kind == .Sym && sk.when_val.list[0].text == "after-event" {
+			return true
+		}
+	}
+	return false
+}
+
 ph_record_event4 :: proc(st: ^Init_State, hevt: i32, observers: i32, d0, d1, d2, d3: int) {
-	if !st.history_started { return }
+	if !st.history_started || st.history_ended { return }
 	date := i32(init_globals_get_int(st, "turn"))
 	append(&st.hist_events, I_Hist_Event{
 		type = hevt, startdate = date, enddate = date, observers = observers,
 		data = [4]i32{i32(d0), i32(d1), i32(d2), i32(d3)},
 	})
+	if !st.endofgame && ph_has_post_event_scorekeeper(st) {
+		st.need_post_event_scores = true
+	}
 }
 
 ph_record_event_n :: proc(st: ^Init_State, hevt: i32, observers: i32, data: []i32) {
-	if !st.history_started { return }
+	if !st.history_started || st.history_ended { return }
 	date := i32(init_globals_get_int(st, "turn"))
 	ev := I_Hist_Event{type = hevt, startdate = date, enddate = date, observers = observers}
 	for i := 0; i < len(data) && i < 4; i += 1 { ev.data[i] = data[i] }
 	append(&st.hist_events, ev)
+	if !st.endofgame && ph_has_post_event_scorekeeper(st) {
+		st.need_post_event_scores = true
+	}
 }
 
 ph_history_start :: proc(st: ^Init_State) {
@@ -1050,7 +1009,9 @@ ph_record_unit_death :: proc(st: ^Init_State, slot: int, hevt: i32) {
 	// C's record_unit_death always creates a past unit, even before history starts.
 	pastid := ph_unit_to_past(st, slot)
 	if hevt >= 0 {
-		ph_record_event_n(st, hevt, obs, []i32{ pastid, -1 })
+		second := i32(-1)
+		if hevt == CM_H_UNIT_GARRISONED { second = cm_garrison_target_id }
+		ph_record_event_n(st, hevt, obs, []i32{ pastid, second })
 	}
 	// loss count uses mapped reason; before history recording count_loss still runs.
 	if int(u.side) >= 0 && int(u.side) < len(st.sides) {
@@ -1114,10 +1075,12 @@ ph_change_unit_side :: proc(st: ^Init_State, slot: int, new_side_slot: int, hevt
 		for oi in occs { ph_change_unit_side(st, oi, new_side_slot, hevt, agent_slot) }
 	}
 	u = &st.units[slot]
+	lostself := false
 	if u.alive && i_inside_area(st, u.x, u.y) {
 		if st.view_sim.active {
 			i_sim_cover_area(st, &st.view_sim, old_side, slot, int(u.transport_id), u.x, u.y, -1, -1)
 		}
+		if int(st.sides[old_side].self_unit) == slot { lostself = true }
 		init_unit_set_side(st, slot, new_side_slot)
 		u.number = 0
 		i_assign_unit_number(st, slot)
@@ -1131,6 +1094,9 @@ ph_change_unit_side :: proc(st: ^Init_State, slot: int, new_side_slot: int, hevt
 			i_sim_cover_area(st, &st.view_sim, new_side_slot, slot, int(u.transport_id), -1, -1, u.x, u.y)
 			i_sim_see_exact(st, &st.view_sim, old_side, u.x, u.y)
 		}
+	}
+	if lostself && hevt != 9 { // H_SIDE_LOST
+		ph_resurrect_self_unit(st, slot, new_side_slot, new_side_slot)
 	}
 	i_init_unit_plan(st, slot)
 	_ = ut

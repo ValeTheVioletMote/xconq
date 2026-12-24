@@ -353,6 +353,7 @@ I_Side :: struct {
 	controlled_by_id: i32,
 	instructions: I_Val,
 	finished_turn: bool,
+	finished_by_user: bool,
 	turntimeused:  i32,
 	totaltimeused: i32,
 	timeouts:      i32,
@@ -380,6 +381,8 @@ I_Side :: struct {
 	already_seen_indep: [dynamic]i32,
 	gaincounts:    [dynamic]i32,
 	losscounts:    [dynamic]i32,
+	atkstats:      [dynamic][dynamic]i32,
+	hitstats:      [dynamic][dynamic]i32,
 	scores:        [dynamic]i64,
 	could_act_with: [dynamic]i32,
 	could_construct: [dynamic]i32,
@@ -456,6 +459,7 @@ I_Unit :: struct {
 	image_name:   string, // owned
 	number:       i32,
 	alive:        bool,
+	was_detonated: bool,
 	from_synth:   bool,
 	complete_default: bool,
 	transport_id: i32,
@@ -670,9 +674,16 @@ Init_State :: struct {
 	curyearpart: i32,
 	past_units: [dynamic]I_Past_Unit,
 	hist_events: [dynamic]I_Hist_Event,
+	cm_max_t_detonate_effect_range: i32,
 	command_log: [dynamic]Command_State,
 	next_past_unit_id: i32,
 	history_started: bool,
+	history_ended: bool,
+	need_post_event_scores: bool,
+	score_only_checking: bool,
+	score_we_have_a_winner: bool,
+	num_sides_originally: int,
+	endofgame: bool,
 }
 
 I_Globals_Entry :: struct {
@@ -1728,6 +1739,10 @@ init_side_destroy :: proc(s: ^I_Side) {
 	delete(s.already_seen_indep)
 	delete(s.gaincounts)
 	delete(s.losscounts)
+	for &a in s.atkstats { delete(a) }
+	delete(s.atkstats)
+	for &a in s.hitstats { delete(a) }
+	delete(s.hitstats)
 	delete(s.scores)
 	delete(s.could_act_with)
 	delete(s.could_construct)
@@ -1991,9 +2006,16 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		orig_side_count = 0,
 		past_units = make([dynamic]I_Past_Unit),
 		hist_events = make([dynamic]I_Hist_Event),
+		cm_max_t_detonate_effect_range = -1,
 		command_log = make([dynamic]Command_State),
 		next_past_unit_id = -2,
 		history_started = false,
+		history_ended = false,
+		need_post_event_scores = false,
+		score_only_checking = false,
+		score_we_have_a_winner = false,
+		num_sides_originally = 0,
+		endofgame = false,
 		root_dir = strings.clone(""),
 		loaded_modules = make([dynamic]string),
 	}
@@ -3394,6 +3416,7 @@ init_side_create :: proc(st: ^Init_State) -> int {
 		startx = -1, starty = -1,
 		priority = -1,
 		willingtodraw = false,
+		finished_by_user = false,
 		default_doctrine = 0,
 		current_advance = -3 if len(st.advances.rows) > 0 else 0,
 		advance_goal = -1 if len(st.advances.rows) > 0 else 0,
@@ -4366,6 +4389,7 @@ init_unit_alloc :: proc(st: ^Init_State, ut: int, from_synth: bool) -> int {
 		image_name = strings.clone(""),
 		number = 0,
 		alive = init_hp > 0,
+		was_detonated = false,
 		from_synth = from_synth,
 		complete_default = true,
 		transport_id = -1,
@@ -5163,6 +5187,21 @@ i_init_unit_actorstate_turnstart :: proc(st: ^Init_State, slot: int) {
 	}
 }
 
+// Historical init_unit_actorstate(unit, FALSE): clear any actor state without
+// seeding acp from acp-min.
+i_init_unit_actorstate_reset :: proc(st: ^Init_State, slot: int) {
+	u := &st.units[slot]
+	u.acp = 0
+	u.initacp = 0
+	u.actualmoves = 0
+	u.nextaction = Action_State{}
+	if i_can_be_actor(st, slot) {
+		u.act_present = true
+	} else {
+		u.act_present = false
+	}
+}
+
 i_can_be_actor :: proc(st: ^Init_State, slot: int) -> bool {
 	if slot < 0 || slot >= len(st.units) { return false }
 	u := &st.units[slot]
@@ -5789,6 +5828,10 @@ i_init_scores :: proc(st: ^Init_State) {
 			sk.scorenum = i32(numscores)
 			numscores += 1
 		}
+	}
+	st.num_sides_originally = 0
+	for s in st.sides {
+		if s.ingame { st.num_sides_originally += 1 }
 	}
 	for si := 0; si < len(st.sides); si += 1 {
 		s := &st.sides[si]

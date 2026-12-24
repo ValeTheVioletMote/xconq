@@ -209,6 +209,9 @@ Command_Outcome :: struct {
 	actor_pre_transport_id: i32,
 	actor_pre_utype: i32,
 	actor_pre_side:  i32,
+	pre_action_valid: bool,
+	pre_action_len:   int,
+	pre_action_text:  [512]u8,
 }
 
 Action_Query :: struct {

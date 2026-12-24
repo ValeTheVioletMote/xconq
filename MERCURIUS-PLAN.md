@@ -231,7 +231,7 @@ alive before rules grow sideways.
   tasks (`move-dir`, `move-to`, `occupy`, `pickup`) match oracle traces here.
 
 ### M6 — Combat and combat actions
-- **Status:** `[ ]` **Depends:** M5
+- **Status:** `[x]` **Depends:** M5
 - **Work:** Port `attack`, `overrun`, `fire-at`, `fire-into`, `capture`,
   `detonate`, model-0/model-1 combat semantics, hit/fire/damage tables, terrain/
   aux/height/LOS/range/min-range/ammo/material checks, protection/stack/

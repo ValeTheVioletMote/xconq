@@ -63,6 +63,27 @@ Branch: `mercurius`
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
 
+- **M6 — Combat and combat actions:**
+  - Ported `attack`, `overrun`, `fire-at`, `fire-into`, `capture`, and
+    `detonate` check/do paths, model-0/model-1 combat, hit/fire/damage/LOS/
+    range/ammo/material checks, protection/stack/occupant/cellwide modifiers,
+    counterattack/countercapture, withdraw/retreat/surrender, capture/occupant
+    consequences, changed/captured types, garrison, wreck/vanished rules,
+    detonation unit/terrain damage, morale/cxp/treasury/stats/events, self-unit
+    resurrection/side-loss handling, and exact legacy RNG draw order.
+  - Combat task handlers for `capture`, `hit-pos`, and `hit-unit` follow
+    historical priority/retry behavior, including capture-vs-attack-vs-fire
+    precedence and hit-pos fire/move fallback. Minimal last-side-wins side-loss/
+    victory/game-end events are emitted for combat eliminations; full scorekeeper
+    expression semantics remain M9.
+  - Committed 26 seeded M6 fixtures/traces cover hit/miss/counterattack/retreat/
+    capture/kill/wreck/garrison/surrender/self-unit loss, detonation unit/terrain
+    chains, stack/occupant/protection modifiers, model-1 combat and encounter
+    results, LOS/fog state, invalid range/ammo/ACP/target rejections, and combat
+    tasks. All oracle action lines, events, past units, stats, and selected full
+    state fields match; leak-checked tests cover these branches and deterministic
+    replay, and `m6_actions.txt` golden plus the full M0-M6 lane pass.
+
 - **M5 — Movement, occupancy, transport, terrain, ZOC, and movement tasks:**
   - Ported historical movement rules directly from untouched
     `kernel/move.c`, `kernel/unit.c`, and movement portions of
@@ -154,9 +175,11 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M6 combat and combat actions: port `attack`, `overrun`, `fire-at`,
-`fire-into`, `capture`, and `detonate`, model-0/model-1 combat semantics,
-hit/fire/damage/LOS/ammo/material checks, protection/counter/withdraw/
-surrender/retreat/capture consequences, destruction/wreck/detonation rules,
-morale/cxp/treasury/stats/events, and exact legacy RNG draw order with seeded
-oracle traces.
+Begin M7 economy, production, construction, research, and supply: port
+`produce`, `extract`, `transfer`, `create-in`/`create-at`, `build`, `repair`,
+`disband`, `change-type`, `change-side`, `toolup`, `develop`, incomplete-unit
+CP/TP/cxp/occupant models, storage/capacity/cell materials/treasury, costs/
+consumption, turn supply/backdrop/production/consumption, auto-repair/
+self-build/attrition/tooling/cp attrition, advances/prerequisites/crossover/
+leakage, and research goal selection with seeded oracle traces and mid-construction
+save/reload parity.

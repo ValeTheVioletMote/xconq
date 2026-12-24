@@ -1,0 +1,4 @@
+# @game mercurius/tests/fixtures/m6_fog.g
+# @seed 12345
+O| (1 1 fire-at 2 -1)
+F| (1 1 fire-at 2 -1)

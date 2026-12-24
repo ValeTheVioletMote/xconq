@@ -177,7 +177,8 @@ action_check_change_side :: proc(st: ^Init_State, actor_slot, actee_slot, side_s
 
 action_check_implemented :: proc(kind: i32) -> bool {
 	#partial switch Action_Index(kind) {
-	case .None, .Move, .Enter, .Disband, .Change_Side:
+	case .None, .Move, .Enter, .Attack, .Overrun, .Fire_At, .Fire_Into,
+		.Capture, .Detonate, .Disband, .Change_Side:
 		return true
 	case:
 		return false
@@ -186,7 +187,8 @@ action_check_implemented :: proc(kind: i32) -> bool {
 
 action_do_implemented :: proc(kind: i32) -> bool {
 	#partial switch Action_Index(kind) {
-	case .None, .Move, .Enter:
+	case .None, .Move, .Enter, .Attack, .Overrun, .Fire_At, .Fire_Into,
+		.Capture, .Detonate:
 		return true
 	case:
 		return false
@@ -206,6 +208,21 @@ action_check_dispatch :: proc(
 		return mv_check_move(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2])
 	case .Enter:
 		return mv_check_enter(st, actor_slot, actee_slot, data.units[0])
+	case .Attack:
+		return cm_check_attack_action(st, actor_slot, actee_slot, data.units[0], data.args[1])
+	case .Overrun:
+		return cm_check_overrun_action(st, actor_slot, actee_slot,
+			data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Fire_At:
+		return cm_check_fire_at_action(st, actor_slot, actee_slot, data.units[0], data.args[1])
+	case .Fire_Into:
+		return cm_check_fire_into_action(st, actor_slot, actee_slot,
+			data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Capture:
+		return cm_check_capture_action(st, actor_slot, actee_slot, data.units[0])
+	case .Detonate:
+		return cm_check_detonate_action(st, actor_slot, actee_slot,
+			data.args[0], data.args[1], data.args[2])
 	case .Disband:
 		return action_check_disband(st, actor_slot, actee_slot)
 	case .Change_Side:
@@ -230,6 +247,21 @@ action_do_dispatch :: proc(
 		return mv_do_move(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2])
 	case .Enter:
 		return mv_do_enter(st, actor_slot, actee_slot, data.units[0])
+	case .Attack:
+		return cm_do_attack_action(st, actor_slot, actee_slot, data.units[0], data.args[1])
+	case .Overrun:
+		return cm_do_overrun_action(st, actor_slot, actee_slot,
+			data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Fire_At:
+		return cm_do_fire_at_action(st, actor_slot, actee_slot, data.units[0], data.args[1])
+	case .Fire_Into:
+		return cm_do_fire_into_action(st, actor_slot, actee_slot,
+			data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Capture:
+		return cm_do_capture_action(st, actor_slot, actee_slot, data.units[0])
+	case .Detonate:
+		return cm_do_detonate_action(st, actor_slot, actee_slot,
+			data.args[0], data.args[1], data.args[2])
 	case:
 		return RESULT_ERROR
 	}
@@ -378,12 +410,18 @@ action_desig :: proc(st: ^Init_State, action: Action_State) -> string {
 	return strings.clone(strings.to_string(b))
 }
 
-action_result_line :: proc(st: ^Init_State, actor_slot: int, action: Action_State, result: i32) -> string {
+action_result_prefix_pre :: proc(st: ^Init_State, actor_slot: int, action: Action_State) -> string {
 	ud := action_unit_desig(st, actor_slot)
 	defer delete(ud)
 	ad := action_desig(st, action)
 	defer delete(ad)
-	return fmt.aprintf("%s tries %s - %s", ud, ad, action_result_name(result))
+	return fmt.aprintf("%s tries %s", ud, ad)
+}
+
+action_result_line :: proc(st: ^Init_State, actor_slot: int, action: Action_State, result: i32) -> string {
+	prefix := action_result_prefix_pre(st, actor_slot, action)
+	defer delete(prefix)
+	return fmt.aprintf("%s - %s", prefix, action_result_name(result))
 }
 
 // ---- Headless command dispatcher ----
@@ -415,11 +453,7 @@ command_validate_actor_side :: proc(
 			out^ = command_reject(.UnknownSide, out)
 			return -1, false
 		}
-		if !st.sides[sidx].ingame {
-			out^ = command_reject(.OutOfTurn, out)
-			return -1, false
-		}
-		if st.sides[sidx].finished_turn {
+		if st.sides[sidx].finished_turn && st.sides[sidx].finished_by_user {
 			out^ = command_reject(.OutOfTurn, out)
 			return -1, false
 		}
@@ -429,11 +463,11 @@ command_validate_actor_side :: proc(
 		}
 	} else {
 		si := int(st.units[actor_slot].side)
-		if si < 0 || si >= len(st.sides) || !st.sides[si].ingame {
+		if si < 0 || si >= len(st.sides) {
 			out^ = command_reject(.OutOfTurn, out)
 			return -1, false
 		}
-		if st.sides[si].finished_turn {
+		if st.sides[si].finished_turn && st.sides[si].finished_by_user {
 			out^ = command_reject(.OutOfTurn, out)
 			return -1, false
 		}
@@ -503,6 +537,14 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		out.actor_pre_transport_id = au.transport_id
 		out.actor_pre_utype = au.utype
 		out.actor_pre_side = au.side
+		// Historical skelconq formats both actor and action descriptions
+		// before execute_action mutates/deletes any referenced units.
+		prefix := action_result_prefix_pre(st, actor_slot, action)
+		n := min(len(prefix), len(out.pre_action_text))
+		copy(out.pre_action_text[:], prefix[:n])
+		out.pre_action_len = n
+		out.pre_action_valid = true
+		delete(prefix)
 		rslt := action_execute(st, actor_slot, action)
 		out.action = action
 		out.result_code = rslt
@@ -563,11 +605,15 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 				if !ok { return out }
 			}
 			st.sides[sidx].finished_turn = true
+			st.sides[sidx].finished_by_user = true
 			out.status = .Accepted
 			return out
 		case "finall":
 			for si := 0; si < len(st.sides); si += 1 {
-				if st.sides[si].id > 0 { st.sides[si].finished_turn = true }
+				if st.sides[si].id > 0 {
+					st.sides[si].finished_turn = true
+					st.sides[si].finished_by_user = true
+				}
 			}
 			out.status = .Accepted
 			return out
@@ -747,8 +793,11 @@ command_execute_named_finish :: proc(st: ^Init_State, cmd: ^Command_State, out: 
 		}
 	}
 	if sidx < 0 || sidx >= len(st.sides) { return command_reject(.UnknownSide, out) }
-	if st.sides[sidx].finished_turn { return command_reject(.OutOfTurn, out) }
+	if st.sides[sidx].finished_turn && st.sides[sidx].finished_by_user {
+		return command_reject(.OutOfTurn, out)
+	}
 	st.sides[sidx].finished_turn = true
+	st.sides[sidx].finished_by_user = true
 	out.status = .Accepted
 	return out^
 }

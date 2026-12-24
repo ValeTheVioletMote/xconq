@@ -1,0 +1,8 @@
+# @game mercurius/tests/fixtures/m6_protection.g
+# @seed 10
+O| (1 1 fire-into 2 4 0 -1)
+F| (1 1 fire-into 2 4 0 -1)
+O| (1 4 fire-at 5 -1)
+F| (1 4 fire-at 5 -1)
+O| (1 7 fire-at 8 -1)
+F| (1 7 fire-at 8 -1)

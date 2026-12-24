@@ -1,0 +1,39 @@
+s1 I 1 (2,2) tries [attack "s2 I 2 (2,3)" 100] - insufficient-acp
+s1 I 1 (2,2) tries [attack "s2 I 2 (2,3)" 100] - action-done
+s1 T 1 (2,2) tries [attack "s2 I 2 (2,3)" 100] - action-done
+s1 T 3 (4,2) tries [attack "s2 T 4 (4,3)" 100] - action-done
+s1 I 5 (6,2) tries [capture "s2 I 6 (6,3)"] - capture-succeeded
+s1 I 9 (10,2) tries [capture "s2 I 10 (10,3)"] - capture-succeeded
+s1 I 1 (2,2) tries [attack "s2 I 2 (2,3)" 100] - action-done
+s1 T 1 (2,2) tries [overrun 2 3 0 100] - overrun-succeeded
+s1 T 1 (2,2) tries [overrun 2 3 0 100] - overrun-succeeded
+s1 T 1 (2,2) tries [overrun 2 3 0 100] - overrun-succeeded
+s1 R 1 (2,2) tries [fire-at "s2 T 2 (2,4)" -1] - action-done
+s1 R 3 (4,2) tries [fire-into 7 4 0 -1] - action-done
+s1 R 5 (8,2) tries [detonate 8 3 0] - action-done
+s1 R 1 (2,2) tries [fire-at "s2 T 2 (2,4)" -1] - action-done
+s1 I 1 (2,2) tries [capture "s2 I 2 (2,3)"] - capture-succeeded
+s1 R 1 (2,2) tries [fire-at "s2 T 2 (4,2)" -1] - fire-blocked
+s1 I 1 (2,2) tries [attack "s2 I 2 (2,3)" 100] - action-done
+s1 T 1 (2,2) tries [overrun 2 3 0 100] - overrun-succeeded
+s1 R 1 (2,2) tries [fire-into 2 4 0 -1] - action-done
+s1 T 1 (2,2) tries [overrun 2 3 0 100] - overrun-succeeded
+s1 R 1 (2,2) tries [fire-into 2 4 0 -1] - action-done
+s1 R 4 (6,2) tries [fire-at "s2 T 5 (6,4)" -1] - action-done
+s1 R 7 (10,2) tries [fire-at "s2 T 8 (10,4)" -1] - action-done
+s1 S 1 (2,2) tries [attack "s2 S 2 (2,3)" 100] - insufficient-ammo
+s1 S 3 (4,2) tries [attack "s2 S 4 (4,4)" 100] - too-far
+s1 S 5 (6,2) tries [attack "s2 S 6 (6,6)" 100] - too-far
+s1 S 7 (8,2) tries [attack "s2 S 8 (8,3)" 100] - insufficient-ammo
+s1 S 9 (10,8) tries [attack "s1 S 9 (10,8)" 100] - action-error
+s1 S 9 (10,8) tries [attack "s1 S 10 (10,9)" 100] - action-error
+s1 S 1 (2,2) tries [fire-into 0 0 0 -1] - fire-into-outside-world
+s1 S 1 (2,2) tries [detonate 6 6 0] - too-far
+s1 S 1 (2,2) tries [overrun 6 6 0 100] - too-far
+s1 S 1 (2,2) tries [overrun 2 3 0 0] - action-error
+s1 I 1 (2,2) tries [attack "s2 I 2 (2,3)" 100] - action-done
+s1 L 1 (2,2) tries [attack "s2 L 2 (2,3)" 100] - action-done
+s1 R 1 (2,2) tries [fire-into 2 4 0 -1] - action-done
+s1 I 1 (2,2) tries [attack "s2 I 2 (2,3)" 100] - action-done
+s1 S 1 (2,2) tries [detonate 2 3 0] - action-done
+s1 T 1 (2,2) tries [attack "s2 T 2 (2,3)" 100] - action-done

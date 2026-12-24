@@ -287,8 +287,13 @@ mv_can_move :: proc(st: ^Init_State, actor_slot, mover_slot: int) -> i32 {
 	if !mv_could_move(st, int(actor.utype), u2) { return RESULT_CANNOT_DO }
 	if !actor.act_present { return RESULT_CANNOT_DO }
 	acp := i32(i_u_prop_int(st, u2, "acp-to-move"))
-	if !action_can_have_enough_acp(st, actor_slot, max(i32(0), acp)) { return RESULT_CANNOT_DO }
-	if !action_has_enough_acp(st, actor_slot, max(i32(0), acp)) { return RESULT_NO_ACP }
+	acpextra: i32 = 0
+	if cm_retreating && actor_slot == mover_slot && cm_retreating_from != -1 {
+		acpextra = cm_acp_retreat(st, u2, int(cm_retreating_from))
+	}
+	need := max(i32(0), acp - acpextra)
+	if !action_can_have_enough_acp(st, actor_slot, need) { return RESULT_CANNOT_DO }
+	if !action_has_enough_acp(st, actor_slot, need) { return RESULT_NO_ACP }
 	if !ph_has_supply_to_act(st, mover_slot) { return RESULT_NO_MATERIAL }
 	nm := len(st.materials.rows)
 	for m := 0; m < nm; m += 1 {
@@ -1222,8 +1227,7 @@ mv_move_unit :: proc(st: ^Init_State, slot: int, nx, ny: i32) -> i32 {
 	u = &st.units[slot]
 	mv_maybe_track(st, slot)
 	if mv_max_detonate_approach_range(st) >= 0 {
-		// Detonation-on-approach lives with M6; the dispatch is explicit here.
-		mv_detonate_on_approach(st, slot)
+		cm_detonate_on_approach_around(st, slot)
 		if !st.units[slot].alive { return 1 }
 	}
 	u = &st.units[slot]
@@ -1248,41 +1252,7 @@ mv_move_unit :: proc(st: ^Init_State, slot: int, nx, ny: i32) -> i32 {
 }
 
 mv_detonate_on_approach :: proc(st: ^Init_State, slot: int) {
-	// Minimal M6-facing approach detonation mirror.
-	maxr := mv_max_detonate_approach_range(st)
-	if maxr < 0 { return }
-	unit := &st.units[slot]
-	x0 := unit.x
-	y0 := unit.y
-	distmax := min(maxr, st.area.maxdim)
-	y1 := y0 - distmax
-	y2 := y0 + distmax
-	yy := y1
-	for yy <= y2 {
-		if i_between(1, yy, st.area.height - 2) {
-			x1 := x0 - (yy < y0 ? (yy - y1) : distmax)
-			x2 := x0 + (yy > y0 ? (y2 - yy) : distmax)
-			xx := x1
-			for xx <= x2 {
-				if i_in_area(st, xx, yy) {
-					wx := i_wrapx(st, xx)
-					dist := i_distance(st, x0, y0, wx, yy)
-					cur := i_stack_at(st, wx, yy)
-					for cur >= 0 {
-						next := int(st.units[cur].nexthere)
-						u2 := &st.units[cur]
-						if int(u2.side) != int(unit.side) &&
-							dist <= itable_get(st, "detonate-on-approach-range", int(u2.utype), int(unit.utype)) {
-							ph_detonate_unit(st, cur)
-						}
-						cur = next
-					}
-				}
-				xx += 1
-			}
-		}
-		yy += 1
-	}
+	cm_detonate_on_approach_around(st, slot)
 }
 
 mv_side_thinks_type_can_occupy_cell :: proc(st: ^Init_State, side_slot: int, u: int, x, y: i32) -> bool {
@@ -1390,6 +1360,11 @@ mv_check_move :: proc(st: ^Init_State, actor_slot, mover_slot: int, x, y, z: i32
 	oy := mover.y
 	oz := mover.z
 	acpavail := actor.acp
+	acpextra: i32 = 0
+	if cm_retreating && actor_slot == mover_slot && cm_retreating_from != -1 {
+		acpextra = cm_acp_retreat(st, u2, int(cm_retreating_from))
+		acpavail += acpextra
+	}
 	if !i_inside_area(st, x, y) && i_u_prop_int(st, u2, "mp-to-leave-world") < 0 {
 		return RESULT_MOVE_CANNOT_LEAVE_WORLD
 	}
@@ -1417,6 +1392,7 @@ mv_check_move :: proc(st: ^Init_State, actor_slot, mover_slot: int, x, y, z: i32
 	mover.y = save_y
 	mover.z = save_z
 	speed := mv_unit_speed(st, mover_slot, x, y)
+	totcost = max(0, totcost - (acpextra * speed) / 100)
 	if speed == 0 && !(ox == x && oy == y && oz == z) {
 		return RESULT_CANNOT_DO
 	}

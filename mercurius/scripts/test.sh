@@ -136,6 +136,32 @@ diff -u "$tmp/m5_oracle_actions.txt" "$tmp/m5_native_actions.txt"
 "$bin" oracle-trace mercurius/tests/traces/m5_path_mixed.ftrace > "$tmp/m5_path_b.txt"
 cmp "$tmp/m5_path_a.txt" "$tmp/m5_path_b.txt"
 
+echo "== M6 combat actions, model semantics, tasks, and state effects =="
+: > "$tmp/m6_oracle_actions.txt"
+: > "$tmp/m6_native_actions.txt"
+for trace_file in mercurius/tests/traces/m6_*.ftrace; do
+  trace=$(basename "$trace_file" .ftrace)
+  "$bin" trace-check "$trace_file" | grep -q 'oracle='
+  "$bin" oracle-trace "$trace_file" > "$tmp/m6_one_oracle.txt"
+  grep ' tries ' "$tmp/m6_one_oracle.txt" >> "$tmp/m6_oracle_actions.txt" || true
+  game=$(sed -n 's/^# @game //p' "$trace_file" | head -1)
+  module=$(sed -n 's/^# @module //p' "$trace_file" | head -1)
+  seed=$(sed -n 's/^# @seed //p' "$trace_file" | head -1)
+  sed -n 's/^F|//p' "$trace_file" | sed 's/^[[:space:]]*//' > "$tmp/m6_native_script.txt"
+  if [ -n "$game" ]; then
+    "$bin" run-script --game "$game" --seed "$seed" --script "$tmp/m6_native_script.txt"       > "$tmp/m6_one_native.txt"
+  else
+    "$bin" run-script --module "$module" --seed "$seed" --script "$tmp/m6_native_script.txt"       > "$tmp/m6_one_native.txt"
+  fi
+  grep ' tries ' "$tmp/m6_one_native.txt" >> "$tmp/m6_native_actions.txt" || true
+done
+diff -u mercurius/tests/golden/m6_actions.txt "$tmp/m6_oracle_actions.txt"
+diff -u "$tmp/m6_oracle_actions.txt" "$tmp/m6_native_actions.txt"
+
+"$bin" run-script --game mercurius/tests/fixtures/m6_miss.g --seed 12345   --script <(printf '(1 1 attack 2 100)\n') > "$tmp/m6_replay_a.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m6_miss.g --seed 12345   --script <(printf '(1 1 attack 2 100)\n') > "$tmp/m6_replay_b.txt"
+cmp "$tmp/m6_replay_a.txt" "$tmp/m6_replay_b.txt"
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -164,4 +190,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M5 verification lane passed"
+echo "OK: Mercurius M0-M6 verification lane passed"

@@ -294,7 +294,8 @@ ph_side_has_ai :: proc(st: ^Init_State, side_slot: int) -> bool {
 
 ph_task_handler_implemented :: proc(kind: i32) -> bool {
 	#partial switch Task_Index(kind) {
-	case .None, .Move_Dir, .Move_To, .Occupy, .Pickup, .Sentry:
+	case .None, .Capture, .Hit_Pos, .Hit_Unit, .Move_Dir, .Move_To,
+		.Occupy, .Pickup, .Sentry:
 		return true
 	case:
 		return false
@@ -309,6 +310,12 @@ ph_task_execute_dispatch :: proc(st: ^Init_State, slot: int, task: ^Task_State) 
 	#partial switch Task_Index(task.kind) {
 	case .None:
 		return .Complete
+	case .Capture:
+		return cm_do_capture_task(st, slot, task)
+	case .Hit_Pos:
+		return cm_do_hit_position_task(st, slot, task)
+	case .Hit_Unit:
+		return cm_do_hit_unit_task(st, slot, task)
 	case .Move_Dir:
 		return mv_do_move_dir_task(st, slot, task)
 	case .Move_To:
