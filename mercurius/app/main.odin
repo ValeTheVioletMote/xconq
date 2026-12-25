@@ -26,7 +26,11 @@ usage :: proc() {
 	fmt.println("  xconq state-projection --module NAME --side ID [--lib DIR]")
 	fmt.println("  xconq state-dump-layers --module NAME [--lib DIR]")
 	fmt.println("  xconq state-dump-full --module NAME [--lib DIR]")
-	fmt.println("  xconq run-script --module NAME --script FILE [--lib DIR] [--seed N] [--side-projection ID]")
+	fmt.println("  xconq run-script (--module NAME | --game PATH | --load-save FILE) --script FILE [--lib DIR] [--seed N] [--ai] [--save-out FILE] [--save-root DIR] [--side-projection ID]")
+	fmt.println("  xconq save-state (--module NAME | --game PATH) --out FILE [--lib DIR] [--seed N] [--ai] [--script FILE] [--save-root DIR]")
+	fmt.println("  xconq load-state FILE [--dump-full] [--dump-units] [--side-projection ID] [--save-root DIR]")
+	fmt.println("  xconq import-xcq FILE [--dump-full] [--dump-units] [--side-projection ID] [--save-root DIR]")
+	fmt.println("  xconq export-xcq (--module NAME | --game PATH | --load-save FILE) --out FILE [--lib DIR] [--seed N] [--ai] [--script FILE] [--save-root DIR]")
 	fmt.println("  xconq query-action --module NAME --actor ID --action NAME [--arg N ...] [--seed N]")
 	fmt.println("  xconq query-unit --module NAME --unit ID [--viewer-side ID] [--seed N]")
 	fmt.println("  xconq query-plan --module NAME --unit ID [--seed N]")
@@ -690,6 +694,8 @@ Runtime_CLI_Options :: struct {
 	has_module: bool,
 	game_path:  string,
 	has_game:   bool,
+	load_save:  string,
+	save_root:  string,
 	seed:       u64,
 	allow_ai:   bool,
 }
@@ -724,19 +730,34 @@ parse_runtime_cli :: proc(args: []string, start: int, opts: ^Runtime_CLI_Options
 			opts.seed = parsed
 		case "--ai":
 			opts.allow_ai = true
+		case "--load-save":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return false }
+			opts.load_save = v
+		case "--save-root":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return false }
+			opts.save_root = v
 		case:
 			fmt.eprintf("unknown option: %s\n", args[i])
 			return false
 		}
 	}
-	if opts.has_module == opts.has_game {
-		fmt.eprintln("specify exactly one of --module NAME or --game PATH")
+	modes := 0
+	if opts.has_module { modes += 1 }
+	if opts.has_game { modes += 1 }
+	if len(opts.load_save) > 0 { modes += 1 }
+	if modes != 1 {
+		fmt.eprintln("specify exactly one of --module NAME, --game PATH, or --load-save FILE")
 		return false
 	}
 	return true
 }
 
 init_runtime_cli :: proc(opts: ^Runtime_CLI_Options) -> (engine.Runtime, string) {
+	if len(opts.load_save) > 0 {
+		return engine.runtime_load_file(opts.load_save, opts.save_root)
+	}
 	if opts.has_game {
 		return engine.runtime_init_game_ai(opts.lib_dir, opts.game_path, opts.seed, opts.allow_ai)
 	}
@@ -746,6 +767,7 @@ init_runtime_cli :: proc(opts: ^Runtime_CLI_Options) -> (engine.Runtime, string)
 cmd_run_script :: proc(args: []string) -> int {
 	opts := Runtime_CLI_Options{}
 	script_path := ""
+	save_out := ""
 	dump_units := false
 	dump_full := false
 	projection_side: i32 = -1
@@ -756,14 +778,14 @@ cmd_run_script :: proc(args: []string) -> int {
 			script_path = v
 			continue
 		}
-		if args[i] == "--dump-units" {
-			dump_units = true
+		if args[i] == "--save-out" {
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			save_out = v
 			continue
 		}
-		if args[i] == "--dump-full" {
-			dump_full = true
-			continue
-		}
+		if args[i] == "--dump-units" { dump_units = true; continue }
+		if args[i] == "--dump-full" { dump_full = true; continue }
 		if args[i] == "--ai" { opts.allow_ai = true; continue }
 		if args[i] == "--side-projection" {
 			v, ok := next_flag_value(args, &i, args[i])
@@ -774,8 +796,7 @@ cmd_run_script :: proc(args: []string) -> int {
 			continue
 		}
 		switch args[i] {
-		case "--lib", "--module", "--game", "--seed":
-			// handled by shared parser after extracting --script
+		case "--lib", "--module", "--game", "--seed", "--load-save", "--save-root":
 			if i + 1 >= len(args) {
 				fmt.eprintf("missing value for %s\n", args[i])
 				return 2
@@ -790,11 +811,10 @@ cmd_run_script :: proc(args: []string) -> int {
 		fmt.eprintln("run-script requires --script FILE")
 		return 2
 	}
-	// Rebuild option list without --script for the common parser.
 	filtered := make([dynamic]string, 0, len(args))
 	defer delete(filtered)
 	for i := 2; i < len(args); i += 1 {
-		if args[i] == "--script" {
+		if args[i] == "--script" || args[i] == "--save-out" {
 			i += 1
 			continue
 		}
@@ -815,7 +835,7 @@ cmd_run_script :: proc(args: []string) -> int {
 		fmt.eprintf("runtime init error: %s\n", serr)
 		return 1
 	}
-	outcome_seen := 0
+	last_save_error := ""
 	it := string(data)
 	for raw in strings.split_lines_iterator(&it) {
 		line := strings.trim_space(raw)
@@ -826,7 +846,6 @@ cmd_run_script :: proc(args: []string) -> int {
 		if perr != "" {
 			fmt.printf("error %s\n", perr)
 			engine.command_destroy(&cmd)
-			outcome_seen += 1
 			continue
 		}
 		if out.has_action_line {
@@ -844,11 +863,25 @@ cmd_run_script :: proc(args: []string) -> int {
 		} else {
 			fmt.printf("ok %s\n", cmd.name)
 		}
+		if cmd.verb_kind == .Builtin && cmd.name == "save" {
+			path_to_save := save_out
+			if len(path_to_save) == 0 { path_to_save = "out/mercurius/save.mrcs" }
+			last_save_error = engine.runtime_save_file(&rt, path_to_save, opts.save_root)
+			if last_save_error != "" {
+				fmt.eprintf("save error: %s\n", last_save_error)
+			}
+		}
 		// Mirror the historical post-input run_game loop for pending
 		// task/prepped-action work and turn progression.
 		_ = engine.runtime_run_turn(&rt)
 		engine.command_destroy(&cmd)
-		outcome_seen += 1
+	}
+	if len(save_out) > 0 {
+		last_save_error = engine.runtime_save_file(&rt, save_out, opts.save_root)
+		if last_save_error != "" {
+			fmt.eprintf("save error: %s\n", last_save_error)
+			return 1
+		}
 	}
 	if dump_units {
 		text := engine.runtime_format_units(&rt)
@@ -866,6 +899,254 @@ cmd_run_script :: proc(args: []string) -> int {
 			fmt.eprintf("unknown projection side %d\n", projection_side)
 			return 1
 		}
+		fmt.print(text)
+		delete(text)
+	}
+	return 0
+}
+
+cmd_import_xcq :: proc(args: []string) -> int {
+	path := ""
+	save_root := ""
+	dump_units := false
+	dump_full := false
+	projection_side: i32 = -1
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--save-root":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			save_root = v
+		case "--dump-units": dump_units = true
+		case "--dump-full": dump_full = true
+		case "--side-projection":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			n, nok := strconv.parse_i64(v)
+			if !nok { fmt.eprintf("bad --side-projection value %q\n", v); return 2 }
+			projection_side = i32(n)
+		case:
+			if len(path) != 0 { fmt.eprintf("unexpected argument: %s\n", args[i]); return 2 }
+			path = args[i]
+		}
+	}
+	if len(path) == 0 { fmt.eprintln("import-xcq requires FILE"); return 2 }
+	rt, err := engine.runtime_import_xcq_file(path, save_root)
+	defer engine.runtime_destroy(&rt)
+	if err != "" { fmt.eprintf("import error: %s\n", err); return 1 }
+	if dump_units {
+		text := engine.runtime_format_units(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if dump_full {
+		text := engine.runtime_dump_full(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if projection_side >= 0 {
+		text, ok := engine.runtime_side_projection_text(&rt, projection_side)
+		if !ok { fmt.eprintf("unknown projection side %d\n", projection_side); return 1 }
+		fmt.print(text)
+		delete(text)
+	}
+	return 0
+}
+
+cmd_save_state :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	out_path := ""
+	script_path := ""
+	filtered := make([dynamic]string, 0, len(args))
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--out" {
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			out_path = v
+			continue
+		}
+		if args[i] == "--script" {
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			script_path = v
+			continue
+		}
+		append(&filtered, args[i])
+		if args[i] == "--lib" || args[i] == "--module" || args[i] == "--game" ||
+			args[i] == "--seed" || args[i] == "--save-root" {
+			if i + 1 >= len(args) { fmt.eprintf("missing value for %s\n", args[i]); return 2 }
+			i += 1
+			append(&filtered, args[i])
+		}
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	if len(out_path) == 0 {
+		fmt.eprintln("save-state requires --out FILE")
+		return 2
+	}
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
+	if len(script_path) > 0 {
+		data, rerr := os.read_entire_file(script_path, context.allocator)
+		if rerr != nil {
+			fmt.eprintf("cannot read %s: %s\n", script_path, os.error_string(rerr))
+			return 1
+		}
+		defer delete(data)
+		it := string(data)
+		for raw in strings.split_lines_iterator(&it) {
+			line := strings.trim_space(raw)
+			if len(line) == 0 || strings.has_prefix(line, "#") || strings.has_prefix(line, ";") { continue }
+			out, cmd, perr := engine.runtime_execute_line(&rt, line)
+			if perr != "" {
+				fmt.printf("error %s\n", perr)
+				engine.command_destroy(&cmd)
+				continue
+			}
+			if out.has_action_line {
+				text := engine.runtime_action_line_outcome(&rt, &out)
+				fmt.println(text)
+				delete(text)
+			} else if out.status == .Rejected {
+				fmt.printf("reject %s\n", engine.reject_reason_name(out.reason))
+			} else if cmd.verb_kind == .Task {
+				fmt.printf("task-queued %s\n", cmd.name)
+			} else {
+				fmt.printf("ok %s\n", cmd.name)
+			}
+			_ = engine.runtime_run_turn(&rt)
+			engine.command_destroy(&cmd)
+		}
+	}
+	werr := engine.runtime_save_file(&rt, out_path, opts.save_root)
+	if werr != "" { fmt.eprintf("save error: %s\n", werr); return 1 }
+	fmt.printf("saved %s\n", out_path)
+	return 0
+}
+
+cmd_export_xcq :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	out_path := ""
+	script_path := ""
+	filtered := make([dynamic]string, 0, len(args))
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		if args[i] == "--out" {
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			out_path = v
+			continue
+		}
+		if args[i] == "--script" {
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			script_path = v
+			continue
+		}
+		append(&filtered, args[i])
+		if args[i] == "--lib" || args[i] == "--module" || args[i] == "--game" ||
+			args[i] == "--seed" || args[i] == "--load-save" || args[i] == "--save-root" {
+			if i + 1 >= len(args) {
+				fmt.eprintf("missing value for %s\n", args[i])
+				return 2
+			}
+			i += 1
+			append(&filtered, args[i])
+		}
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	if len(out_path) == 0 {
+		fmt.eprintln("export-xcq requires --out FILE")
+		return 2
+	}
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
+	if len(script_path) > 0 {
+		data, rerr := os.read_entire_file(script_path, context.allocator)
+		if rerr != nil {
+			fmt.eprintf("cannot read %s: %s\n", script_path, os.error_string(rerr))
+			return 1
+		}
+		defer delete(data)
+		it := string(data)
+		for raw in strings.split_lines_iterator(&it) {
+			line := strings.trim_space(raw)
+			if len(line) == 0 || strings.has_prefix(line, "#") || strings.has_prefix(line, ";") { continue }
+			out, cmd, perr := engine.runtime_execute_line(&rt, line)
+			if perr != "" {
+				fmt.printf("error %s\n", perr)
+				engine.command_destroy(&cmd)
+				continue
+			}
+			if out.has_action_line {
+				text := engine.runtime_action_line_outcome(&rt, &out)
+				fmt.println(text)
+				delete(text)
+			} else if out.status == .Rejected {
+				fmt.printf("reject %s\n", engine.reject_reason_name(out.reason))
+			} else if cmd.verb_kind == .Task {
+				fmt.printf("task-queued %s\n", cmd.name)
+			} else {
+				fmt.printf("ok %s\n", cmd.name)
+			}
+			_ = engine.runtime_run_turn(&rt)
+			engine.command_destroy(&cmd)
+		}
+	}
+	werr := engine.xcq_export_file(&rt.st, out_path, opts.save_root)
+	if werr != "" { fmt.eprintf("export error: %s\n", werr); return 1 }
+	fmt.printf("exported %s\n", out_path)
+	return 0
+}
+
+cmd_load_state :: proc(args: []string) -> int {
+	path := ""
+	save_root := ""
+	dump_units := false
+	dump_full := false
+	projection_side: i32 = -1
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--save-root":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			save_root = v
+		case "--dump-units": dump_units = true
+		case "--dump-full": dump_full = true
+		case "--side-projection":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			n, nok := strconv.parse_i64(v)
+			if !nok { fmt.eprintf("bad --side-projection value %q\n", v); return 2 }
+			projection_side = i32(n)
+		case:
+			if len(path) != 0 {
+				fmt.eprintf("unexpected argument: %s\n", args[i])
+				return 2
+			}
+			path = args[i]
+		}
+	}
+	if len(path) == 0 { fmt.eprintln("load-state requires FILE"); return 2 }
+	rt, err := engine.runtime_load_file(path, save_root)
+	defer engine.runtime_destroy(&rt)
+	if err != "" { fmt.eprintf("load error: %s\n", err); return 1 }
+	if dump_units {
+		text := engine.runtime_format_units(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if dump_full {
+		text := engine.runtime_dump_full(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if projection_side >= 0 {
+		text, ok := engine.runtime_side_projection_text(&rt, projection_side)
+		if !ok { fmt.eprintf("unknown projection side %d\n", projection_side); return 1 }
 		fmt.print(text)
 		delete(text)
 	}
@@ -1153,6 +1434,14 @@ main :: proc() {
 		code = cmd_state_dump_full(args)
 	case "run-script":
 		code = cmd_run_script(args)
+	case "save-state":
+		code = cmd_save_state(args)
+	case "load-state":
+		code = cmd_load_state(args)
+	case "export-xcq":
+		code = cmd_export_xcq(args)
+	case "import-xcq":
+		code = cmd_import_xcq(args)
 	case "query-action":
 		code = cmd_query_action(args)
 	case "query-unit":

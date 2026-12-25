@@ -907,18 +907,24 @@ init_type_set_init :: proc(ts: ^I_Type_Set, kind: gdl.Type_Kind) {
 	}
 	for row in int_defaults {
 		idx := len(ts.ints)
-		append(&ts.ints, I_Prop_Int{name = row.name, dflt = row.value})
-		ts.int_index[row.name] = idx
+		pname := strings.clone(row.name)
+		append(&ts.ints, I_Prop_Int{name = pname, dflt = row.value})
+		ts.int_index[pname] = idx
 	}
 	for row in str_defaults {
 		idx := len(ts.strs)
-		append(&ts.strs, I_Prop_Str{name = row.name, dflt = row.value})
-		ts.str_index[row.name] = idx
+		pname := strings.clone(row.name)
+		append(&ts.strs, I_Prop_Str{
+			name = pname,
+			dflt = strings.clone(row.value),
+		})
+		ts.str_index[pname] = idx
 	}
 	for name in lisp_names {
 		idx := len(ts.lisps)
-		append(&ts.lisps, I_Prop_Lisp{name = name})
-		ts.lisp_index[name] = idx
+		pname := strings.clone(name)
+		append(&ts.lisps, I_Prop_Lisp{name = pname})
+		ts.lisp_index[pname] = idx
 	}
 }
 
@@ -1985,14 +1991,20 @@ init_itypes_destroy :: proc(ts: ^I_Type_Set) {
 		if len(r.display_name) > 0 { delete(r.display_name) }
 	}
 	delete(ts.rows)
-	for &p in ts.ints { delete(p.values) }
+	for &p in ts.ints {
+		if len(p.name) > 0 { delete(p.name) }
+		delete(p.values)
+	}
 	delete(ts.ints)
 	for &p in ts.strs {
+		if len(p.name) > 0 { delete(p.name) }
+		if len(p.dflt) > 0 { delete(p.dflt) }
 		for s in p.values { if len(s) > 0 { delete(s) } }
 		delete(p.values)
 	}
 	delete(ts.strs)
 	for &p in ts.lisps {
+		if len(p.name) > 0 { delete(p.name) }
 		for i := 0; i < len(p.values); i += 1 { ival_destroy(&p.values[i]) }
 		delete(p.values)
 	}
@@ -2583,6 +2595,51 @@ i_read_rle :: proc(st: ^Init_State, contents: []I_Val, kind: int, terrain_type: 
 						i_set_raw_wind_at(st, x1, y1, val)
 					case 13:
 						i_set_user_at(st, x1, y1, val)
+					case 14:
+						if side_idx >= 0 && side_idx < len(st.sides) {
+							vi := i_cell_index(st, x1, y1)
+							if vi >= 0 && vi < len(st.sides[side_idx].terrain_view_dates) {
+								st.sides[side_idx].terrain_view_dates[vi] = i16(val)
+							}
+						}
+					case 15:
+						if side_idx >= 0 && side_idx < len(st.sides) &&
+							terrain_type >= 0 && int(terrain_type) < len(st.sides[side_idx].auxterrview) {
+							vi := i_cell_index(st, x1, y1)
+							row := &st.sides[side_idx].auxterrview[int(terrain_type)]
+							if vi >= 0 && vi < len(row^) { row^[vi] = i16(val) }
+						}
+					case 16:
+						if side_idx >= 0 && side_idx < len(st.sides) &&
+							material_id >= 0 && material_id < len(st.sides[side_idx].materialview) {
+							vi := i_cell_index(st, x1, y1)
+							row := &st.sides[side_idx].materialview[material_id]
+							if vi >= 0 && vi < len(row^) { row^[vi] = i16(val) }
+						}
+					case 17:
+						if side_idx >= 0 && side_idx < len(st.sides) &&
+							material_id >= 0 && material_id < len(st.sides[side_idx].materialview_dates) {
+							vi := i_cell_index(st, x1, y1)
+							row := &st.sides[side_idx].materialview_dates[material_id]
+							if vi >= 0 && vi < len(row^) { row^[vi] = i16(val) }
+						}
+					case 18, 19, 20, 21, 22, 23, 24, 25:
+						if side_idx >= 0 && side_idx < len(st.sides) {
+							vi := i_cell_index(st, x1, y1)
+							side := &st.sides[side_idx]
+							arr: ^[dynamic]i16
+							switch kind {
+							case 18: arr = &side.tempview
+							case 19: arr = &side.tempview_date
+							case 20: arr = &side.cloudview
+							case 21: arr = &side.cloudbottomview
+							case 22: arr = &side.cloudheightview
+							case 23: arr = &side.cloudview_date
+							case 24: arr = &side.windview
+							case 25: arr = &side.windview_date
+							}
+							if vi >= 0 && vi < len(arr^) { arr^[vi] = i16(val) }
+						}
 					}
 				}
 				x += 1
@@ -4883,6 +4940,35 @@ i_parse_unit_plan :: proc(st: ^Init_State, slot: int, props: []I_Val) {
 	}
 }
 
+i_parse_saved_action :: proc(form: I_Val) -> (Action_State, bool) {
+	out := Action_State{}
+	if form.kind != .List || len(form.list) < 1 { return out, false }
+	name := ""
+	if form.list[0].kind == .Sym || form.list[0].kind == .Text {
+		name = form.list[0].text
+	} else {
+		return out, false
+	}
+	kind, found := action_lookup(name)
+	if !found { return out, false }
+	out.kind = kind
+	argc := 0
+	if int(kind) >= 0 && int(kind) < len(gdl.ACTION_DEFS) {
+		argc = len(gdl.ACTION_DEFS[kind].argtypes)
+	}
+	for i := 0; i < argc; i += 1 {
+		idx := i + 1
+		if idx < len(form.list) {
+			if n, ok := ival_as_num(form.list[idx]); ok { out.args[i] = i32(n) }
+		}
+	}
+	actee_idx := argc + 1
+	if actee_idx < len(form.list) {
+		if n, ok := ival_as_num(form.list[actee_idx]); ok { out.actee = i32(n) }
+	}
+	return out, true
+}
+
 init_interp_unit_call :: proc(st: ^Init_State, items: []I_Val) {
 	if len(items) == 0 { return }
 	slot := -1
@@ -5018,11 +5104,52 @@ init_interp_unit_call :: proc(st: ^Init_State, items: []I_Val) {
 		case "plan":
 			i_parse_unit_plan(st, slot, p.list[1:])
 		case "acp":
+			if !st.units[slot].act_present {
+				st.units[slot].act_present = true
+				minacp := i32(i_u_prop_int(st, int(st.units[slot].utype), "acp-min"))
+				st.units[slot].acp = minacp - 1
+				st.units[slot].initacp = minacp - 1
+			}
 			st.units[slot].acp = numval
-			st.units[slot].act_present = true
 		case "acp0":
+			if !st.units[slot].act_present {
+				st.units[slot].act_present = true
+				minacp := i32(i_u_prop_int(st, int(st.units[slot].utype), "acp-min"))
+				st.units[slot].acp = minacp - 1
+				st.units[slot].initacp = minacp - 1
+			}
 			st.units[slot].initacp = numval
-			st.units[slot].act_present = true
+		case "am":
+			if !st.units[slot].act_present {
+				st.units[slot].act_present = true
+				minacp := i32(i_u_prop_int(st, int(st.units[slot].utype), "acp-min"))
+				st.units[slot].acp = minacp - 1
+				st.units[slot].initacp = minacp - 1
+			}
+			st.units[slot].actualmoves = numval
+		case "a":
+			if !st.units[slot].act_present {
+				st.units[slot].act_present = true
+				minacp := i32(i_u_prop_int(st, int(st.units[slot].utype), "acp-min"))
+				st.units[slot].acp = minacp - 1
+				st.units[slot].initacp = minacp - 1
+			}
+			if len(p.list) > 1 {
+				if act, aok := i_parse_saved_action(p.list[1]); aok {
+					st.units[slot].nextaction = act
+				}
+			}
+		case "curadvance":
+			st.units[slot].curadvance = numval
+			if n, nok := ival_as_num(raw); nok { st.units[slot].curadvance = i32(n) }
+		case "population":
+			if n, nok := ival_as_num(raw); nok { st.units[slot].population = n }
+		case "production":
+			i_side_parse_treasury_values(st, &st.units[slot].production, p.list[1:])
+		case "cp-stash":
+			if n, nok := ival_as_num(raw); nok { st.units[slot].cp_stash = n }
+		case "creation-id":
+			st.units[slot].creation_id = numval
 		case "m":
 			i_side_parse_treasury_values(st, &st.units[slot].supply, p.list[1:])
 		}
@@ -6043,17 +6170,13 @@ i_patch_object_references :: proc(st: ^Init_State) {
 			}
 		}
 		if i_hu_completed(st, idx) {
-			if !u.act_present {
+			if !u.act_present && i_can_be_actor(st, idx) {
 				u.act_present = true
 				ut := int(u.utype)
 				acp_def := i32(i_u_prop_int(st, ut, "acp-per-turn"))
-				acp_min := i32(i_u_prop_int(st, ut, "acp-min"))
-				if acp_def < acp_min { acp_def = acp_min }
-				u.acp = acp_def if acp_def < i32(i_u_prop_int(st, ut, "acp-min")) else u.acp
-				// init_unit_actorstate(TRUE) sets min-1, then restore clamps.
 				u.acp = acp_def
 				u.initacp = acp_def
-			} else {
+			} else if u.act_present {
 				ut := int(u.utype)
 				minacp := i32(i_u_prop_int(st, ut, "acp-min"))
 				acpdef := i32(i_u_prop_int(st, ut, "acp-per-turn"))

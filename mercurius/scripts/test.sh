@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0-M11 verification lane: build Odin app, run package tests, inventory golden,
+# M0-M12 verification lane: build Odin app, run package tests, inventory golden,
 # historical oracle init/trace/full-state goldens, AI parity lanes, and the SDL3
 # headless/X11 platform spike.
 set -euo pipefail
@@ -392,6 +392,171 @@ cmp "$tmp/m11_replay_o1.txt" "$tmp/m11_replay_o2.txt"
   --script <(printf '(1 1 finall)\n(1 1 finall)\n') --dump-full > "$tmp/m11_replay_n2.txt"
 cmp "$tmp/m11_replay_n1.txt" "$tmp/m11_replay_n2.txt"
 
+echo "== M12 persistence, replay, and historical save compatibility =="
+: > "$tmp/m12_empty.txt"
+
+# Native save->load->save byte equality, checkpoint/replay continuation, and
+# full-state durability using a representative AI/fog/transport module.
+sed -n 's/^F|//p' mercurius/tests/traces/m11_galaxy.ftrace \
+  | sed 's/^[[:space:]]*//' > "$tmp/m12_galaxy_script.txt"
+head -n 1 "$tmp/m12_galaxy_script.txt" > "$tmp/m12_galaxy_part1.txt"
+tail -n +2 "$tmp/m12_galaxy_script.txt" > "$tmp/m12_galaxy_part2.txt"
+"$bin" run-script --module galaxy --seed 12345 --ai \
+  --script "$tmp/m12_galaxy_script.txt" --dump-full > "$tmp/m12_galaxy_direct_raw.txt"
+awk '/^geometry/{p=1}p' "$tmp/m12_galaxy_direct_raw.txt" > "$tmp/m12_galaxy_direct.txt"
+
+"$bin" run-script --module galaxy --seed 12345 --ai \
+  --script "$tmp/m12_galaxy_part1.txt" --dump-full \
+  --save-out "$tmp/m12_galaxy_ck.mrcs" > "$tmp/m12_galaxy_part1_raw.txt"
+awk '/^geometry/{p=1}p' "$tmp/m12_galaxy_part1_raw.txt" > "$tmp/m12_galaxy_part1_dump.txt"
+"$bin" load-state "$tmp/m12_galaxy_ck.mrcs" --dump-full > "$tmp/m12_galaxy_load.txt"
+cmp "$tmp/m12_galaxy_part1_dump.txt" "$tmp/m12_galaxy_load.txt"
+"$bin" run-script --load-save "$tmp/m12_galaxy_ck.mrcs" \
+  --script "$tmp/m12_galaxy_part2.txt" --dump-full > "$tmp/m12_galaxy_cont_raw.txt"
+awk '/^geometry/{p=1}p' "$tmp/m12_galaxy_cont_raw.txt" > "$tmp/m12_galaxy_cont.txt"
+cmp "$tmp/m12_galaxy_direct.txt" "$tmp/m12_galaxy_cont.txt"
+"$bin" run-script --load-save "$tmp/m12_galaxy_ck.mrcs" \
+  --script "$tmp/m12_empty.txt" --save-out "$tmp/m12_galaxy_ck2.mrcs" > /dev/null
+cmp "$tmp/m12_galaxy_ck.mrcs" "$tmp/m12_galaxy_ck2.mrcs"
+
+# Mid-turn save of weather/fog views and hidden-side isolation.
+sed -n 's/^F|//p' mercurius/tests/traces/m10_weather_fog.ftrace \
+  | sed 's/^[[:space:]]*//' > "$tmp/m12_weather_script.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m10_weather_fog.g --seed 12345 \
+  --script "$tmp/m12_weather_script.txt" --dump-full --save-out "$tmp/m12_weather.mrcs" \
+  > "$tmp/m12_weather_direct_raw.txt"
+awk '/^geometry/{p=1}p' "$tmp/m12_weather_direct_raw.txt" > "$tmp/m12_weather_direct.txt"
+"$bin" load-state "$tmp/m12_weather.mrcs" --dump-full > "$tmp/m12_weather_load.txt"
+cmp "$tmp/m12_weather_direct.txt" "$tmp/m12_weather_load.txt"
+
+"$bin" state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1 \
+  > "$tmp/m12_vis_direct.txt"
+"$bin" save-state --game mercurius/tests/fixtures/m10_vis_matrix.g \
+  --out "$tmp/m12_vis.mrcs" > /dev/null
+"$bin" load-state "$tmp/m12_vis.mrcs" --side-projection 1 > "$tmp/m12_vis_load.txt"
+cmp "$tmp/m12_vis_direct.txt" "$tmp/m12_vis_load.txt"
+if grep -q 'uid=6 ' "$tmp/m12_vis_load.txt"; then
+  echo "hidden enemy leaked into loaded side 1 projection" >&2
+  exit 1
+fi
+"$bin" load-state "$tmp/m12_vis.mrcs" --side-projection 2 \
+  | grep -q 'uid=6 '
+
+# Malformed, truncated, corrupted-magic, corrupted-checksum, and trailing-byte
+# saves must all be rejected cleanly by the CLI loader.
+python3 - "$tmp/m12_galaxy_ck.mrcs" "$tmp" <<'PY'
+import sys
+src, outdir = sys.argv[1], sys.argv[2]
+data = bytearray(open(src, 'rb').read())
+open(outdir + '/m12_bad_trunc.mrcs', 'wb').write(data[:37])
+bad = bytearray(data); bad[0] = ord('X'); open(outdir + '/m12_bad_magic.mrcs', 'wb').write(bad)
+bad = bytearray(data); bad[-1] ^= 0x5a; open(outdir + '/m12_bad_checksum.mrcs', 'wb').write(bad)
+trail = bytearray(data[:-8]) + bytearray([0]) + bytearray(data[-8:])
+open(outdir + '/m12_bad_trailing.mrcs', 'wb').write(trail)
+PY
+for bad in m12_bad_trunc.mrcs m12_bad_magic.mrcs m12_bad_checksum.mrcs m12_bad_trailing.mrcs; do
+  if "$bin" load-state "$tmp/$bad" > /dev/null 2>&1; then
+    echo "malformed save accepted: $bad" >&2
+    exit 1
+  fi
+done
+
+# Atomic writes and lexical/symlink path containment under --save-root.
+path_root="$tmp/m12_path_root"
+path_out="$tmp/m12_path_outside"
+rm -rf "$path_root" "$path_out"
+mkdir -p "$path_root" "$path_out"
+ln -s "$path_out" "$path_root/link_out"
+mkdir -p "$path_root/sub"
+ln -s "$path_root/sub" "$path_root/link_in"
+printf 'garbage' > "$path_root/atomic.mrcs"
+"$bin" save-state --module duel --out "$path_root/atomic.mrcs" \
+  --save-root "$path_root" > /dev/null
+"$bin" load-state "$path_root/atomic.mrcs" --save-root "$path_root" --dump-full \
+  | grep -q '^geometry 20 20 '
+if find "$path_root" -maxdepth 1 -name '*.tmp.*' | grep -q .; then
+  echo "save left a temporary file behind" >&2
+  exit 1
+fi
+"$bin" save-state --module duel --out "$path_root/link_in/file.mrcs" \
+  --save-root "$path_root" > /dev/null
+if "$bin" save-state --module duel --out "$path_root/../m12_escape.mrcs" \
+    --save-root "$path_root" > /dev/null 2>&1; then
+  echo "save escaped save root via .." >&2
+  exit 1
+fi
+if "$bin" save-state --module duel --out "$path_root/link_out/file.mrcs" \
+    --save-root "$path_root" > /dev/null 2>&1; then
+  echo "save escaped save root via symlink" >&2
+  exit 1
+fi
+if "$bin" save-state --module duel --out "../m12_escape2.mrcs" \
+    > /dev/null 2>&1; then
+  echo "save accepted raw .. path without save root" >&2
+  exit 1
+fi
+rm -rf "$path_root" "$path_out"
+
+# Historical oracle save import parity across representative modules.
+for trace in m9_event m10_forest m10_weather_fog m11_defense m11_fantasy \
+  m11_fog m11_galaxy m11_resign; do
+  trace_file="mercurius/tests/traces/$trace.ftrace"
+  "$bin" oracle-trace "$trace_file" > "$tmp/m12_${trace}_oracle.txt"
+  sed -n '/^\[state\]$/,$p' "$tmp/m12_${trace}_oracle.txt" | tail -n +2 \
+    > "$tmp/m12_${trace}.xcq"
+  "$bin" import-xcq "$tmp/m12_${trace}.xcq" --dump-full \
+    > "$tmp/m12_${trace}_native.txt"
+  if ! python3 mercurius/scripts/compare_full_state.py \
+      "$tmp/m12_${trace}_oracle.txt" "$tmp/m12_${trace}_native.txt" \
+      > "$tmp/m12_${trace}_cmp.txt"; then
+    echo "xcq import mismatch for $trace" >&2
+    cat "$tmp/m12_${trace}_cmp.txt" >&2
+    exit 1
+  fi
+  grep -qx 'MATCH' "$tmp/m12_${trace}_cmp.txt"
+done
+
+# Native .xcq export reimports to exact native full-state parity.
+"$bin" export-xcq --module galaxy --seed 12345 --ai \
+  --script "$tmp/m12_galaxy_script.txt" --out "$tmp/m12_galaxy_export.xcq" > /dev/null
+"$bin" import-xcq "$tmp/m12_galaxy_export.xcq" --dump-full \
+  > "$tmp/m12_galaxy_export_import.txt"
+cmp "$tmp/m12_galaxy_direct.txt" "$tmp/m12_galaxy_export_import.txt"
+"$bin" export-xcq --game mercurius/tests/fixtures/m10_weather_fog.g --seed 12345 \
+  --script "$tmp/m12_weather_script.txt" --out "$tmp/m12_weather_export.xcq" > /dev/null
+"$bin" import-xcq "$tmp/m12_weather_export.xcq" --dump-full \
+  > "$tmp/m12_weather_export_import.txt"
+cmp "$tmp/m12_weather_direct.txt" "$tmp/m12_weather_export_import.txt"
+
+# Oracle reload smoke for the native .xcq exporter (the historical writer/loader
+# has documented view-date/player/event normalization on reload).
+if [ -x out/mercurius/oracle/build/kernel/skelconq ]; then
+  m12_oracle_home="$tmp/m12_oracle_home"
+  rm -rf "$m12_oracle_home"
+  mkdir -p "$m12_oracle_home"
+  set +e
+  HOME="$m12_oracle_home" XCONQHOME="$m12_oracle_home" \
+    out/mercurius/oracle/build/kernel/skelconq -w -R 12345 -noai -r -h 1 \
+    -f "$tmp/m12_galaxy_export.xcq" -L "$repo_root/lib" \
+    > "$tmp/m12_oracle_load.txt" 2> "$tmp/m12_oracle_load.err" <<'EOF'
+save
+quit
+EOF
+  oracle_rc=$?
+  set -e
+  if [ "$oracle_rc" -ne 0 ]; then
+    echo "historical oracle failed to reload exported .xcq" >&2
+    cat "$tmp/m12_oracle_load.err" >&2
+    exit 1
+  fi
+  oracle_saved=$(find "$m12_oracle_home" -maxdepth 1 -name '*.xcq' | head -n 1)
+  if [ -z "$oracle_saved" ] || ! grep -q '^(game-module "galaxy"' "$oracle_saved"; then
+    echo "historical oracle did not resave exported .xcq" >&2
+    exit 1
+  fi
+  rm -rf "$m12_oracle_home"
+fi
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -420,4 +585,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M11 verification lane passed"
+echo "OK: Mercurius M0-M12 verification lane passed"

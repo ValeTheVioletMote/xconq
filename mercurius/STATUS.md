@@ -96,6 +96,38 @@ Branch: `mercurius`
     Windows packaging remains deferred by explicit earlier decision, and full
     load/replay of persisted saves is M12.
 
+- **M12 — Persistence, replay, and historical save compatibility:**
+  - Added native versioned full-state save codec (`MRCSAVE` v1) covering all
+    world layers, types/tables/globals, sides, units, actor/plan/task state,
+    scorekeepers, doctrines, agreements, RNG, history, AI snapshots/runtime
+    state, command log, and runtime priority/cursor fields, with bounded
+    counts/depth, trailing checksum verification, and malformed/trailing-byte
+    rejection.
+  - Added atomic save writes (temp + fsync + rename), deterministic save/load
+    bytes, path canonicalization/symlink containment under `--save-root`, path
+    traversal rejection, and CLI `save-state`/`load-state`/`run-script
+    --save-out/--load-save`.
+  - Added historical `.xcq` importer: parses GDL save forms, normalizes
+    compressed table wildcard/type/value tokens and legacy unit-view shapes,
+    restores side views/unit views/material/weather layers, AI snapshots, side
+    advantages/doctrines/scores, history/past units, and skips synthesis,
+    turn-start, and the synthetic `game-saved` event. Oracle save imports match
+    full-state dumps for duel/fantasy/fog/defense/resign/forest/event/galaxy.
+  - Added native `.xcq` exporter (uncompressed space-separated GDL accepted by
+    both native import and historical `read.c`) with CLI `export-xcq`; native
+    export→import reproduces exact full-state dumps across duel/fantasy/weather/
+    galaxy and oracle reload smoke succeeds with documented reload
+    normalizations (view-date refresh, player defaults, log-start/restart
+    events).
+  - Added 5 leak-checked M12 engine tests (54 engine tests total) covering
+    save/load/save byte+dump equality, mid-turn/mid-action checkpoint
+    continuation, malformed/truncated/fuzz/checksum rejection, atomic writes,
+    path/symlink containment, fog/hidden-side save isolation, and `.xcq`
+    import/export parity; added the M12 verification lane to `test.sh`.
+  - AppImage packaging and smoke updated for the M12 preview badge; Windows
+    packaging remains deferred, and M13 (server-authoritative networking) is
+    next.
+
 - **M10 — Per-side visibility, fog, and view projection:**
   - Completed exact historical visibility semantics against untouched
     `kernel/side.c`/`kernel/unit.c`: people-see chance/config branch on visible
@@ -322,9 +354,8 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M12 persistence, replay, and historical save compatibility: versioned
-full-state Odin saves for all world/unit/side/action/task/plan/scorekeeper/RNG/
-history/AI state, deterministic checkpoints/replay through one command pipeline,
-historical `.xcq` GDL import/export adapter with documented normalization,
-score/statistics persistence, atomic malformed-save rejection, and path
-containment.
+Begin M13 server-authoritative networking and headless deployment: versioned
+protocol/codec for commands/actions/tasks/plans/setup/turns, server-side rule/
+fog validation, setup side/player assignment and AI integration, reconnect/
+resume, deterministic snapshots/deltas, headless `--server`, and loopback smoke
+tests.

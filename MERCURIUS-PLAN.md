@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 Branch: `mercurius` (created from `remaster` at `2a6674d`)
-Status: **implementation in progress; M0–M11 complete and verified on branch `mercurius`**
+Status: **implementation in progress; M0–M12 complete and verified on branch `mercurius`**
 
 ## 1. Goal and constraints
 
@@ -313,7 +313,7 @@ alive before rules grow sideways.
   parity.
 
 ### M12 — Persistence, replay, and historical save compatibility
-- **Status:** `[ ]` **Depends:** M3, M9, M10
+- **Status:** `[x]` **Depends:** M3, M9, M10
 - **Work:** Version full-state Odin saves for all world/unit/side/action/task/
   plan/scorekeeper/RNG/history state; deterministic checkpoints/replay through
   one command pipeline; historical `.xcq` GDL import/export adapter matching

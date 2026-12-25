@@ -43,7 +43,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M11 progress-preview window (Esc/close quits, F1 toggles
+The AppImage opens the Mercurius M12 progress-preview window (Esc/close quits, F1 toggles
 details). `--cli` dispatches the bundled headless CLI:
 
 ```sh
@@ -66,8 +66,12 @@ out/mercurius/bin/xconq oracle-trace mercurius/tests/traces/combat.ftrace
 out/mercurius/bin/xconq gdl-parse lib/duel.g
 out/mercurius/bin/xconq gdl-check --lib lib
 out/mercurius/bin/xconq gdl-model --module duel --state
-out/mercurius/bin/xconq run-script --module duel --script FILE [--dump-units] [--ai]
+out/mercurius/bin/xconq run-script --module duel --script FILE [--dump-units] [--ai] [--save-out FILE] [--load-save FILE]
 out/mercurius/bin/xconq run-script --game mercurius/tests/fixtures/m5_path.g --script FILE [--dump-units] [--ai] [--side-projection SIDE]
+out/mercurius/bin/xconq save-state --module duel --out FILE [--script FILE] [--save-root DIR]
+out/mercurius/bin/xconq load-state FILE [--dump-full] [--dump-units] [--side-projection SIDE] [--save-root DIR]
+out/mercurius/bin/xconq import-xcq historical_file.xcq [--dump-full] [--side-projection SIDE] [--save-root DIR]
+out/mercurius/bin/xconq export-xcq --module duel --out FILE [--load-save FILE] [--save-root DIR]
 out/mercurius/bin/xconq state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
 out/mercurius/bin/xconq state-snapshot --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
 out/mercurius/bin/xconq query-action --module duel --actor 1 --action none
@@ -91,3 +95,21 @@ properties, 115 globals) and assigns each to a Mercurius milestone.
   historical temp save `filename`, host paths, and banners/progress output.
   Unknown save fields are preserved. Full canonical GDL formatting arrives with
   the M2 parser.
+
+## Persistence and historical saves
+
+`save-state`/`load-state` and `run-script --save-out`/`--load-save` use the
+versioned deterministic native `MRCSAVE` v1 container (full world/side/unit/
+actor/plan/task/scorekeeper/RNG/history/AI state plus runtime cursors, trailing
+checksum, bounded decoding, atomic temp+fsync+rename writes, and canonical
+path/symlink containment under `--save-root`).
+
+`import-xcq` accepts historical `.xcq` GDL saves, including compressed table
+tokens and legacy unit-view shapes, without re-running synthesis or turn-start.
+`export-xcq` emits uncompressed space-separated `.xcq` GDL accepted by both the
+native importer and historical `read.c`. Documented normalizations: transient
+fields (`elapsed-real-time`, `zz-run-serial-number`, `run-serial-number`,
+`filename`), the synthetic `game-saved` event, and historical writer
+concatenated-token quirks. Historical oracle reload additionally refreshes some
+view dates, default players, and log-start/restart events; native `.xcq`
+export/reimport is exact.
