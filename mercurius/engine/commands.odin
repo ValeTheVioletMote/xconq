@@ -184,6 +184,9 @@ Reject_Reason :: enum u8 {
 	NoActor,
 	NoPlan,
 	ActionResultRejected,
+	Unauthorized,
+	NotHost,
+	SetupClosed,
 	Internal,
 }
 
@@ -834,6 +837,9 @@ reject_reason_name :: proc(r: Reject_Reason) -> string {
 	case .NoActor: return "no-actor"
 	case .NoPlan: return "no-plan"
 	case .ActionResultRejected: return "action-result-rejected"
+	case .Unauthorized: return "unauthorized"
+	case .NotHost: return "not-host"
+	case .SetupClosed: return "setup-closed"
 	case .Internal: return "internal"
 	}
 	return "unknown"

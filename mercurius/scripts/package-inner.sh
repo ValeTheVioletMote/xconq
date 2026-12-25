@@ -118,8 +118,9 @@ cat > "$appdir/usr/share/metainfo/xconq-mercurius.appdata.xml" <<'APPDATA_EOF'
     This build demonstrates the pinned Odin toolchain, SDL3/software
     framebuffer platform layer, historical initialization, command framework,
     oracle-parity movement/transport/ZOC rules, combat, economy/production/
-    construction/research/supply, and turn lifecycle/world simulation;
-    plans, doctrines, agreements, scorekeepers, and setup are next.</p>
+    construction/research/supply, turn lifecycle/world simulation, plans,
+    doctrines, scorekeepers, persistence/historical save compatibility, and
+    authoritative headless server networking are implemented.</p>
   </description>
   <launchable type="desktop-id">xconq-mercurius.desktop</launchable>
 </component>
@@ -167,6 +168,29 @@ mkdir -p "$packed_extract"
 SDL_VIDEODRIVER=dummy timeout -k 1 15 \
   "$packed_extract/squashfs-root/AppRun" --frames 1 \
   --screenshot /tmp/mercurius-packed-extract-smoke.ppm | grep -q 'Mercurius preview OK'
+
+# M13 headless server/client loopback smoke from the extracted AppImage.
+net_log=/tmp/mercurius-packed-net.log
+rm -f "$net_log"
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli --server --module duel \
+  --seed 12345 --port 0 --bind 127.0.0.1 --max-requests 3 \
+  > "$net_log" 2>&1 &
+net_pid=$!
+net_port=""
+for _ in $(seq 1 200); do
+  if grep -q 'MRCNET server listening' "$net_log"; then break; fi
+  sleep 0.05
+done
+net_port=$(sed -n 's/.* port=\([0-9]*\).*/\1/p' "$net_log" | head -1)
+[ -n "$net_port" ] || { echo "packed server did not listen" >&2; cat "$net_log" >&2; exit 1; }
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 10 \
+  "$packed_extract/squashfs-root/AppRun" --cli client --port "$net_port" \
+  --name Packed --side 1 --command '(1 1 fin)' \
+  > /tmp/mercurius-packed-net-client.txt 2>&1
+grep -q '^ok fin$' /tmp/mercurius-packed-net-client.txt
+wait "$net_pid" || true
+grep -q 'MRCNET server shutdown' "$net_log"
 rm -rf "$packed_extract"
 
 echo "== Artifact =="

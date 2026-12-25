@@ -12,6 +12,7 @@ mercurius/
   app/         Unified headless CLI (`xconq`)
   engine/      Core version/RNG + typed runtime state and deterministic codec
   gdl/         GDL lexer/parser, module resolver, structural model, generated defs
+  net/         Versioned server-authoritative protocol, headless server, client
   oracle/      Untouched skelconq runner, trace/save/event canonicalization
   trace/       `.ftrace` parser with malformed-input rejection
   ui/          CPU RGBA framebuffer (no window/GPU dependency)
@@ -43,7 +44,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M12 progress-preview window (Esc/close quits, F1 toggles
+The AppImage opens the Mercurius M13 progress-preview window (Esc/close quits, F1 toggles
 details). `--cli` dispatches the bundled headless CLI:
 
 ```sh
@@ -72,6 +73,8 @@ out/mercurius/bin/xconq save-state --module duel --out FILE [--script FILE] [--s
 out/mercurius/bin/xconq load-state FILE [--dump-full] [--dump-units] [--side-projection SIDE] [--save-root DIR]
 out/mercurius/bin/xconq import-xcq historical_file.xcq [--dump-full] [--side-projection SIDE] [--save-root DIR]
 out/mercurius/bin/xconq export-xcq --module duel --out FILE [--load-save FILE] [--save-root DIR]
+out/mercurius/bin/xconq --server --module duel --port N [--bind HOST] [--auth-token T] [--host-token T] [--max-frame N] [--rate-limit N] [--max-clients N] [--max-requests N]
+out/mercurius/bin/xconq client --host HOST --port N [--auth-token T] [--host-token T] [--name NAME] [--side ID] [--resume TOKEN] [--script FILE] [--command LINE] [--snapshot] [--delta-since N --base-snapshot FILE] [--shutdown]
 out/mercurius/bin/xconq state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
 out/mercurius/bin/xconq state-snapshot --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
 out/mercurius/bin/xconq query-action --module duel --actor 1 --action none
@@ -113,3 +116,17 @@ fields (`elapsed-real-time`, `zz-run-serial-number`, `run-serial-number`,
 concatenated-token quirks. Historical oracle reload additionally refreshes some
 view dates, default players, and log-start/restart events; native `.xcq`
 export/reimport is exact.
+
+## Authoritative networking and headless server
+
+`--server` starts a headless server with no display requirement. It uses the
+full authoritative engine/rule/fog pipeline for every command; clients send
+typed `MRCNET13` frames (checksummed, size/rate bounded) and never supply trusted
+world state. Sessions authenticate with optional auth/host tokens, own at most
+one side, expose host-only setup (side/player assignment, AI type, start), and
+receive deterministic fog-filtered snapshots and byte deltas with base/target
+hashes. Reconnect uses the session token and preserves side/identity; request
+sequence numbers are idempotent via a bounded reply cache. Shutdown is host-only
+or bounded by `--max-requests`/`--duration-ms`/`--once`; malformed/fuzz frames
+are rejected safely. Loopback deployment uses token auth and these guards;
+internet-facing deployments should add TLS termination at the transport edge.

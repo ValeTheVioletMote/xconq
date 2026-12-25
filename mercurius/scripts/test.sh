@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0-M12 verification lane: build Odin app, run package tests, inventory golden,
+# M0-M13 verification lane: build Odin app, run package tests, inventory golden,
 # historical oracle init/trace/full-state goldens, AI parity lanes, and the SDL3
 # headless/X11 platform spike.
 set -euo pipefail
@@ -25,7 +25,7 @@ run_in_container() {
 echo "== Odin package tests =="
 run_in_container '
   set -euo pipefail
-  for pkg in gdl engine trace ui oracle; do
+  for pkg in gdl engine trace ui oracle net; do
     echo "-- odin test mercurius/$pkg"
     out/odin/odin test "mercurius/$pkg" -collection:mercurius=mercurius \
       -define:ODIN_TEST_THREADS=1
@@ -557,6 +557,231 @@ EOF
   rm -rf "$m12_oracle_home"
 fi
 
+echo "== M13 server-authoritative networking and headless deployment =="
+unset DISPLAY WAYLAND_DISPLAY || true
+m13_dir="$tmp/m13_net"
+rm -rf "$m13_dir"
+mkdir -p "$m13_dir"
+m13_pid=""
+m13_port=""
+cleanup_m13() {
+  if [ -n "${m13_pid:-}" ]; then
+    kill "$m13_pid" 2>/dev/null || true
+    wait "$m13_pid" 2>/dev/null || true
+    m13_pid=""
+  fi
+}
+trap cleanup_m13 EXIT
+start_m13_server() {
+  local log="$1"
+  shift
+  rm -f "$log"
+  env -u DISPLAY -u WAYLAND_DISPLAY "$bin" --server "$@" > "$log" 2>&1 &
+  m13_pid=$!
+  local i
+  for i in $(seq 1 300); do
+    if grep -q 'MRCNET server listening' "$log"; then break; fi
+    if ! kill -0 "$m13_pid" 2>/dev/null; then
+      echo "M13 server exited before listening" >&2
+      cat "$log" >&2 || true
+      exit 1
+    fi
+    sleep 0.02
+  done
+  grep -q 'MRCNET server listening' "$log"
+  m13_port=$(sed -n 's/.* port=\([0-9]*\).*/\1/p' "$log" | head -1)
+  test -n "$m13_port"
+}
+wait_m13_server() {
+  if [ -n "${m13_pid:-}" ]; then
+    wait "$m13_pid" || true
+    m13_pid=""
+  fi
+}
+
+# Multi-command trace through authenticated loopback server matches the native
+# single-player command pipeline output exactly.
+printf '(1 1 move 10 8 0)\n(1 1 fin)\n' > "$m13_dir/script.txt"
+"$bin" run-script --module duel --seed 12345 --script "$m13_dir/script.txt" \
+  > "$m13_dir/direct.txt"
+
+start_m13_server "$m13_dir/server1.log" --module duel --seed 12345 \
+  --port 0 --bind 127.0.0.1 --auth-token mrc-auth --host-token mrc-host \
+  --rate-limit 500 --max-clients 8
+port1="$m13_port"
+if "$bin" client --port "$port1" --auth-token wrong --command '(1 1 fin)' \
+  > "$m13_dir/bad_auth.txt" 2>&1; then
+  echo "wrong auth token unexpectedly accepted" >&2
+  exit 1
+fi
+grep -q 'unauthenticated' "$m13_dir/bad_auth.txt"
+
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --name Alice --side 1 --token-out "$m13_dir/alice.tok" > /dev/null
+alice_tok=$(cat "$m13_dir/alice.tok")
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$alice_tok" --script "$m13_dir/script.txt" \
+  > "$m13_dir/client.txt"
+cmp "$m13_dir/direct.txt" "$m13_dir/client.txt"
+
+# Reconnect resumes side/identity and can continue on the next turn.
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$alice_tok" --command '(1 1 task sentry 1)' \
+  | grep -q '^task-queued sentry$'
+
+# Deterministic fog-filtered snapshot and delta reconstruction.
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$alice_tok" --snapshot --snapshot-out "$m13_dir/base.bin" \
+  --verbose > "$m13_dir/base.txt" 2> "$m13_dir/base.err"
+grep -q 'snapshot side=1 version=' "$m13_dir/base.err"
+base_ver=$(sed -n 's/.*snapshot side=1 version=\([0-9]*\).*/\1/p' "$m13_dir/base.err" | head -1)
+test -n "$base_ver"
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$alice_tok" --command '(1 1 fin)' > /dev/null
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$alice_tok" --delta-since "$base_ver" \
+  --base-snapshot "$m13_dir/base.bin" --snapshot-out "$m13_dir/delta.bin" \
+  --verbose > /dev/null 2> "$m13_dir/delta.err"
+grep -q 'full=false' "$m13_dir/delta.err"
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$alice_tok" --snapshot --snapshot-out "$m13_dir/full.bin" \
+  --verbose > /dev/null 2> "$m13_dir/full.err"
+cmp "$m13_dir/delta.bin" "$m13_dir/full.bin"
+
+# Wrong host token cannot start the game or shut it down.
+if "$bin" client --port "$port1" --auth-token mrc-auth --name Bob \
+  --start > "$m13_dir/not_host.txt" 2>&1; then
+  echo "non-host start unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'not-host' "$m13_dir/not_host.txt"
+
+"$bin" client --port "$port1" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$alice_tok" --shutdown > /dev/null
+wait_m13_server
+grep -q 'MRCNET server shutdown' "$m13_dir/server1.log"
+m13_pid=""
+m13_port=""
+
+# Fog canaries, cross-side denial, forged side and out-of-turn rejection over
+# the network; side snapshots must exactly match direct side projections.
+"$bin" state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1 \
+  > "$m13_dir/direct_side1.txt"
+"$bin" state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 2 \
+  > "$m13_dir/direct_side2.txt"
+start_m13_server "$m13_dir/server2.log" \
+  --game mercurius/tests/fixtures/m10_vis_matrix.g --seed 12345 \
+  --port 0 --bind 127.0.0.1 --auth-token mrc-auth --host-token mrc-host
+port2="$m13_port"
+"$bin" client --port "$port2" --auth-token mrc-auth --host-token mrc-host \
+  --name Alice --side 1 --token-out "$m13_dir/bob_alice.tok" > /dev/null
+bob_alice_tok=$(cat "$m13_dir/bob_alice.tok")
+"$bin" client --port "$port2" --auth-token mrc-auth --name Bob --side 2 \
+  --token-out "$m13_dir/bob.tok" > /dev/null
+bob_tok=$(cat "$m13_dir/bob.tok")
+"$bin" client --port "$port2" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$bob_alice_tok" --snapshot > "$m13_dir/net_side1.txt"
+cmp "$m13_dir/direct_side1.txt" "$m13_dir/net_side1.txt"
+! grep -q 'uid=6 ' "$m13_dir/net_side1.txt"
+"$bin" client --port "$port2" --auth-token mrc-auth --resume "$bob_tok" \
+  --snapshot > "$m13_dir/net_side2.txt"
+cmp "$m13_dir/direct_side2.txt" "$m13_dir/net_side2.txt"
+grep -q 'uid=6 ' "$m13_dir/net_side2.txt"
+if "$bin" client --port "$port2" --auth-token mrc-auth --resume "$bob_tok" \
+  --snapshot-side 1 --snapshot > "$m13_dir/cross.txt" 2>&1; then
+  echo "non-host cross-side snapshot unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'forbidden' "$m13_dir/cross.txt"
+"$bin" client --port "$port2" --auth-token mrc-auth --resume "$bob_tok" \
+  --command '(1 1 move 10 8 0)' | grep -q '^reject unauthorized$'
+"$bin" client --port "$port2" --auth-token mrc-auth --resume "$bob_tok" \
+  --command '(2 2 fin)' | grep -q '^reject out-of-turn$'
+"$bin" client --port "$port2" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$bob_alice_tok" --command '(1 1 fin)' | grep -q '^ok fin$'
+"$bin" client --port "$port2" --auth-token mrc-auth --host-token mrc-host \
+  --resume "$bob_alice_tok" --shutdown > /dev/null
+wait_m13_server
+m13_pid=""
+m13_port=""
+
+# Malformed/fuzz frames, oversized frames, and rate limiting must be rejected
+# without crashing the headless server.
+start_m13_server "$m13_dir/server3.log" --module duel --seed 12345 \
+  --port 0 --bind 127.0.0.1 --auth-token mrc-auth --host-token mrc-host \
+  --max-frame 512 --rate-limit 0
+port3="$m13_port"
+python3 - "$port3" <<'PYFUZZ'
+import socket, struct, sys
+port = int(sys.argv[1])
+MAGIC = b'MRCNET13'
+def fmt(ver, op, flags, seq, plen, payload, good_sum=True):
+    pre = struct.pack('<HHIII', ver, op, flags, seq, plen)
+    h = 14695981039346656037
+    for b in pre + payload:
+        h = ((h ^ b) * 1099511628211) & ((1 << 64) - 1)
+    if not good_sum:
+        h ^= 1
+    return MAGIC + pre + struct.pack('<Q', h) + payload
+def recv_frame(s):
+    hdr = b''
+    while len(hdr) < 32:
+        d = s.recv(32 - len(hdr))
+        if not d:
+            return None
+        hdr += d
+    ver, op, flags, seq, plen = struct.unpack('<HHIII', hdr[8:24])
+    body = b''
+    while len(body) < plen:
+        d = s.recv(plen - len(body))
+        if not d:
+            break
+        body += d
+    return ver, op, flags, seq, body
+def send_case(data, expect_error=False):
+    s = socket.create_connection(('127.0.0.1', port))
+    s.settimeout(2)
+    s.sendall(data)
+    if expect_error:
+        r = recv_frame(s)
+        assert r is not None and r[1] == 3, ('expected error frame', r)
+    s.close()
+send_case(b'MRCN')
+send_case(fmt(1, 1, 0, 2, 3, b'abc', False), True)
+send_case(b'BADMAGIC' + struct.pack('<HHIIIQ', 1, 1, 0, 3, 0, 0), True)
+send_case(fmt(2, 1, 0, 4, 0, b''), True)
+send_case(fmt(1, 99, 0, 4, 0, b''), True)
+send_case(fmt(1, 1, 0, 5, 100000, b''))
+send_case(bytes(range(100)))
+PYFUZZ
+"$bin" client --port "$port3" --auth-token mrc-auth --host-token mrc-host \
+  --name Alive --ping hi | grep -q '^pong nonce=5058867 text=hi '
+long_line=$(python3 -c 'print("(1 " + "x" * 600 + ")")')
+"$bin" client --port "$port3" --auth-token mrc-auth --host-token mrc-host \
+  --name Huge --side 1 --command "$long_line" | grep -q 'reject too-large'
+"$bin" client --port "$port3" --auth-token mrc-auth --host-token mrc-host \
+  --name Host --shutdown > /dev/null
+wait_m13_server
+m13_pid=""
+m13_port=""
+
+start_m13_server "$m13_dir/server4.log" --module duel --seed 12345 \
+  --port 0 --bind 127.0.0.1 --auth-token mrc-auth --host-token mrc-host \
+  --rate-limit 2 --rate-window-ms 60000
+port4="$m13_port"
+printf '(1 1 move 10 8 0)\n(1 1 fin)\n(1 1 move 9 7 0)\n' > "$m13_dir/rate_script.txt"
+"$bin" client --port "$port4" --auth-token mrc-auth --host-token mrc-host \
+  --name Rate --side 1 --script "$m13_dir/rate_script.txt" \
+  > "$m13_dir/rate.txt"
+grep -q 'action-done' "$m13_dir/rate.txt"
+test "$(grep -c '^reject rate-limited$' "$m13_dir/rate.txt")" -eq 2
+"$bin" client --port "$port4" --auth-token mrc-auth --host-token mrc-host \
+  --name Host --shutdown > /dev/null
+wait_m13_server
+m13_pid=""
+m13_port=""
+trap - EXIT
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -585,4 +810,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M12 verification lane passed"
+echo "OK: Mercurius M0-M13 verification lane passed"

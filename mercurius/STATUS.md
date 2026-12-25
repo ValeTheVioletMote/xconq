@@ -128,6 +128,32 @@ Branch: `mercurius`
     packaging remains deferred, and M13 (server-authoritative networking) is
     next.
 
+- **M13 — Server-authoritative networking and headless deployment:**
+  - Added `mercurius/net` with a versioned checksummed `MRCNET13` protocol
+    codec covering hello/resume auth, setup side/player assignment, AI type
+    assignment, start, all command/action/task/plan/turn operations, fog-filtered
+    snapshots, deterministic byte deltas, ping, and host-only shutdown.
+  - Added authoritative headless server: client sessions own at most one side;
+    server validates side/unit ownership, out-of-turn priority, game-over,
+    host-only setup controls, auth/host tokens, max clients/sessions, per-session
+    rate limits, max frame sizes, and host/shutdown/max-request/duration exits.
+    Commands flow through `engine.runtime_net_execute_command` and the same
+    rules/fog/turn pipeline as single-player scripts; client snapshots use
+    `projection_build`/`projection_serialize` with hash-verified deltas.
+  - Added reconnect/resume with session tokens, bounded sequence replay cache
+    (duplicate frames are idempotent; stale sequences reject), and setup controls
+    (`AssignSide`, `SetAI`, `Start`, `List`) plus CLI `--server` and `client`.
+  - Added 4 leak-checked net engine/package tests (protocol/malformed frames,
+    delta tamper rejection, setup/auth/forged/out-of-turn/replay/resume/rate/fog
+    server semantics, fog snapshot cross-side denial) and M13 loopback lane:
+    trace parity vs `run-script`, reconnect, fog side snapshots matching direct
+    projections, cross-side denial, malformed/fuzz/oversize frames, rate limits,
+    no-DISPLAY progression, and packed-AppImage server/client smoke. Loopback
+    uses token auth plus replay/size/rate/shutdown guards; TLS termination for
+    internet-facing deployment remains a deployment note (Odin core server TLS
+    is not required for loopback), and Windows packaging remains deferred.
+  - Next: M14 design mode, authoring, and auxiliary tools.
+
 - **M10 — Per-side visibility, fog, and view projection:**
   - Completed exact historical visibility semantics against untouched
     `kernel/side.c`/`kernel/unit.c`: people-see chance/config branch on visible
@@ -354,8 +380,7 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M13 server-authoritative networking and headless deployment: versioned
-protocol/codec for commands/actions/tasks/plans/setup/turns, server-side rule/
-fog validation, setup side/player assignment and AI integration, reconnect/
-resume, deterministic snapshots/deltas, headless `--server`, and loopback smoke
-tests.
+Begin M14 design mode, authoring, and auxiliary tools: reachable terrain/
+feature/layer editing, unit placement/removal/property/name changes, give-unit/
+give-side, world-size/synthesis controls, map save/load/GDL roundtrip, and the
+remaining GDL/IMF inspection/format-conversion tools with safe path handling.

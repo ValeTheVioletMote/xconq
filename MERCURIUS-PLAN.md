@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 Branch: `mercurius` (created from `remaster` at `2a6674d`)
-Status: **implementation in progress; M0–M12 complete and verified on branch `mercurius`**
+Status: **implementation in progress; M0–M13 complete and verified on branch `mercurius`**
 
 ## 1. Goal and constraints
 
@@ -326,7 +326,7 @@ alive before rules grow sideways.
   interchange with documented normalization.
 
 ### M13 — Server-authoritative networking and headless deployment
-- **Status:** `[ ]` **Depends:** M4–M12
+- **Status:** `[x]` **Depends:** M4–M12
 - **Work:** Versioned protocol/codec for all commands/actions/tasks/plans/setup/
   turn operations; server-side validation through the same rules/fog pipeline;
   setup side/player assignment, auto-finish/AI integration, reconnect/resume,

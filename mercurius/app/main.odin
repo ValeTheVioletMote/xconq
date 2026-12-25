@@ -7,6 +7,7 @@ import "core:strings"
 
 import "mercurius:engine"
 import "mercurius:gdl"
+import mnet "mercurius:net"
 import "mercurius:oracle"
 import "mercurius:trace"
 
@@ -31,6 +32,8 @@ usage :: proc() {
 	fmt.println("  xconq load-state FILE [--dump-full] [--dump-units] [--side-projection ID] [--save-root DIR]")
 	fmt.println("  xconq import-xcq FILE [--dump-full] [--dump-units] [--side-projection ID] [--save-root DIR]")
 	fmt.println("  xconq export-xcq (--module NAME | --game PATH | --load-save FILE) --out FILE [--lib DIR] [--seed N] [--ai] [--script FILE] [--save-root DIR]")
+	fmt.println("  xconq --server (--module NAME | --game PATH | --load-save FILE) [--bind HOST] [--port N] [--auth-token T] [--host-token T] [--max-frame N] [--max-clients N] [--rate-limit N] [--max-requests N] [--duration-ms N] [--once] [--verbose]")
+	fmt.println("  xconq client --host HOST --port N [--auth-token T] [--host-token T] [--name NAME] [--side ID] [--resume TOKEN] [--script FILE] [--command LINE] [--snapshot [--snapshot-out FILE]] [--delta-since N --base-snapshot FILE] [--start] [--ai TYPE] [--list] [--ping TEXT] [--shutdown] [--token-out FILE]")
 	fmt.println("  xconq query-action --module NAME --actor ID --action NAME [--arg N ...] [--seed N]")
 	fmt.println("  xconq query-unit --module NAME --unit ID [--viewer-side ID] [--seed N]")
 	fmt.println("  xconq query-plan --module NAME --unit ID [--seed N]")
@@ -1400,6 +1403,402 @@ cmd_query_cell :: proc(args: []string) -> int {
 	return 0
 }
 
+
+// ---- M13 headless authoritative server and protocol client ----
+
+cmd_server :: proc(args: []string, start: int) -> int {
+	opts := Runtime_CLI_Options{lib_dir = "lib", seed = 12345}
+	cfg := mnet.server_default_config()
+	port_set := false
+	for i := start; i < len(args); i += 1 {
+		arg := args[i]
+		switch arg {
+		case "--server", "--serve":
+			continue
+		case "--module":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			opts.module = v; opts.has_module = true
+		case "--game":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			opts.game_path = v; opts.has_game = true
+		case "--load-save":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			opts.load_save = v
+		case "--lib":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			opts.lib_dir = v
+		case "--save-root":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			opts.save_root = v
+		case "--seed":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_u64(v); if !nok { fmt.eprintf("bad --seed value %q\n", v); return 2 }
+			opts.seed = n
+		case "--ai":
+			opts.allow_ai = true
+		case "--bind", "--host", "--address", "--listen":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			cfg.bind_host = v
+		case "--port", "--server-port":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n < 0 || n > 65535 { fmt.eprintf("bad --port value %q\n", v); return 2 }
+			cfg.port = int(n); port_set = true
+		case "--auth-token", "--token", "--password", "--auth":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			cfg.auth_token = v
+		case "--host-token", "--admin-token":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			cfg.host_token = v
+		case "--max-frame":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --max-frame value %q\n", v); return 2 }
+			cfg.max_frame = int(n)
+		case "--max-clients":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --max-clients value %q\n", v); return 2 }
+			cfg.max_clients = int(n)
+		case "--max-sessions":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --max-sessions value %q\n", v); return 2 }
+			cfg.max_sessions = int(n)
+		case "--rate-limit":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n < 0 { fmt.eprintf("bad --rate-limit value %q\n", v); return 2 }
+			cfg.rate_limit = int(n)
+		case "--rate-window-ms":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --rate-window-ms value %q\n", v); return 2 }
+			cfg.rate_window_ms = int(n)
+		case "--duration-ms":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --duration-ms value %q\n", v); return 2 }
+			cfg.duration_ms = int(n)
+		case "--max-requests":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --max-requests value %q\n", v); return 2 }
+			cfg.max_requests = int(n)
+		case "--once":
+			cfg.once = true
+		case "--require-start":
+			cfg.require_start = true
+		case "--verbose":
+			cfg.verbose = true
+		case:
+			if !port_set && arg[0] >= '0' && arg[0] <= '9' {
+				n, nok := strconv.parse_i64(arg)
+				if nok && n >= 0 && n <= 65535 { cfg.port = int(n); port_set = true; continue }
+			}
+			fmt.eprintf("unknown server option: %s\n", arg)
+			return 2
+		}
+	}
+	modes := 0
+	if opts.has_module { modes += 1 }
+	if opts.has_game { modes += 1 }
+	if len(opts.load_save) > 0 { modes += 1 }
+	if modes != 1 {
+		fmt.eprintln("--server requires exactly one of --module NAME, --game PATH, or --load-save FILE")
+		return 2
+	}
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
+	code, nerr := mnet.server_run(&rt, cfg)
+	if nerr != "" { fmt.eprintf("server error: %s\n", nerr); return 1 }
+	return code
+}
+
+cmd_client :: proc(args: []string, start: int) -> int {
+	host := "127.0.0.1"
+	port := 7777
+	auth_token := ""
+	host_token := ""
+	name := ""
+	resume := ""
+	side_id: i32 = -1
+	have_side := false
+	script_path := ""
+	commands := make([dynamic]string)
+	defer delete(commands)
+	script_data: []u8 = nil
+	defer { if len(script_data) > 0 { delete(script_data) } }
+	do_start := false
+	do_list := false
+	do_snapshot := false
+	do_shutdown := false
+	do_ping := false
+	ping_text := ""
+	ai_type := ""
+	have_ai := false
+	ai_side: i32 = -1
+	token_out := ""
+	snapshot_out := ""
+	base_snapshot := ""
+	have_delta := false
+	delta_since: u32 = 0
+	snapshot_side: i32 = -1
+	max_frame := 256 * 1024
+	timeout_ms := 5000
+	verbose := false
+	for i := start; i < len(args); i += 1 {
+		arg := args[i]
+		switch arg {
+		case "--client":
+			continue
+		case "--host", "--server", "--address", "--server-host":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			host = v
+		case "--port", "--server-port":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 || n > 65535 { fmt.eprintf("bad --port value %q\n", v); return 2 }
+			port = int(n)
+		case "--auth-token", "--token", "--password", "--auth":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			auth_token = v
+		case "--host-token", "--admin-token":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			host_token = v
+		case "--name", "--display-name", "--player-name", "--user":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			name = v
+		case "--resume", "--session-token":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			resume = v
+		case "--side", "--side-id", "--assign-side":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok { fmt.eprintf("bad --side value %q\n", v); return 2 }
+			side_id = i32(n); have_side = true
+		case "--snapshot-side":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok { fmt.eprintf("bad --snapshot-side value %q\n", v); return 2 }
+			snapshot_side = i32(n)
+		case "--script":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			script_path = v
+		case "--command":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			append(&commands, v)
+		case "--start", "--start-game":
+			do_start = true
+		case "--list":
+			do_list = true
+		case "--snapshot":
+			do_snapshot = true
+		case "--snapshot-out":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			snapshot_out = v
+			do_snapshot = true
+		case "--base-snapshot":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			base_snapshot = v
+		case "--delta-since":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_u64(v); if !nok { fmt.eprintf("bad --delta-since value %q\n", v); return 2 }
+			delta_since = u32(n); have_delta = true; do_snapshot = true
+		case "--shutdown", "--stop-server":
+			do_shutdown = true
+		case "--ping":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			ping_text = v; do_ping = true
+		case "--ai":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			ai_type = v; have_ai = true
+		case "--ai-side":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok { fmt.eprintf("bad --ai-side value %q\n", v); return 2 }
+			ai_side = i32(n)
+		case "--token-out":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			token_out = v
+		case "--max-frame":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --max-frame value %q\n", v); return 2 }
+			max_frame = int(n)
+		case "--timeout-ms":
+			v, ok := next_flag_value(args, &i, arg); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v); if !nok || n <= 0 { fmt.eprintf("bad --timeout-ms value %q\n", v); return 2 }
+			timeout_ms = int(n)
+		case "--verbose":
+			verbose = true
+		case:
+			fmt.eprintf("unknown client option: %s\n", arg)
+			return 2
+		}
+	}
+
+	client: mnet.Net_Client
+	if cerr := mnet.client_connect(&client, host, port, timeout_ms, max_frame); cerr != "" {
+		fmt.eprintf("client error: %s\n", cerr)
+		return 1
+	}
+	defer mnet.client_close(&client)
+
+	welcome, herr := mnet.client_hello(&client, auth_token, host_token, name, resume, -1)
+	defer mnet.net_welcome_destroy(&welcome)
+	if herr != "" { fmt.eprintf("client error: %s\n", herr); return 1 }
+	if welcome.status != .Ok {
+		fmt.eprintf("connect rejected: %s %s\n", mnet.net_status_name(welcome.status), welcome.message)
+		return 1
+	}
+	if verbose {
+		fmt.printf("connected session=%s side=%d host=%v turn=%d\n",
+			client.session_token, client.side_id, client.is_host, client.turn)
+	}
+
+	if have_side {
+		assign, aerr := mnet.client_assign_side(&client, side_id, name)
+		defer mnet.net_assign_reply_destroy(&assign)
+		if aerr != "" { fmt.eprintf("client error: %s\n", aerr); return 1 }
+		if assign.status != .Ok {
+			fmt.eprintf("assign rejected: %s %s\n", mnet.net_status_name(assign.status), assign.message)
+			return 1
+		}
+	}
+	if len(token_out) > 0 {
+		tok_line := strings.concatenate([]string{client.session_token, "\n"})
+		defer delete(tok_line)
+		if werr := os.write_entire_file(token_out, tok_line); werr != nil {
+			fmt.eprintf("cannot write token file %s: %s\n", token_out, os.error_string(werr))
+			return 1
+		}
+	}
+	if have_ai {
+		target := ai_side
+		if target < 0 { target = client.side_id }
+		if target < 0 { fmt.eprintln("--ai requires --side or --ai-side"); return 1 }
+		sr, serr := mnet.client_set_ai(&client, target, ai_type)
+		defer mnet.net_status_reply_destroy(&sr)
+		if serr != "" { fmt.eprintf("client error: %s\n", serr); return 1 }
+		if sr.status != .Ok {
+			fmt.eprintf("set-ai rejected: %s %s\n", mnet.net_status_name(sr.status), sr.message)
+			return 1
+		}
+		if verbose { fmt.printf("ai side=%d type=%s\n", target, ai_type) }
+	}
+	if do_list {
+		lr, lerr := mnet.client_list(&client)
+		defer mnet.net_text_reply_destroy(&lr)
+		if lerr != "" { fmt.eprintf("client error: %s\n", lerr); return 1 }
+		if lr.status != .Ok {
+			fmt.eprintf("list rejected: %s %s\n", mnet.net_status_name(lr.status), lr.message)
+			return 1
+		}
+		fmt.print(lr.text)
+	}
+	if do_start {
+		sr, serr := mnet.client_start(&client)
+		defer mnet.net_start_reply_destroy(&sr)
+		if serr != "" { fmt.eprintf("client error: %s\n", serr); return 1 }
+		if sr.status != .Ok {
+			fmt.eprintf("start rejected: %s %s\n", mnet.net_status_name(sr.status), sr.message)
+			return 1
+		}
+		if verbose { fmt.printf("started turn=%d state=%d\n", client.turn, client.state_version) }
+	}
+	if do_ping {
+		pr, perr := mnet.client_ping(&client, 0x4d3133, ping_text)
+		defer mnet.net_pong_destroy(&pr)
+		if perr != "" { fmt.eprintf("client error: %s\n", perr); return 1 }
+		if pr.status != .Ok {
+			fmt.eprintf("ping rejected: %s %s\n", mnet.net_status_name(pr.status), pr.message)
+			return 1
+		}
+		fmt.printf("pong nonce=%d text=%s state=%d\n", pr.nonce, pr.text, pr.state_version)
+	}
+
+	if len(script_path) > 0 {
+		data, rerr := os.read_entire_file(script_path, context.allocator)
+		if rerr != nil {
+			fmt.eprintf("cannot read script %s: %s\n", script_path, os.error_string(rerr))
+			return 1
+		}
+		script_data = data
+		it := string(script_data)
+		for raw in strings.split_lines_iterator(&it) {
+			line := strings.trim_space(raw)
+			if len(line) == 0 || strings.has_prefix(line, "#") || strings.has_prefix(line, ";") { continue }
+			append(&commands, line)
+		}
+	}
+	for line in commands {
+		rep, cerr := mnet.client_command(&client, line)
+		if cerr != "" {
+			fmt.eprintf("client error: %s\n", cerr)
+			return 1
+		}
+		if rep.status != .Ok {
+			if len(rep.display_line) > 0 { fmt.println(rep.display_line) } else {
+				fmt.printf("reject %s\n", mnet.net_status_name(rep.status))
+			}
+		} else {
+			fmt.println(rep.display_line)
+		}
+		mnet.net_command_reply_destroy(&rep)
+	}
+
+	if do_snapshot {
+		target := snapshot_side
+		if target < 0 { target = client.side_id }
+		if target < 0 { fmt.eprintln("snapshot requires a side assignment or --snapshot-side"); return 1 }
+		base: []u8 = nil
+		defer { if len(base) > 0 { delete(base) } }
+		base_valid := false
+		if have_delta {
+			if len(base_snapshot) == 0 {
+				fmt.eprintln("--delta-since requires --base-snapshot FILE")
+				return 1
+			}
+			bdata, berr := os.read_entire_file(base_snapshot, context.allocator)
+			if berr != nil { fmt.eprintf("cannot read base snapshot %s: %s\n", base_snapshot, os.error_string(berr)); return 1 }
+			base = bdata
+			base_valid = true
+		}
+		rep, serr := mnet.client_snapshot(&client, target, delta_since if have_delta else 0, have_delta)
+		defer mnet.net_snapshot_reply_destroy(&rep)
+		if serr != "" { fmt.eprintf("client error: %s\n", serr); return 1 }
+		if rep.status != .Ok {
+			fmt.eprintf("snapshot rejected: %s %s\n", mnet.net_status_name(rep.status), rep.message)
+			return 1
+		}
+		final_data: []u8 = nil
+		if have_delta && base_valid && !rep.full {
+			applied, derr := mnet.net_delta_apply(base, rep.data)
+			if derr != "" { fmt.eprintf("delta apply failed: %s\n", derr); return 1 }
+			final_data = applied
+		} else {
+			final_data = mnet.net_clone_bytes(rep.data)
+		}
+		defer delete(final_data)
+		if len(snapshot_out) > 0 {
+			if werr := os.write_entire_file(snapshot_out, final_data); werr != nil {
+				fmt.eprintf("cannot write snapshot %s: %s\n", snapshot_out, os.error_string(werr))
+				return 1
+			}
+		}
+		proj, perr2 := engine.projection_deserialize(final_data)
+		if perr2 != "" { fmt.eprintf("snapshot decode failed: %s\n", perr2); return 1 }
+		text := engine.projection_format_text(&proj)
+		fmt.print(text)
+		delete(text)
+		engine.projection_clear(&proj)
+		if verbose {
+			fmt.eprintf("snapshot side=%d version=%d full=%v hash=%d\n", rep.side_id, rep.state_version, rep.full, rep.hash)
+		}
+	}
+
+	if do_shutdown {
+		sr, serr := mnet.client_shutdown(&client)
+		defer mnet.net_status_reply_destroy(&sr)
+		if serr != "" { fmt.eprintf("client error: %s\n", serr); return 1 }
+		if sr.status != .Ok {
+			fmt.eprintf("shutdown rejected: %s %s\n", mnet.net_status_name(sr.status), sr.message)
+			return 1
+		}
+		if verbose { fmt.println("shutdown ok") }
+	}
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -1440,6 +1839,10 @@ main :: proc() {
 		code = cmd_load_state(args)
 	case "export-xcq":
 		code = cmd_export_xcq(args)
+	case "--server", "server", "serve", "net-server":
+		code = cmd_server(args, 2)
+	case "--client", "client", "net-client":
+		code = cmd_client(args, 2)
 	case "import-xcq":
 		code = cmd_import_xcq(args)
 	case "query-action":

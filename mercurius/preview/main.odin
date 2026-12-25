@@ -70,6 +70,7 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			{"[DONE] M10 Per-side visibility, fog, view projection", "       See-chance/LOS/night/people/overwatch + fog canaries"},
 			{"[DONE] M11 Historical AI/mplayer parity and controls", "       Seeded AI full-state parity, fog/controls/resign/budgets"},
 			{"[DONE] M12 Persistence, replay, historical save compatibility", "       MRCSAVE v1, atomic path safety, .xcq import/export parity"},
+			{"[DONE] M13 Server-authoritative networking + headless server", "       Auth/session, rate/size guards, fog snapshots/deltas, reconnect"},
 		}
 		y := 146
 		for row in rows {
@@ -83,7 +84,7 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 		ui.draw_text(fb, 58, 523, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.4)
 		ui.draw_text(fb, 58, 538, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.4)
 	} else {
-		draw_panel(fb, 36, 118, 888, 420)
+		draw_panel(fb, 36, 118, 888, 440)
 		ui.draw_text(fb, 58, 138, "VERIFICATION DETAILS", 235, 193, 96, 255, 2.0)
 		lines := []string{
 			"Oracle: untouched skelconq in out/mercurius/oracle/build",
@@ -108,19 +109,21 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			"AI budgets: bounded search, role failover reserve, turn/action caps",
 			"M12: MRCSAVE v1 save/load/save, replay continuation, atomic paths",
 			"Legacy .xcq: compressed-table import + uncompressed export parity",
-			"Next: M13 server-authoritative networking and headless deployment",
+			"M13: MRCNET13 auth/setup/command/snapshot/delta/reconnect server",
+			"Headless --server loopback: fog canaries, fuzz/rate/size/shutdown",
+			"Next: M14 design mode, authoring, and auxiliary tools",
 		}
 		y := 156
 		for line in lines {
-			ui.draw_text(fb, 58, y, line, 208, 217, 230, 255, 1.5)
-			y += 17
+			ui.draw_text(fb, 58, y, line, 208, 217, 230, 255, 1.45)
+			y += 16
 		}
-		ui.draw_text(fb, 58, 508, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 512, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
 	}
 
 	// Footer.
 	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
-	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M12 preview build", 170, 184, 204, 255, 1.5)
+	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M13 preview build", 170, 184, 204, 255, 1.5)
 }
 
 fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
@@ -190,7 +193,7 @@ main :: proc() {
 	defer SDL.Quit()
 
 	window := SDL.CreateWindow(
-		cstring("Mercurius - M12 preview"),
+		cstring("Mercurius - M13 preview"),
 		CANVAS_WIDTH,
 		CANVAS_HEIGHT,
 		SDL.WINDOW_RESIZABLE,
