@@ -99,6 +99,15 @@ def is_list(x):
     return isinstance(x, list)
 
 
+def norm_lisp(x):
+    """Canonicalize parsed Lisp values so string atoms compare as plain str."""
+    if isinstance(x, tuple) and len(x) == 2 and x[0] == 'str':
+        return x[1]
+    if isinstance(x, list):
+        return [norm_lisp(v) for v in x]
+    return x
+
+
 def decode_rle_row2(s):
     """Decode historical write_run RLE rows (including signed numerics)."""
     out = []
@@ -213,7 +222,59 @@ def parse_oracle(path):
     evts = []
     past = []
     features = []
+    scorekeepers = {}
+    doctrines = []
     for f in forms:
+        if is_list(f) and len(f) >= 2 and f[0] == 'scorekeeper':
+            try:
+                skid = int(sval(f[1]))
+            except (TypeError, ValueError):
+                continue
+            sk = {
+                'id': skid, 'title': '', 'when': None, 'applies-to': None,
+                'known-to': None, 'trigger': None, 'do': None,
+                'triggered': 0, 'keep-score': 0, 'initial-score': 0,
+                'notes': None,
+            }
+            for q in f[2:]:
+                if is_list(q) and len(q) >= 1:
+                    k = sval(q[0])
+                    v = q[1] if len(q) > 1 else None
+                    if k in ('title', 'notes'):
+                        sk[k] = '' if v is None else sval(v)
+                    elif k in ('when', 'applies-to', 'known-to', 'trigger', 'do'):
+                        sk[k] = norm_lisp(v)
+                    elif k == 'triggered':
+                        sk[k] = int(sval(v))
+                    elif k == 'keep-score':
+                        sk[k] = int(sval(v))
+                    elif k == 'initial-score':
+                        sk[k] = int(sval(v))
+            scorekeepers[skid] = sk
+        elif is_list(f) and len(f) >= 2 and f[0] == 'doctrine':
+            ident = f[1]
+            dkey = None
+            dname = ''
+            if isinstance(ident, int):
+                dkey = ('id', ident)
+            else:
+                dname = str(sval(ident))
+                dkey = ('name', dname)
+            d = {
+                'key': dkey, 'name': dname,
+                'resupply-percent': 50, 'rearm-percent': 20,
+                'repair-percent': 35, 'locked': 0,
+                'construction-run': [0] * nu,
+            }
+            for q in f[2:]:
+                if is_list(q) and len(q) >= 1:
+                    k = sval(q[0])
+                    if k in ('resupply-percent', 'rearm-percent', 'repair-percent', 'locked'):
+                        d[k] = int(sval(q[1]))
+                    elif k == 'construction-run':
+                        vals = [int(sval(x)) for x in q[1:]]
+                        d[k] = vals[:nu] + [0] * max(0, nu - len(vals))
+            doctrines.append(d)
         if not is_list(f) or not f:
             continue
         h = f[0]
@@ -222,7 +283,10 @@ def parse_oracle(path):
             props = {}
             for p in f[2:]:
                 if is_list(p) and p:
-                    props[sval(p[0])] = [sval(v) for v in p[1:]]
+                    if sval(p[0]) == 'standing-order':
+                        props.setdefault('standing-orders', []).append(p[1:])
+                    else:
+                        props[sval(p[0])] = [sval(v) for v in p[1:]]
             viewkeys = {
                 'terrain-view', 'terrain-view-dates', 'aux-terrain-view',
                 'material-view', 'material-view-dates', 'temperature-view',
@@ -279,12 +343,16 @@ def parse_oracle(path):
         'sides': sides, 'units': units, 'players': players,
         'evts': evts, 'past': past,
         'features': features, 'nu': nu, 'nm': nm, 'na': na,
+        'scorekeepers': scorekeepers, 'doctrines': doctrines,
     }
 
 
 def parse_ival_text(text):
     forms = parse_sexprs(text)
-    return forms[0] if forms else None
+    v = forms[0] if forms else None
+    if isinstance(v, str) and v == 'nil':
+        return None
+    return v
 
 
 def parse_native(path):
@@ -295,10 +363,57 @@ def parse_native(path):
     globals_ = {}
     features = []
     players = {}
+    scorekeepers = {}
+    doctrines = {}
     cur_unit = None
     cur_side = None
+    cur_sk = None
     for line in open(path, encoding='latin1'):
         line = line.rstrip('\n')
+        if line.startswith('scorekeeper '):
+            parts = line.split()
+            sid = int(parts[1])
+            cur_sk = {
+                'id': sid, 'title': '', 'when': None, 'applies-to': None,
+                'known-to': None, 'trigger': None, 'do': None,
+                'triggered': 0, 'keep-score': 0, 'initial-score': 0,
+                'notes': None,
+            }
+            scorekeepers[sid] = cur_sk
+            continue
+        if line.startswith('scorekeeper-str title '):
+            cur_sk['title'] = json.loads(line[len('scorekeeper-str title '):])
+            continue
+        if line.startswith('scorekeeper-lisp '):
+            rest = line[len('scorekeeper-lisp '):]
+            key, _, txt = rest.partition(' ')
+            cur_sk[key] = norm_lisp(parse_ival_text(txt.strip()))
+            continue
+        if line.startswith('scorekeeper-int '):
+            parts = line.split()
+            cur_sk[parts[1]] = int(parts[2])
+            continue
+        if line.startswith('scorekeeper-mask '):
+            continue
+        if line.startswith('doctrine '):
+            m = re.match(r'^doctrine (-?\d+) ("(?:[^"\\]|\\.)*") (-?\d+) (-?\d+) (-?\d+) (-?\d+)$', line)
+            if m:
+                did = int(m.group(1))
+                doctrines[did] = {
+                    'id': did, 'name': json.loads(m.group(2)),
+                    'resupply-percent': int(m.group(3)),
+                    'rearm-percent': int(m.group(4)),
+                    'repair-percent': int(m.group(5)),
+                    'locked': int(m.group(6)),
+                    'construction-run': [0] * 64,
+                }
+            continue
+        if line.startswith('doctrine-construction-run '):
+            parts = line.split()
+            did = int(parts[1])
+            if did in doctrines:
+                doctrines[did]['construction-run'] = [int(x) for x in parts[2:]]
+            continue
         if line.startswith('player '):
             m = re.match(r'^player (-?\d+) ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")(?: -?\d+ -?\d+)?$', line)
             if m:
@@ -355,6 +470,9 @@ def parse_native(path):
             k = parts[1]
             cnt = int(parts[2])
             sides[cur_side][k] = [int(x) for x in parts[3:3 + cnt]]
+        elif line.startswith('side-standing-order '):
+            txt = line[len('side-standing-order '):].strip()
+            sides[cur_side].setdefault('standing-orders', []).append(parse_ival_text(txt))
         elif line.startswith('side-udoctrine'):
             parts = line.split()
             sides[cur_side]['__udoctrine'] = [int(x) for x in parts[1:]]
@@ -380,6 +498,7 @@ def parse_native(path):
         'sides': sides, 'units': units, 'players': players,
         'evts': evts, 'past': past,
         'globals': globals_, 'features': features,
+        'scorekeepers': scorekeepers, 'doctrines': doctrines,
     }
 
 
@@ -430,7 +549,7 @@ def norm_oracle_side(o, sid, nu, na, nsides):
     d['next-numbers'] = getarr('next-numbers', 0, nu)
     d['advances-done'] = getarr('advances-done', 0, na)
     d['treasury'] = getarr('treasury', 0, o['nm'])
-    d['scores'] = getarr('scores', 0, 1)
+    d['scores'] = [int(x) for x in (p.get('scores') or [])]
     d['gain-counts'] = getarr('gain-counts', 0, nu * 4)
     d['loss-counts'] = getarr('loss-counts', 0, nu * 7)
     d['could-act-with'] = getarr('could-act-with', 257 if sid != 0 else 0, nu)
@@ -572,6 +691,14 @@ def norm_unit(o, uid, uform, nsides=None):
         d['plan-supply-is-low'] = pb('supply-is-low', 0)
         d['plan-wait-transport'] = pb('wait-transport', 0)
         d['plan-tasks'] = norm_oracle_plan_tasks(plan)
+        d['plan-goal'] = None
+        d['plan-formation'] = None
+        for q in plan[3:]:
+            if is_list(q) and len(q) >= 2:
+                if q[0] == 'goal':
+                    d['plan-goal'] = q[1:]
+                elif q[0] == 'formation':
+                    d['plan-formation'] = q[1:]
     return d
 
 
@@ -770,6 +897,87 @@ def compare(oracle_path, native_path):
                     nv = '' if isinstance(v, str) else 0
                 if nv != v:
                     diffs.append(f"side {sid} {k}: oracle={v} native={nv}")
+        oorders = o['sides'].get(sid, {}).get('standing-orders', [])
+        norders = n['sides'].get(sid, {}).get('standing-orders', [])
+        if oorders != norders:
+            diffs.append(f"side {sid} standing-orders: oracle={oorders} native={norders}")
+
+    # Scorekeepers (oracle's write_scorekeepers mistakenly writes who into known-to).
+    if set(o['scorekeepers'].keys()) != set(n['scorekeepers'].keys()):
+        diffs.append(f"scorekeeper ids oracle={sorted(o['scorekeepers'])} native={sorted(n['scorekeepers'])}")
+    for skid in sorted(o['scorekeepers'].keys() & n['scorekeepers'].keys()):
+        od = o['scorekeepers'][skid]
+        nd = n['scorekeepers'][skid]
+        for k in ('title', 'when', 'applies-to', 'trigger', 'do', 'notes',
+                  'triggered', 'keep-score', 'initial-score'):
+            if od.get(k) != nd.get(k):
+                diffs.append(f"scorekeeper {skid} {k}: oracle={od.get(k)!r} native={nd.get(k)!r}")
+        if od.get('known-to') != nd.get('applies-to'):
+            diffs.append(
+                f"scorekeeper {skid} known-to(write-quirk): oracle={od.get('known-to')!r} native={nd.get('applies-to')!r}"
+            )
+
+    # Doctrines.
+    o_docs = o['doctrines']
+    n_by_id = n['doctrines']
+    n_by_name = {d['name']: d for d in n_by_id.values() if d.get('name')}
+    matched_native = set()
+    for od in o_docs:
+        if od['key'][0] == 'name':
+            nd = n_by_name.get(od['key'][1])
+        else:
+            nd = n_by_id.get(od['key'][1])
+        if nd is None:
+            diffs.append(f"doctrine {od['key']}: missing in native")
+            continue
+        matched_native.add(nd['id'])
+        for k in ('name', 'resupply-percent', 'rearm-percent', 'repair-percent', 'locked'):
+            if od.get(k) != nd.get(k):
+                diffs.append(f"doctrine {od['key']} {k}: oracle={od.get(k)!r} native={nd.get(k)!r}")
+        ocr = od.get('construction-run', [])
+        ncr = nd.get('construction-run', [])[:nu]
+        ncr = ncr + [0] * max(0, nu - len(ncr))
+        if ocr != ncr:
+            diffs.append(f"doctrine {od['key']} construction-run: oracle={ocr} native={ncr}")
+    for did in sorted(set(n_by_id) - matched_native):
+        diffs.append(f"doctrine native {did}: unmatched oracle doctrine")
+
+    # Per-side unit-type doctrine overrides (oracle writes only non-defaults).
+    utype_names = list(o['types'].keys())
+    for sid in sorted(o['sides'].keys() & n['sides'].keys()):
+        opairs = {}
+        for item in o['sides'].get(sid, {}).get('doctrines', []):
+            if isinstance(item, list) and len(item) >= 2:
+                uname = str(sval(item[0]))
+                dval = sval(item[1])
+                opairs[uname] = dval
+        ndef = n['sides'][sid].get('default-doctrine', 0)
+        nlist = n['sides'][sid].get('__udoctrine', [])
+        nover = {}
+        for i, did in enumerate(nlist):
+            if did == ndef:
+                continue
+            if i < len(utype_names):
+                ndoc = n_by_id.get(did, {})
+                nm = ndoc.get('name', '')
+                nover[utype_names[i]] = nm if nm else did
+        if set(opairs.keys()) != set(nover.keys()):
+            diffs.append(f"side {sid} doctrine overrides: oracle={opairs} native={nover}")
+            continue
+        for uname, oval in opairs.items():
+            nval = nover.get(uname)
+            if isinstance(oval, int):
+                nid = nval
+                if isinstance(nval, str):
+                    # Resolve native name back to id for comparison with numeric oracle id.
+                    for did, nd in n_by_id.items():
+                        if nd.get('name') == nval:
+                            nid = did
+                            break
+                if nid != oval:
+                    diffs.append(f"side {sid} doctrine override {uname}: oracle={oval!r} native={nval!r}")
+            elif str(oval) != str(nval):
+                diffs.append(f"side {sid} doctrine override {uname}: oracle={oval!r} native={nval!r}")
 
     for pid, pd in sorted(o['players'].items()):
         nd = n['players'].get(pid)

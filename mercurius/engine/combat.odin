@@ -655,12 +655,7 @@ cm_found_blocking_elevation :: proc(
 // ---- Damage reporting helpers ----
 
 cm_report_combat :: proc(st: ^Init_State, atker_slot, other_slot: int, kind: string) {
-	// Notices are presentation state in classic Xconq; combat state changes
-	// are recorded in history and unit state.
-	_ = st
-	_ = atker_slot
-	_ = other_slot
-	_ = kind
+	m9_report_combat(st, atker_slot, other_slot, kind)
 }
 
 cm_will_report_damage :: proc(st: ^Init_State, slot: int) -> bool {
@@ -2866,17 +2861,10 @@ cm_defended_by_occupants :: proc(st: ^Init_State, slot: int) -> bool {
 		next := int(st.units[occ].nexthere)
 		if cm_active(st, occ) && st.units[occ].plan_present &&
 			!cm_is_nil_val(st.units[occ].plan_maingoal) {
-			// GOAL_UNIT_OCCUPIED main goal representation: (unit-occupied <id>).
 			mg := st.units[occ].plan_maingoal
-			is_occ_goal := false
-			target_id: i32 = -1
-			if mg.kind == .List && len(mg.list) >= 2 {
-				if mg.list[0].kind == .Sym && mg.list[0].text == "unit-occupied" {
-					is_occ_goal = true
-					if n, ok := cm_is_number_val(mg.list[1]); ok { target_id = n }
-				}
-			}
-			if is_occ_goal && target_id == st.units[slot].id &&
+			is_occ_goal := m9_goal_type_name(mg) == "occupy"
+			target_id: i64 = m9_goal_arg(mg, 0)
+			if is_occ_goal && target_id == i64(st.units[slot].id) &&
 				cm_occ_can_defend_transport(st, int(st.units[occ].utype), int(st.units[slot].utype)) {
 				defenders += 1
 			}

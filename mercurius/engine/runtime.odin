@@ -147,6 +147,25 @@ runtime_move_unit_multiple :: proc(rt: ^Runtime, slot: int, lim: int, plan_execs
 			if u.act_present { u.nextaction = Action_State{} }
 			num += 1
 		} else if u.plan_present {
+			// Standing orders get a chance even when the plan is asleep,
+			// in reserve, or delayed (historical move_one_unit_multiple).
+			if int(u.side) >= 0 && int(u.side) < len(st.sides) &&
+				len(st.sides[int(u.side)].orders) > 0 &&
+				len(st.units[slot].tasks) == 0 &&
+				m9_execute_standing_order(st, slot, true) {
+				rslt := ph_execute_plan(st, slot)
+				if rslt > 0 && plan_execs != nil { plan_execs^ += rslt }
+				buzz += 1
+			}
+			u = &st.units[slot]
+			if u.plan_present && !ival_is_nil(u.plan_formation) &&
+				m9_move_into_formation(st, slot) {
+				rslt := ph_execute_plan(st, slot)
+				if rslt > 0 && plan_execs != nil { plan_execs^ += rslt }
+				buzz += 1
+			}
+			u = &st.units[slot]
+			if !u.plan_present { break }
 			if u.plan_wait || u.plan_asleep || u.plan_reserve || u.plan_delayed { break }
 			rslt := ph_execute_plan(st, slot)
 			if rslt > 0 && plan_execs != nil { plan_execs^ += rslt }
@@ -286,6 +305,28 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 						}
 						if u.plan_present && !ival_is_nil(u.plan_formation) && runtime_unit_still_acting(st, slot) {
 							num_following += 1
+						}
+						// Formation adjust precheck (kernel/run.c side_move_some_units).
+						if runtime_unit_is_active(st, slot) && s.ingame && !s.finished_turn &&
+							runtime_unit_has_acp_left(st, slot) && u.plan_present &&
+							!ival_is_nil(u.plan_formation) && !m9_is_in_formation(st, slot) {
+							plans := 0
+							acted := runtime_move_unit_multiple(rt, slot, 99 - side_num, &plans)
+							side_num += acted
+							planexecs += plans
+							found_any = true
+							u = &st.units[slot]
+						}
+						// Standing-order precheck.
+						if len(s.orders) > 0 && u.plan_present && len(u.tasks) == 0 &&
+							m9_execute_standing_order(st, slot, false) {
+							ph_set_waiting_for_tasks(st, slot, false)
+							plans := 0
+							acted := runtime_move_unit_multiple(rt, slot, 99 - side_num, &plans)
+							side_num += acted
+							planexecs += plans
+							found_any = true
+							u = &st.units[slot]
 						}
 						if runtime_unit_still_acting(st, slot) && u.plan_present && !u.plan_wait {
 							plans := 0

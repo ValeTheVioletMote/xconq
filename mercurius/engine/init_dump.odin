@@ -324,12 +324,54 @@ dump_full_state :: proc(st: ^Init_State) -> string {
 			}
 		}
 	}
+	for sk in st.scorekeepers {
+		fmt.sbprintf(&b, "scorekeeper %d\n", sk.id)
+		strings.write_string(&b, "scorekeeper-str title ")
+		dump_escape(&b, sk.title)
+		strings.write_byte(&b, '\n')
+		strings.write_string(&b, "scorekeeper-lisp when ")
+		dump_ival(st, &b, sk.when_val)
+		strings.write_byte(&b, '\n')
+		strings.write_string(&b, "scorekeeper-lisp applies-to ")
+		dump_ival(st, &b, sk.who)
+		strings.write_byte(&b, '\n')
+		strings.write_string(&b, "scorekeeper-lisp known-to ")
+		dump_ival(st, &b, sk.knownto)
+		strings.write_byte(&b, '\n')
+		strings.write_string(&b, "scorekeeper-lisp trigger ")
+		dump_ival(st, &b, sk.trigger)
+		strings.write_byte(&b, '\n')
+		strings.write_string(&b, "scorekeeper-lisp do ")
+		dump_ival(st, &b, sk.body)
+		strings.write_byte(&b, '\n')
+		strings.write_string(&b, "scorekeeper-lisp notes ")
+		dump_ival(st, &b, sk.notes)
+		strings.write_byte(&b, '\n')
+		fmt.sbprintf(&b, "scorekeeper-int triggered %d\n", 1 if sk.triggered else 0)
+		fmt.sbprintf(&b, "scorekeeper-int keep-score %d\n", 1 if sk.keepscore else 0)
+		fmt.sbprintf(&b, "scorekeeper-int initial-score %d\n", sk.initial)
+		fmt.sbprintf(&b, "scorekeeper-mask who %d\n", sk.whomask)
+		fmt.sbprintf(&b, "scorekeeper-mask knownto %d\n", sk.knowntomask)
+	}
 	for d in st.doctrines {
 		fmt.sbprintf(&b, "doctrine %d ", d.id)
 		dump_escape(&b, d.name)
-		fmt.sbprintf(&b, " %d %d %d %d\n", d.resupply_percent, d.rearm_percent, d.repair_percent, 1 if d.locked else 0)
+		fmt.sbprintf(&b, " %d %d %d %d\n", d.resupply_percent, d.rearm_percent, d.repair_percent, d.locked)
+		strings.write_string(&b, "doctrine-construction-run")
+		fmt.sbprintf(&b, " %d", d.id)
+		for _i := 0; _i < len(st.units_def.rows); _i += 1 {
+			v: i32 = 0
+			if _i < len(d.construction_run) { v = d.construction_run[_i] }
+			fmt.sbprintf(&b, " %d", v)
+		}
+		strings.write_byte(&b, '\n')
 	}
 	for pl in st.players {
+		assigned := false
+		for s in st.sides {
+			if s.has_player && s.player_id == pl.id { assigned = true; break }
+		}
+		if !assigned { continue }
 		fmt.sbprintf(&b, "player %d ", pl.id)
 		dump_escape(&b, pl.name)
 		strings.write_byte(&b, ' ')
@@ -462,6 +504,64 @@ dump_full_state :: proc(st: ^Init_State) -> string {
 				for v in s.ai_alstrengths0[sid] { fmt.sbprintf(&b, " %d", v) }
 				strings.write_byte(&b, '\n')
 			}
+		}
+		for order in s.orders {
+			// Canonical historical write_standing_orders shape.
+			out := ival_list()
+			selected := 0
+			one := -1
+			for flag, u in order.types {
+				if flag { selected += 1; one = u }
+			}
+			typespec: I_Val
+			if order.types == nil || len(order.types) == 0 {
+				typespec = ival_list()
+			} else if selected == 1 {
+				name := "?"
+				if one >= 0 && one < len(st.units_def.rows) { name = st.units_def.rows[one].name }
+				typespec = ival_sym(name)
+			} else if selected == len(order.types) {
+				typespec = ival_sym("u*")
+			} else {
+				typespec = ival_list()
+				for flag in order.types { append(&typespec.list, ival_int(1 if flag else 0)) }
+			}
+			append(&out.list, typespec)
+			cond := ival_list()
+			switch order.condtype {
+			case .Always:
+				append(&cond.list, ival_sym("always"))
+			case .At:
+				append(&cond.list, ival_sym("@"))
+				append(&cond.list, ival_int(i64(order.a1)))
+				append(&cond.list, ival_int(i64(order.a2)))
+			case .In:
+				append(&cond.list, ival_sym("in"))
+				append(&cond.list, ival_int(i64(order.a1)))
+			case .Near:
+				append(&cond.list, ival_sym("near"))
+				append(&cond.list, ival_int(i64(order.a1)))
+				append(&cond.list, ival_int(i64(order.a2)))
+				append(&cond.list, ival_int(i64(order.a3)))
+			}
+			append(&out.list, cond)
+			tform := ival_list()
+			tname := "?"
+			tk := int(order.task.kind)
+			if tk >= 0 && tk < len(gdl.TASK_DEFS) { tname = gdl.TASK_DEFS[tk].name }
+			append(&tform.list, ival_sym(tname))
+			append(&tform.list, ival_int(i64(order.task.execnum)))
+			append(&tform.list, ival_int(i64(order.task.retrynum)))
+			argc := 0
+			if tk >= 0 && tk < len(gdl.TASK_DEFS) { argc = len(gdl.TASK_DEFS[tk].argtypes) }
+			for ai := 0; ai < argc && ai < MAX_TASK_ARGS; ai += 1 {
+				append(&tform.list, ival_int(i64(order.task.args[ai])))
+			}
+			append(&out.list, tform)
+			strings.write_string(&b, "side-standing-order ")
+			dump_ival(st, &b, out)
+			strings.write_byte(&b, '\n')
+			ival_destroy(&out)
 		}
 		if len(s.unitnamers) > 0 {
 			strings.write_string(&b, "side-namers")

@@ -94,6 +94,15 @@ command_def_lookup :: proc(name: string) -> (Command_Def, bool) {
 }
 
 
+goal_def_lookup :: proc(name: string) -> (Goal_Def, int, bool) {
+	for row, i in GOAL_DEFS {
+		if row.name == name {
+			return row, i, true
+		}
+	}
+	return {}, -1, false
+}
+
 task_def_lookup :: proc(name: string) -> (Task_Def, int, bool) {
 	for row, i in TASK_DEFS {
 		if row.name == name {

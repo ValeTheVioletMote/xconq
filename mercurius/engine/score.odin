@@ -1,9 +1,9 @@
 package engine
 
-// Minimal historical scorekeeper and side-loss/victory support used by
-// combat-era traces. Full scorekeeper expression semantics are completed in
-// M9; this implements the exact legacy last-side-wins side effects and
-// game-end event sequence needed when combat eliminates a side.
+// Historical scorekeeper, side-loss/victory, draw, game-end, and side-class
+// handling ported from kernel/score.c and kernel/side.c. M6 introduced the
+// minimal last-side-wins path; M9 completes expression/scoping/ranking
+// behavior, post-action/post-event triggers, and side-class masks.
 
 sc_side_has_display :: proc(st: ^Init_State, side_slot: int) -> bool {
 	if side_slot < 0 || side_slot >= len(st.sides) { return false }
@@ -206,6 +206,7 @@ sc_end_history :: proc(st: ^Init_State) {
 
 sc_end_the_game :: proc(st: ^Init_State) {
 	if st.endofgame { return }
+	m9_notify_all_sides(st, "END OF THE GAME!")
 	sc_record_event(st, 7, -1, nil) // game-ended
 	st.endofgame = true
 	sc_end_history(st)
@@ -221,6 +222,7 @@ sc_all_others_willing_to_quit :: proc(st: ^Init_State) -> bool {
 
 sc_test_for_game_end :: proc(st: ^Init_State) {
 	if sc_all_others_willing_to_quit(st) {
+		m9_notify_all_sides(st, "All sides have agreed to declare a draw.")
 		sc_all_sides_draw(st)
 		sc_end_the_game(st)
 		return
@@ -228,25 +230,97 @@ sc_test_for_game_end :: proc(st: ^Init_State) {
 	for i := 0; i < len(st.sides); i += 1 {
 		if st.sides[i].ingame && sc_side_has_display(st, i) { return }
 	}
+	m9_notify_all_sides(st, "All sides with displays are out of the game.")
 	sc_end_the_game(st)
 }
 
-sc_sk_when_matches :: proc(sk: ^I_Scorekeeper, keyword: string) -> bool {
-	if sk.when_val.kind == .Sym { return sk.when_val.text == keyword }
-	if sk.when_val.kind == .List && len(sk.when_val.list) > 0 {
-		head := sk.when_val.list[0]
-		if head.kind == .Sym && head.text == keyword { return true }
+// ---- Side class masks ----
+
+sc_side_in_set :: proc(side_id: i32, mask: i64) -> bool {
+	if side_id < 0 || side_id >= 63 { return false }
+	return (mask & (i64(1) << u32(side_id))) != 0
+}
+
+sc_add_side_to_set :: proc(side_id: i32, mask: i64) -> i64 {
+	if side_id < 0 || side_id >= 63 { return mask }
+	return mask | (i64(1) << u32(side_id))
+}
+
+sc_fn_test_side_in_sideclass :: proc(st: ^Init_State, osclass: I_Val, side_slot: int) -> bool {
+	if ival_is_nil(osclass) { return false }
+	#partial switch osclass.kind {
+	case .Text:
+		if side_slot != 0 {
+			s := &st.sides[side_slot]
+			if len(s.sideclass) == 0 { return false }
+			return s.sideclass == osclass.text
+		}
+		return osclass.text == "independent"
+	case .Int, .Fixed:
+		n, _ := ival_as_num(osclass)
+		return i64(st.sides[side_slot].id) == n
+	case .List:
+		for it in osclass.list {
+			if sc_fn_test_side_in_sideclass(st, it, side_slot) { return true }
+		}
+		return false
 	}
-	return false
+	// Historical permissive fallback for garbled sideclass expressions.
+	return true
+}
+
+sc_eval_sideclass_boolean :: proc(st: ^Init_State, expr: I_Val, side_slot: int, dflt: bool) -> bool {
+	if ival_is_nil(expr) { return dflt }
+	if expr.kind == .List && len(expr.list) > 0 && expr.list[0].kind == .Sym {
+		op := expr.list[0].text
+		if op == "and" {
+			a := sc_eval_sideclass_boolean(st, expr.list[1] if len(expr.list) > 1 else ival_nil(), side_slot, dflt)
+			b := sc_eval_sideclass_boolean(st, expr.list[2] if len(expr.list) > 2 else ival_nil(), side_slot, dflt)
+			return a && b
+		}
+		if op == "or" {
+			a := sc_eval_sideclass_boolean(st, expr.list[1] if len(expr.list) > 1 else ival_nil(), side_slot, dflt)
+			b := sc_eval_sideclass_boolean(st, expr.list[2] if len(expr.list) > 2 else ival_nil(), side_slot, dflt)
+			return a || b
+		}
+		if op == "not" {
+			return !sc_eval_sideclass_boolean(st, expr.list[1] if len(expr.list) > 1 else ival_nil(), side_slot, dflt)
+		}
+	}
+	return sc_fn_test_side_in_sideclass(st, expr, side_slot)
+}
+
+sc_finalize_scorekeepers :: proc(st: ^Init_State) {
+	for &sk in st.scorekeepers {
+		sk.whomask = -1 // ALLSIDES
+		sk.knowntomask = -1
+		if !ival_is_nil(sk.who) {
+			mask: i64 = 0
+			for si := 0; si < len(st.sides); si += 1 {
+				if sc_eval_sideclass_boolean(st, sk.who, si, false) {
+					mask = sc_add_side_to_set(st.sides[si].id, mask)
+				}
+			}
+			sk.whomask = mask
+		}
+		if !ival_is_nil(sk.knownto) {
+			mask: i64 = 0
+			for si := 0; si < len(st.sides); si += 1 {
+				if sc_eval_sideclass_boolean(st, sk.knownto, si, false) {
+					mask = sc_add_side_to_set(st.sides[si].id, mask)
+				}
+			}
+			sk.knowntomask = mask
+		}
+	}
 }
 
 sc_sk_applicable :: proc(st: ^Init_State, side_slot: int, sk: ^I_Scorekeeper) -> bool {
-	if !st.sides[side_slot].ingame { return false }
-	// M6 scorekeepers use the default ALLSIDES mask; explicit applies-to is
-	// evaluated by M9.
-	_ = sk
-	return true
+	if side_slot < 0 || side_slot >= len(st.sides) { return false }
+	return st.sides[side_slot].ingame && sc_side_in_set(st.sides[side_slot].id, sk.whomask)
 }
+
+// ---- Ranking scorekeepers ----
 
 sc_eval_last_side_wins :: proc(st: ^Init_State, sk: ^I_Scorekeeper) {
 	if st.num_sides_originally < 2 { return }
@@ -254,7 +328,7 @@ sc_eval_last_side_wins :: proc(st: ^Init_State, sk: ^I_Scorekeeper) {
 	numleft := 0
 	for si := 0; si < len(st.sides); si += 1 {
 		if sc_inactive_indepside(st, si) { continue }
-		if !sc_sk_applicable(st, si, sk) { continue }
+		if !sc_side_in_set(st.sides[si].id, sk.whomask) { continue }
 		if st.sides[si].ingame {
 			points := sc_side_point_value(st, si)
 			if points == 0 {
@@ -275,75 +349,160 @@ sc_eval_last_side_wins :: proc(st: ^Init_State, sk: ^I_Scorekeeper) {
 	}
 }
 
-sc_eval_sk_form :: proc(st: ^Init_State, side_slot: int, sk: ^I_Scorekeeper, form: I_Val) {
-	// Minimal M6 surface: last-side-wins, win, lose, end.
-	if form.kind == .Sym {
-		switch form.text {
-		case "last-side-wins":
-			_ = side_slot
-			sc_eval_last_side_wins(st, sk)
-		case "win":
-			if st.sides[side_slot].ingame && !st.score_only_checking {
-				sc_side_wins(st, side_slot, sk.id)
-			}
-		case "lose":
-			if st.sides[side_slot].ingame && !st.score_only_checking {
-				sc_side_loses(st, side_slot, -1, sk.id)
-			}
-		case "end":
-			if !st.score_only_checking { sc_all_sides_draw(st) }
+sc_eval_last_alliance_wins :: proc(st: ^Init_State, sk: ^I_Scorekeeper) {
+	if st.num_sides_originally < 2 { return }
+	nsides := len(st.sides)
+	sidepoints := make([]i64, nsides)
+	defer delete(sidepoints)
+	alliancepoints := make([]i64, nsides)
+	defer delete(alliancepoints)
+	for si := 0; si < nsides; si += 1 {
+		if st.sides[si].ingame {
+			sidepoints[si] = i64(sc_side_point_value(st, si))
 		}
-		return
 	}
-	if form.kind == .List && len(form.list) > 0 {
-		if form.list[0].kind == .Sym {
-			switch form.list[0].text {
-			case "last-side-wins":
-				sc_eval_last_side_wins(st, sk)
-			case "win":
-				if st.sides[side_slot].ingame && !st.score_only_checking {
-					sc_side_wins(st, side_slot, sk.id)
+	for si := 0; si < nsides; si += 1 {
+		if st.sides[si].ingame {
+			for sj := 0; sj < nsides; sj += 1 {
+				if si == sj || i_trusted_side(st, si, sj) {
+					alliancepoints[si] += sidepoints[sj]
 				}
-			case "lose":
-				if st.sides[side_slot].ingame && !st.score_only_checking {
-					sc_side_loses(st, side_slot, -1, sk.id)
+			}
+		}
+	}
+	winner := -1
+	numleft := 0
+	for si := 0; si < nsides; si += 1 {
+		if sc_inactive_indepside(st, si) { continue }
+		if !sc_side_in_set(st.sides[si].id, sk.whomask) { continue }
+		if st.sides[si].ingame {
+			if alliancepoints[si] == 0 {
+				if !st.score_only_checking {
+					sc_side_loses(st, si, -1, sk.id)
 				}
-			case "end":
-				if !st.score_only_checking { sc_all_sides_draw(st) }
+			} else {
+				numleft += 1
+				winner = si
+			}
+		}
+	}
+	if numleft == 0 { return }
+	alliancewins := true
+	for si := 0; si < nsides; si += 1 {
+		if sc_inactive_indepside(st, si) { continue }
+		if !sc_side_in_set(st.sides[si].id, sk.whomask) { continue }
+		if st.sides[si].ingame && si != 0 && si != winner &&
+			!i_trusted_side(st, winner, si) {
+			alliancewins = false
+			break
+		}
+	}
+	if alliancewins {
+		st.score_we_have_a_winner = true
+		for si := 0; si < nsides; si += 1 {
+			if sc_inactive_indepside(st, si) { continue }
+			if !sc_side_in_set(st.sides[si].id, sk.whomask) { continue }
+			if st.sides[si].ingame && (si == winner || i_trusted_side(st, winner, si)) {
+				if !st.score_only_checking {
+					sc_side_wins(st, si, sk.id)
+				}
 			}
 		}
 	}
 }
 
 sc_run_scorekeeper :: proc(st: ^Init_State, side_slot: int, sk: ^I_Scorekeeper) {
-	sc_eval_sk_form(st, side_slot, sk, sk.body)
+	res := sc_eval_sk_form(st, side_slot, sk, sk.body)
+	ival_destroy(&res)
+}
+
+sc_generate_effective_whomask :: proc(st: ^Init_State, sk: ^I_Scorekeeper) -> i64 {
+	if ival_is_nil(sk.when_val) || sk.when_val.kind != .List {
+		return sk.whomask
+	}
+	if len(sk.when_val.list) < 2 {
+		// cdr(when) is nil.
+		return 0
+	}
+	first := sk.when_val.list[1]
+	if first.kind == .List {
+		mask: i64 = 0
+		for si := 0; si < len(st.sides); si += 1 {
+			if !sc_sk_applicable(st, si, sk) { continue }
+			ev := sc_eval_sk_test(st, si, sk, first)
+			nonnil := !ival_is_nil(ev)
+			ival_destroy(&ev)
+			if nonnil {
+				mask = sc_add_side_to_set(st.sides[si].id, mask)
+			}
+		}
+		return mask
+	}
+	if first.kind == .Int || first.kind == .Fixed {
+		n, _ := ival_as_num(first)
+		if n <= init_globals_get_int(st, "turn") { return sk.whomask }
+		return 0
+	}
+	return 0
+}
+
+// ---- Scorekeeper triggers ----
+
+sc_check_pre_turn_scores :: proc(st: ^Init_State) {
+	for &sk in st.scorekeepers {
+		if !(sk.when_val.kind == .Sym && sk.when_val.text == "before-turn") { continue }
+		for si := 0; si < len(st.sides); si += 1 {
+			if sc_sk_applicable(st, si, &sk) {
+				sc_run_scorekeeper(st, si, &sk)
+			}
+		}
+	}
+}
+
+sc_check_post_action_scores :: proc(st: ^Init_State) {
+	for &sk in st.scorekeepers {
+		if !(sk.when_val.kind == .Sym && sk.when_val.text == "after-action") { continue }
+		if !ival_is_nil(sk.trigger) && !sk.triggered { continue }
+		for si := 0; si < len(st.sides); si += 1 {
+			if sc_sk_applicable(st, si, &sk) {
+				sc_run_scorekeeper(st, si, &sk)
+			}
+		}
+	}
 }
 
 sc_check_post_event_scores :: proc(st: ^Init_State) {
-	for ski := 0; ski < len(st.scorekeepers); ski += 1 {
-		sk := &st.scorekeepers[ski]
-		if !sc_sk_when_matches(sk, "after-event") { continue }
-		if sk.trigger.kind != .Nil && !sk.triggered { continue }
+	for &sk in st.scorekeepers {
+		if !(sk.when_val.kind == .Sym && sk.when_val.text == "after-event") { continue }
+		if !ival_is_nil(sk.trigger) && !sk.triggered { continue }
 		for si := 0; si < len(st.sides); si += 1 {
-			if sc_sk_applicable(st, si, sk) {
-				sc_run_scorekeeper(st, si, sk)
+			if sc_sk_applicable(st, si, &sk) {
+				sc_run_scorekeeper(st, si, &sk)
 			}
 		}
 	}
 }
 
 sc_check_post_turn_scores :: proc(st: ^Init_State) {
-	// C check_post_turn_scores runs when when is nil or after-turn.
-	for ski := 0; ski < len(st.scorekeepers); ski += 1 {
-		sk := &st.scorekeepers[ski]
-		if sk.when_val.kind != .Nil && !sc_sk_when_matches(sk, "after-turn") { continue }
-		if sk.body.kind == .Sym && sk.body.text == "last-side-wins" {
-			sc_eval_last_side_wins(st, sk)
+	for &sk in st.scorekeepers {
+		wv := sk.when_val
+		if !ival_is_nil(wv) && wv.kind == .List {
+			wv = wv.list[0] if len(wv.list) > 0 else ival_nil()
+		}
+		if !ival_is_nil(wv) && !(wv.kind == .Sym && wv.text == "after-turn") {
 			continue
 		}
-		for si := 0; si < len(st.sides); si += 1 {
-			if sc_sk_applicable(st, si, sk) {
-				sc_run_scorekeeper(st, si, sk)
+		ewhomask := sc_generate_effective_whomask(st, &sk)
+		if ewhomask == 0 { continue }
+		if sk.body.kind == .Sym && sk.body.text == "last-side-wins" {
+			sc_eval_last_side_wins(st, &sk)
+		} else if sk.body.kind == .Sym && sk.body.text == "last-alliance-wins" {
+			sc_eval_last_alliance_wins(st, &sk)
+		} else {
+			for si := 0; si < len(st.sides); si += 1 {
+				if sc_side_in_set(st.sides[si].id, ewhomask) {
+					sc_run_scorekeeper(st, si, &sk)
+				}
 			}
 		}
 	}

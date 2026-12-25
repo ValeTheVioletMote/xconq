@@ -893,13 +893,15 @@ ph_has_post_event_scorekeeper :: proc(st: ^Init_State) -> bool {
 ph_record_event4 :: proc(st: ^Init_State, hevt: i32, observers: i32, d0, d1, d2, d3: int) {
 	if !st.history_started || st.history_ended { return }
 	date := i32(init_globals_get_int(st, "turn"))
-	append(&st.hist_events, I_Hist_Event{
+	ev := I_Hist_Event{
 		type = hevt, startdate = date, enddate = date, observers = observers,
 		data = [4]i32{i32(d0), i32(d1), i32(d2), i32(d3)},
-	})
+	}
+	append(&st.hist_events, ev)
 	if !st.endofgame && ph_has_post_event_scorekeeper(st) {
 		st.need_post_event_scores = true
 	}
+	m9_notify_event(st, ev)
 }
 
 ph_record_event_n :: proc(st: ^Init_State, hevt: i32, observers: i32, data: []i32) {
@@ -916,6 +918,7 @@ ph_record_event_n :: proc(st: ^Init_State, hevt: i32, observers: i32, data: []i3
 	if !st.endofgame && ph_has_post_event_scorekeeper(st) {
 		st.need_post_event_scores = true
 	}
+	m9_notify_event(st, ev)
 }
 
 ph_history_start :: proc(st: ^Init_State) {

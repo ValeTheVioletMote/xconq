@@ -8,6 +8,7 @@ Property_Default_Str :: struct { name: string, value: string }
 Table_Def :: struct { name: string, c1, c2: u8, valtype: u8, dflt, lo, hi: i64 }
 Action_Def :: struct { name, argtypes, doc: string }
 Task_Def :: struct { name, display_name, argtypes: string }
+Goal_Def :: struct { name, display_name, argtypes: string }
 Command_Def :: struct { name, key, handler, help: string }
 Hevt_Def :: struct { name, code, datadescs: string }
 
@@ -761,6 +762,20 @@ TASK_DEFS := [?]Task_Def{
 	{name = "repair", display_name = "Repair", argtypes = "Un"},
 	{name = "resupply", display_name = "Resupply", argtypes = "mU"},
 	{name = "sentry", display_name = "Sentry", argtypes = "n"},
+}
+
+GOAL_DEFS := [?]Goal_Def{
+	{name = "no-goal", display_name = "No goal", argtypes = ""},
+	{name = "vicinity-is-known", display_name = "Vicinity is known", argtypes = "xywh"},
+	{name = "positions-known", display_name = "Positions known", argtypes = "S"},
+	{name = "cell-is-occupied", display_name = "Cell is occupied", argtypes = "xy"},
+	{name = "occupy", display_name = "Occupy", argtypes = "U"},
+	{name = "find-spot-to-build", display_name = "Find spot to build", argtypes = "u"},
+	{name = "vicinity-is-held", display_name = "Vicinity is held", argtypes = "xywh"},
+	{name = "has-unit-type", display_name = "Has unit type", argtypes = "un"},
+	{name = "has-unit-type-near", display_name = "Has unit type near", argtypes = "unxyr"},
+	{name = "has-material-type", display_name = "Has material type", argtypes = "mn"},
+	{name = "keep-formation", display_name = "Keep formation", argtypes = "Uxydf"},
 }
 
 PLAN_DEFS := [?]string{

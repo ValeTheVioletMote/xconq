@@ -1,6 +1,6 @@
 # Mercurius status
 
-Date: 2026-12-24
+Date: 2026-12-25
 Branch: `mercurius`
 
 ## Completed (verified by `mercurius/scripts/test.sh` and packaging smoke)
@@ -62,6 +62,40 @@ Branch: `mercurius`
     across all 77 shipped `fullsave2` modules with zero diffs (only documented
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
+
+- **M9 — Plans, doctrines, agreements, events, scorekeepers, setup, and victory:**
+  - Ported scorekeeper expression/list evaluator quirks, side-class masks,
+    initial score setup, applicable/known-to masks, scorekeeper persistence,
+    trigger gating, after-action/after-event/after-turn evaluation,
+    `last-side-wins`, `last-alliance-wins`, controlled-side loss transfer,
+    draw/elimination, victory/loss notices, and game-end flow.
+  - Implemented canonical goal/task/plan parsing and serialization (all 6 plan
+    types, 6 goal forms, 17 task types), standing-order parse/add-at-front/
+    condition matching/cancel runtime behavior (including historical always
+    branch omission), formation runtime movement, unit naming events, and
+    command paths for `name`, `formation`, `trust`, `distrust`, `submit`,
+    `release`, `draw`, `resign`, `ai`, `research`, `doctrine`, `run`,
+    `replan`, `c-rate`, `if` standing orders, and additional-side players.
+  - Implemented doctrines (`resupply/rearm/repair/construction-run/locked`),
+    per-side/unit-type doctrine overrides and command mutation rules, setup
+    classes/possible-sides/start-with/advantage clamping, players/side
+    assignment parity, and trust/trade list handling.
+  - Implemented agreement model/lifecycle where historical `cmd.c`/`read.c`
+    agreement code is dormant under `#if 0` (draft/propose/sign/terms/masks),
+    with native lifecycle tests and clean rejection for malformed commands.
+  - Ported historical `evt`/`exu` setup/save forms, event notice/narrative
+    capture and printing, generic side/unit event notices, historical
+    side-desig/past-unit-handle aliasing quirks, `event-notices`/
+    `event-narratives` pattern matching (`unit-starved`/`unit-vanished`),
+    `action-notices`, combat reports, and revolt/surrender/capture notices;
+    oracle stdout notice parity verified for victory/draw/event fixtures.
+  - Added 16 M9 fixtures/traces covering plans/formations, standing orders,
+    doctrines, advantages, possible-sides/classes, player assignment, score
+    evaluation/masks/triggers, victory/alliance/loss/draw, notices/narratives,
+    and loaded `evt`/`exu` history. All 16 full-state oracle comparisons and the
+    notice golden checks match, as do deterministic replay checks and
+    leak-checked package tests (41 engine tests). The M0-M9 lane and AppImage
+    package smoke pass.
 
 - **M8 — Turn lifecycle, world simulation, environment, and unit fates:**
   - Ported historical turn-start/turn-end phase ordering, ACP/schedule/reserve/
@@ -226,10 +260,9 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M9 plans, doctrines, agreements, events, scorekeepers, setup, and victory:
-port plan selection/execution, standing orders/auto-plan/auto-finish, doctrine
-constraints/crossover, agreement lifecycle, event/notice forms/narratives,
-scorekeeper evaluation/scoping/victory/loss/draw/elimination, setup rules
-(classes, possible sides, advantage, trust/trade, start-with, additional sides,
-resignation, validation), and the expression evaluator surface they require
-against seeded oracle traces.
+Begin M10 per-side visibility, fog, and view projection: replace approximate
+radius visibility with historical see-chance/adjacent/at/mistake rules,
+terrain/height/occupant/weapon effects, `see-always`, `lose-track`, spies,
+capture knowledge, `already-seen`, initial radius, world-seen/see-all,
+coverage/view-history layers, and per-side unit/terrain/material visibility,
+then route UI, AI, saves, snapshots, and networking through one side projection.

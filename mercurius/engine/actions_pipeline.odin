@@ -369,6 +369,7 @@ action_execute :: proc(st: ^Init_State, actor_slot: int, action: Action_State) -
 		u.plan_lastaction = action
 		u.plan_lastresult = rslt
 	}
+	sc_check_post_action_scores(st)
 	return rslt
 }
 
@@ -716,15 +717,87 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		return out
 	}
 	// Named commands.
+	if cmd.name == "if" {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		if st.endofgame { return command_reject(.GameOver, &out) }
+		if !m9_parse_text_standing_order(st, side_slot, cmd.raw_args) {
+			return command_reject(.InvalidArgs, &out)
+		}
+		out.status = .Accepted
+		return out
+	}
 	if cmd.class == .UI_Only || cmd.class == .System_Only ||
 		cmd.class == .Debug_Only || cmd.class == .Design_Only {
 		out.status = .ClassifiedOnly
 		out.reason = .ClassifiedOnly
 		return out
 	}
+	if cmd.name == "run" {
+		if st.endofgame { return command_reject(.GameOver, &out) }
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		spec := strings.trim_space(cmd.raw_args)
+		turns: i64 = 0
+		if len(spec) > 0 {
+			if n, ok := parse_i32_token(spec); ok { turns = i64(n) }
+		} else if cmd.prefix > 0 {
+			turns = i64(cmd.prefix)
+		}
+		if turns < 0 { turns = 0 }
+		if turns > 0 { st.sides[side_slot].autofinish = true }
+		out.status = .Accepted
+		return out
+	}
+	if cmd.name == "rate" {
+		out.status = .Accepted
+		return out
+	}
+	if cmd.name == "c-rate" {
+		if st.endofgame { return command_reject(.GameOver, &out) }
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		m1 := -1
+		for a := 0; a < len(st.materials.rows) && m1 < 0; a += 1 {
+			for b := 0; b < len(st.materials.rows); b += 1 {
+				if itable_get(st, "conversion", a, b) > 0 { m1 = a; break }
+			}
+		}
+		if m1 >= 0 && len(st.sides[side_slot].c_rates) > 0 {
+			pos := 0
+			spec := strings.trim_space(cmd.raw_args)
+			for b := 0; b < len(st.materials.rows); b += 1 {
+				if itable_get(st, "conversion", m1, b) <= 0 { continue }
+				for pos < len(spec) && (spec[pos] == ' ' || spec[pos] == '\t') { pos += 1 }
+				start := pos
+				if pos < len(spec) && (spec[pos] == '-' || spec[pos] == '+') { pos += 1 }
+				digits := pos
+				for pos < len(spec) && spec[pos] >= '0' && spec[pos] <= '9' { pos += 1 }
+				if pos == digits { break }
+				if n, ok := parse_i32_token(spec[start:pos]); ok && b < len(st.sides[side_slot].c_rates) {
+					st.sides[side_slot].c_rates[b] = n
+				}
+			}
+		}
+		out.status = .Accepted
+		return out
+	}
+	if cmd.name == "replan" {
+		if st.endofgame { return command_reject(.GameOver, &out) }
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		for ui := 0; ui < len(st.units); ui += 1 {
+			u := &st.units[ui]
+			if !u.used || !u.plan_present || !i_hu_in_play(st, ui) { continue }
+			if int(u.side) != side_slot { continue }
+			ph_force_replan(st, ui)
+		}
+		out.status = .Accepted
+		return out
+	}
 	switch cmd.name {
 	case "reserve", "sleep", "wake", "wakeall", "auto", "clear-plan",
-		"delay", "replan", "idle", "return", "collect", "formation", "name",
+		"delay", "idle", "return", "collect", "formation", "name",
 		"northeast", "east", "southeast", "southwest", "west", "northwest",
 		"north", "south", "northeast-multiple", "east-multiple", "southeast-multiple",
 		"southwest-multiple", "west-multiple", "northwest-multiple",
@@ -766,9 +839,6 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		case "delay":
 			if !u.plan_present { return command_reject(.NoPlan, &out) }
 			ph_delay_unit(st, actor_slot, true)
-		case "replan":
-			if !u.plan_present { return command_reject(.NoPlan, &out) }
-			ph_force_replan(st, actor_slot)
 		case "idle":
 			if !u.plan_present { return command_reject(.NoPlan, &out) }
 			n := cmd.prefix
@@ -799,10 +869,53 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 			t := Task_State{kind = i32(Task_Index.Collect)}
 			t.args[0] = m; t.args[1] = x; t.args[2] = y
 			ph_add_task(st, actor_slot, CLEAR_AGENDA, t)
-		case "formation", "name":
-			// Headless argument forms for these are completed with M9.
-			out.status = .Unsupported
-			out.reason = .Unsupported
+		case "formation":
+			if !u.plan_present { return command_reject(.NoPlan, &out) }
+			fields := strings.fields(cmd.raw_args)
+			defer delete(fields)
+			if len(fields) == 0 {
+				m9_set_formation(st, actor_slot, -1, 0, 0, 0, 0)
+				out.status = .Accepted
+				return out
+			}
+			tok0 := m9_trim_quotes(fields[0])
+			if tok0 == "none" || tok0 == "clear" || tok0 == "nil" {
+				m9_set_formation(st, actor_slot, -1, 0, 0, 0, 0)
+				out.status = .Accepted
+				return out
+			}
+			leader_id, lok := parse_i32_token(tok0)
+			if !lok { return command_reject(.InvalidArgs, &out) }
+			ls := action_find_unit_alive(st, leader_id)
+			if ls < 0 { return command_reject(.ActionResultRejected, &out) }
+			dx: i32 = 0; dy: i32 = 0; dist: i32 = 1; flex: i32 = 1
+			if len(fields) >= 5 {
+				xv, xok := parse_i32_token(m9_trim_quotes(fields[1]))
+				yv, yok := parse_i32_token(m9_trim_quotes(fields[2]))
+				dv, dok := parse_i32_token(m9_trim_quotes(fields[3]))
+				fv, fok := parse_i32_token(m9_trim_quotes(fields[4]))
+				if !xok || !yok || !dok || !fok { return command_reject(.InvalidArgs, &out) }
+				dx = xv; dy = yv; dist = dv; flex = fv
+			} else if len(fields) == 2 {
+				dv, dok := parse_i32_token(m9_trim_quotes(fields[1]))
+				if !dok { return command_reject(.InvalidArgs, &out) }
+				dx = st.units[actor_slot].x - st.units[ls].x
+				dy = st.units[actor_slot].y - st.units[ls].y
+				dist = dv
+			} else {
+				dx = st.units[actor_slot].x - st.units[ls].x
+				dy = st.units[actor_slot].y - st.units[ls].y
+			}
+			m9_set_formation(st, actor_slot, ls, dx, dy, dist, flex)
+			out.status = .Accepted
+			return out
+		case "name":
+			nm := strings.trim_space(cmd.raw_args)
+			nm = m9_trim_quotes(nm)
+			if !m9_set_unit_name(st, actor_slot, nm) {
+				return command_reject(.ActionResultRejected, &out)
+			}
+			out.status = .Accepted
 			return out
 		case "northeast", "east", "southeast", "southwest", "west", "northwest",
 			"north", "south", "northeast-multiple", "east-multiple", "southeast-multiple",
@@ -858,6 +971,193 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		}
 		out.status = .Accepted
 		return out
+	case "doctrine": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		spec := strings.trim_space(cmd.raw_args)
+		if strings.has_prefix(spec, "set ") {
+			if !m9_set_doctrine_spec(st, side_slot, strings.trim_space(spec[4:])) {
+				return command_reject(.InvalidArgs, &out)
+			}
+		}
+		out.status = .Accepted
+		return out
+	}
+	case "trust", "distrust": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		spec := strings.trim_space(cmd.raw_args)
+		if len(spec) == 0 { out.status = .Accepted; return out }
+		side2 := m9_find_side_spec(st, spec)
+		if side2 < 0 { return command_reject(.UnknownSide, &out) }
+		if side2 == side_slot { return command_reject(.InvalidArgs, &out) }
+		val: i32 = 1 if cmd.name == "trust" else 0
+		if !m9_set_trust(st, side_slot, side2, val) {
+			return command_reject(.InvalidArgs, &out)
+		}
+		out.status = .Accepted
+		return out
+	}
+	case "submit": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		if st.sides[side_slot].controlled_by >= 0 {
+			return command_reject(.InvalidArgs, &out)
+		}
+		spec := strings.trim_space(cmd.raw_args)
+		if len(spec) == 0 { return command_reject(.InvalidArgs, &out) }
+		side2 := m9_find_side_spec(st, spec)
+		if side2 < 0 { return command_reject(.UnknownSide, &out) }
+		if side2 == side_slot { return command_reject(.InvalidArgs, &out) }
+		if !m9_set_controlled_by(st, side_slot, side2, true) {
+			return command_reject(.InvalidArgs, &out)
+		}
+		out.status = .Accepted
+		return out
+	}
+	case "release": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		spec := strings.trim_space(cmd.raw_args)
+		if len(spec) == 0 { return command_reject(.InvalidArgs, &out) }
+		side2 := m9_find_side_spec(st, spec)
+		if side2 < 0 { return command_reject(.UnknownSide, &out) }
+		if side2 == side_slot { return command_reject(.InvalidArgs, &out) }
+		ctrl_id := st.sides[side_slot].id
+		if st.sides[side2].controlled_by != ctrl_id && st.sides[side2].controlled_by_id != ctrl_id {
+			return command_reject(.InvalidArgs, &out)
+		}
+		if !m9_set_controlled_by(st, side2, side_slot, false) {
+			return command_reject(.InvalidArgs, &out)
+		}
+		out.status = .Accepted
+		return out
+	}
+	case "draw": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		val := cmd.prefix != 0
+		if cmd.prefix < 0 { val = true }
+		st.sides[side_slot].willingtodraw = val
+		out.status = .Accepted
+		return out
+	}
+	case "resign": {
+		if st.endofgame { return command_reject(.GameOver, &out) }
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		if !st.sides[side_slot].ingame { return command_reject(.InvalidArgs, &out) }
+		sc_side_loses(st, side_slot, -1, -1)
+		out.status = .Accepted
+		return out
+	}
+	case "ai": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		spec := strings.trim_space(cmd.raw_args)
+		if spec == "help" || spec == "?" { out.status = .Accepted; return out }
+		if spec == "+" { st.sides[side_slot].ai_may_resign = true; out.status = .Accepted; return out }
+		if spec == "-" { st.sides[side_slot].ai_may_resign = false; out.status = .Accepted; return out }
+		pid := st.sides[side_slot].player_id
+		pidx := i_find_player_index(st, pid)
+		if pidx < 0 { return command_reject(.InvalidArgs, &out) }
+		pl := &st.players[pidx]
+		ai_name := spec
+		if len(ai_name) == 0 {
+			if len(pl.aitypename) > 0 { ai_name = "" } else { ai_name = "mplayer" }
+		} else if ai_name == "none" {
+			ai_name = ""
+		}
+		if len(pl.aitypename) > 0 { delete(pl.aitypename) }
+		pl.aitypename = strings.clone(ai_name)
+		out.status = .Accepted
+		return out
+	}
+	case "research": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		spec := strings.trim_space(cmd.raw_args)
+		if len(spec) == 0 { out.status = .Accepted; return out }
+		if len(st.advances.rows) == 0 { return command_reject(.InvalidArgs, &out) }
+		if init_globals_get_int(st, "side-can-research") == 0 {
+			return command_reject(.InvalidArgs, &out)
+		}
+		if spec == "nothing" {
+			m9_set_research_topic(st, side_slot, -1)
+			out.status = .Accepted
+			return out
+		}
+		found := -1
+		ambiguous := false
+		for r, ai in st.advances.rows {
+			if strings.contains(r.name, spec) {
+				if found >= 0 { ambiguous = true; break }
+				found = ai
+			}
+		}
+		if found < 0 || ambiguous { return command_reject(.InvalidArgs, &out) }
+		m9_set_research_topic(st, side_slot, i32(found))
+		out.status = .Accepted
+		return out
+	}
+	case "agreement-draft": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		title := m9_trim_quotes(strings.trim_space(cmd.raw_args))
+		_ = m9_agreement_create(st, side_slot, title)
+		out.status = .Accepted
+		return out
+	}
+	case "agreement-drafter", "agreement-proposer", "agreement-signer": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		fields := strings.fields(cmd.raw_args)
+		defer delete(fields)
+		if len(fields) == 0 { return command_reject(.InvalidArgs, &out) }
+		aid, aok := parse_i32_token(m9_trim_quotes(fields[0]))
+		if !aok { return command_reject(.InvalidArgs, &out) }
+		ai := m9_agreement_find(st, aid)
+		if ai < 0 { return command_reject(.ActionResultRejected, &out) }
+		target := side_slot
+		if len(fields) > 1 {
+			target = m9_find_side_spec(st, strings.join(fields[1:], " "))
+			if target < 0 { return command_reject(.UnknownSide, &out) }
+		}
+		which := 0
+		if cmd.name == "agreement-proposer" { which = 1 }
+		if cmd.name == "agreement-signer" { which = 2 }
+		if !m9_agreement_add_mask(st, ai, target, which) {
+			return command_reject(.InvalidArgs, &out)
+		}
+		out.status = .Accepted
+		return out
+	}
+	case "agreement-propose", "agreement-sign": {
+		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
+		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
+		spec := strings.trim_space(cmd.raw_args)
+		aid, aok := parse_i32_token(m9_trim_quotes(spec))
+		if !aok { return command_reject(.InvalidArgs, &out) }
+		ai := m9_agreement_find(st, aid)
+		if ai < 0 { return command_reject(.ActionResultRejected, &out) }
+		ok := (m9_agreement_propose(st, ai, side_slot) if cmd.name == "agreement-propose" else m9_agreement_sign(st, ai, side_slot))
+		if !ok { return command_reject(.InvalidArgs, &out) }
+		out.status = .Accepted
+		return out
+	}
+	case "agreement-term": {
+		spec := strings.trim_space(cmd.raw_args)
+		sp := strings.index_byte(spec, ' ')
+		if sp <= 0 { return command_reject(.InvalidArgs, &out) }
+		aid, aok := parse_i32_token(m9_trim_quotes(spec[:sp]))
+		if !aok { return command_reject(.InvalidArgs, &out) }
+		ai := m9_agreement_find(st, aid)
+		if ai < 0 { return command_reject(.ActionResultRejected, &out) }
+		term := strings.trim_space(spec[sp + 1:])
+		if !m9_agreement_term(st, ai, term) { return command_reject(.InvalidArgs, &out) }
+		out.status = .Accepted
+		return out
+	}
 	case "add-player":
 		if st.endofgame {
 			return command_reject(.GameOver, &out)

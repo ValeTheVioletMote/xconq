@@ -274,7 +274,7 @@ alive before rules grow sideways.
 - **Exit:** complete turn execution matches oracle state/events.
 
 ### M9 — Plans, doctrines, agreements, events, scorekeepers, setup, and victory
-- **Status:** `[ ]` **Depends:** M6–M8
+- **Status:** `[x]` **Depends:** M6–M8
 - **Work:** Implement plan selection/execution, standing orders/auto-plan/
   auto-finish, doctrine constraints/crossover, agreement lifecycle, event/notice
   forms/narratives, scorekeeper evaluation/scoping/victory/loss/draw/elimination,

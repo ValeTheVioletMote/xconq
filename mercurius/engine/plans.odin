@@ -454,6 +454,17 @@ ph_plan_passive :: proc(st: ^Init_State, slot: int) {
 		_ = ph_execute_task(st, slot)
 		return
 	}
+	if int(u.side) >= 0 && int(u.side) < len(st.sides) &&
+		len(st.sides[int(u.side)].orders) > 0 &&
+		m9_execute_standing_order(st, slot, true) {
+		_ = ph_execute_task(st, slot)
+		return
+	}
+	u = &st.units[slot]
+	if u.plan_present && !ival_is_nil(u.plan_formation) && m9_move_into_formation(st, slot) {
+		_ = ph_execute_task(st, slot)
+		return
+	}
 	ph_set_waiting_for_tasks(st, slot, true)
 }
 

@@ -507,6 +507,29 @@ emit_plans :: proc(out: ^strings.Builder, file: string) {
 	strings.write_string(out, "}\n\n")
 }
 
+emit_goals :: proc(out: ^strings.Builder, file: string) {
+	data, _ := os.read_entire_file(file, context.allocator)
+	src := strip_c_comments(string(data))
+	delete(data)
+	strings.write_string(out, "GOAL_DEFS := [?]Goal_Def{\n")
+	for args in parse_macro_calls(src, "DEF_GOAL(") {
+		if len(args) < 4 {
+			continue
+		}
+		name, _ := value_string(args[0])
+		dname, _ := value_string(args[1])
+		argtypes, _ := value_string(args[3])
+		strings.write_string(out, "\t{name = ")
+		write_odin_string(out, strings.clone(name))
+		strings.write_string(out, ", display_name = ")
+		write_odin_string(out, dname)
+		strings.write_string(out, ", argtypes = ")
+		write_odin_string(out, argtypes)
+		strings.write_string(out, "},\n")
+	}
+	strings.write_string(out, "}\n\n")
+}
+
 emit_commands :: proc(out: ^strings.Builder, file: string) {
 	data, _ := os.read_entire_file(file, context.allocator)
 	src := strip_c_comments(string(data))
@@ -591,6 +614,7 @@ generate :: proc(kernel_dir: string) -> string {
 	strings.write_string(&out, "Table_Def :: struct { name: string, c1, c2: u8, valtype: u8, dflt, lo, hi: i64 }\n")
 	strings.write_string(&out, "Action_Def :: struct { name, argtypes, doc: string }\n")
 	strings.write_string(&out, "Task_Def :: struct { name, display_name, argtypes: string }\n")
+	strings.write_string(&out, "Goal_Def :: struct { name, display_name, argtypes: string }\n")
 	strings.write_string(&out, "Command_Def :: struct { name, key, handler, help: string }\n")
 	strings.write_string(&out, "Hevt_Def :: struct { name, code, datadescs: string }\n\n")
 
@@ -602,6 +626,7 @@ generate :: proc(kernel_dir: string) -> string {
 	emit_tables(&out, join_file(kernel_dir, "table.def"))
 	emit_actions(&out, join_file(kernel_dir, "action.def"))
 	emit_tasks(&out, join_file(kernel_dir, "task.def"))
+	emit_goals(&out, join_file(kernel_dir, "goal.def"))
 	emit_plans(&out, join_file(kernel_dir, "plan.def"))
 	emit_commands(&out, join_file(kernel_dir, "cmd.def"))
 	emit_hevts(&out, join_file(kernel_dir, "history.def"))

@@ -269,13 +269,18 @@ I_Area :: struct {
 }
 
 I_Doctrine :: struct {
-	id:                 i32,
-	name:               string, // owned
-	resupply_percent:   i32,
-	rearm_percent:      i32,
-	repair_percent:     i32,
-	locked:             bool,
-	construction_run:   [dynamic]i32,
+	id:                   i32,
+	name:                 string, // owned
+	resupply_percent:     i32,
+	rearm_percent:        i32,
+	repair_percent:       i32,
+	resupply_complete:    i32,
+	rearm_complete:       i32,
+	repair_complete:      i32,
+	min_turns_food:       i32,
+	min_distance_fuel:    i32,
+	locked:               i32,
+	construction_run:     [dynamic]i32,
 }
 
 I_Player :: struct {
@@ -301,6 +306,8 @@ I_Scorekeeper :: struct {
 	keepscore: bool,
 	initial:   i64,
 	scorenum:  i32,
+	whomask:    i64,
+	knowntomask: i64,
 }
 
 I_UView :: struct {
@@ -363,6 +370,7 @@ I_Side :: struct {
 	doctrines_locked: bool,
 	raw_scores:    [dynamic]i64,
 	willingtodraw: bool,
+	last_notice_date: i32,
 	priority:      i32,
 	status:        i32,
 	default_doctrine: i32,
@@ -425,6 +433,7 @@ I_Side :: struct {
 	ai_alpoints0: [dynamic]i32,
 	ai_strengths0: [dynamic][dynamic]i32,
 	ai_alstrengths0: [dynamic][dynamic]i32,
+	orders:            [dynamic]I_Standing_Order,
 }
 
 I_Past_Unit :: struct {
@@ -607,6 +616,9 @@ Init_State :: struct {
 	genre: string, // owned
 	scorekeepers: [dynamic]I_Scorekeeper,
 	next_scorekeeper_id: i32,
+	agreements: [dynamic]I_Agreement,
+	next_agreement_id: i32,
+	notices: [dynamic]string,
 	diag: [dynamic]string,
 	// Additional dynamic world layers and state.
 	feature_cells: [dynamic]i16,
@@ -1721,6 +1733,85 @@ init_eval_val :: proc(st: ^Init_State, v: I_Val) -> I_Val {
 	return ival_clone(v)
 }
 
+// Historical `evt` and `exu` forms (kernel/read.c interp_history /
+// interp_past_unit). These appear in saved games and hand-authored scenarios.
+i_interp_past_unit :: proc(st: ^Init_State, items: []I_Val) {
+	if len(items) < 3 { return }
+	pid: i64 = 0
+	if n, ok := ival_as_num(items[1]); ok { pid = n } else { return }
+	utype: i32 = -1
+	if items[2].kind == .Sym || items[2].kind == .Text {
+		utype = i32(init_utype_from_name(st, items[2].text))
+	}
+	if utype < 0 { return }
+	x: i64 = 0; y: i64 = 0; z: i64 = 0; side_num: i64 = -1
+	pos := 3
+	if pos < len(items) {
+		if n, ok := ival_as_num(items[pos]); ok { x = n; pos += 1 }
+	}
+	if pos < len(items) {
+		if n, ok := ival_as_num(items[pos]); ok { y = n; pos += 1 }
+	}
+	if pos < len(items) {
+		if items[pos].kind == .List {
+			// omitted side: skip property list
+		} else {
+			ev := init_eval_val(st, items[pos])
+			if n, ok := ival_as_num(ev); ok { side_num = n }
+			ival_destroy(&ev)
+			pos += 1
+		}
+	}
+	name := ""
+	defer if len(name) > 0 { delete(name) }
+	number: i64 = 0
+	for pos < len(items) {
+		prop := items[pos]
+		pos += 1
+		if prop.kind != .List || len(prop.list) < 2 || prop.list[0].kind != .Sym { continue }
+		val := prop.list[1]
+		switch prop.list[0].text {
+		case "z": if n, ok := ival_as_num(val); ok { z = n }
+		case "n":
+			if val.kind == .Text || val.kind == .Sym {
+				if len(name) > 0 { delete(name) }
+				name = strings.clone(val.text)
+			}
+		case "nb": if n, ok := ival_as_num(val); ok { number = n }
+		}
+	}
+	_ = ph_create_past_unit(st, utype, i32(pid), name, i32(number), i32(x), i32(y), i32(z), i32(side_num))
+}
+
+i_interp_history :: proc(st: ^Init_State, items: []I_Val) {
+	if len(items) < 3 { return }
+	date: i64 = 0
+	if n, ok := ival_as_num(items[1]); ok { date = n } else { return }
+	evtype := m9_hevt_name_index(items[2].text if items[2].kind == .Sym || items[2].kind == .Text else "")
+	if evtype < 0 { return }
+	pos := 3
+	if pos >= len(items) { return }
+	observers: i64 = -1
+	if items[pos].kind == .Sym && items[pos].text == "all" {
+		observers = -1
+		pos += 1
+	} else if n, ok := ival_as_num(items[pos]); ok {
+		observers = n
+		pos += 1
+	} else {
+		return
+	}
+	ev := I_Hist_Event{type = evtype, startdate = i32(date), enddate = i32(date),
+		observers = i32(observers)}
+	i := 0
+	for pos < len(items) && i < 4 {
+		if n, ok := ival_as_num(items[pos]); ok { ev.data[i] = i32(n) }
+		pos += 1
+		i += 1
+	}
+	append(&st.hist_events, ev)
+}
+
 // ---- Init state lifecycle ----
 
 init_side_destroy :: proc(s: ^I_Side) {
@@ -1799,6 +1890,8 @@ init_side_destroy :: proc(s: ^I_Side) {
 	ival_destroy(&s.possible_units)
 	ival_destroy(&s.feature_namers)
 	ival_destroy(&s.instructions)
+	for &o in s.orders { delete(o.types) }
+	delete(s.orders)
 	s^ = {}
 }
 
@@ -1929,6 +2022,14 @@ init_state_destroy :: proc(st: ^Init_State) {
 		ival_destroy(&sk.trigger); ival_destroy(&sk.body); ival_destroy(&sk.notes)
 	}
 	delete(st.scorekeepers)
+	for &ag in st.agreements {
+		if len(ag.agtype) > 0 { delete(ag.agtype) }
+		if len(ag.name) > 0 { delete(ag.name) }
+		ival_destroy(&ag.terms)
+	}
+	delete(st.agreements)
+	for n in st.notices { if len(n) > 0 { delete(n) } }
+	delete(st.notices)
 	for d in st.diag { if len(d) > 0 { delete(d) } }
 	delete(st.diag)
 	delete(st.feature_cells)
@@ -1999,6 +2100,9 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		namer_defs = make([dynamic]I_Globals_Entry),
 		scorekeepers = make([dynamic]I_Scorekeeper),
 		next_scorekeeper_id = 1,
+		agreements = make([dynamic]I_Agreement),
+		next_agreement_id = 1,
+		notices = make([dynamic]string),
 		diag = make([dynamic]string),
 		feature_cells = make([dynamic]i16),
 		features = make([dynamic]Feature_State),
@@ -2071,6 +2175,7 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		possible_units = ival_nil(), feature_namers = ival_nil(),
 		uavail = make([dynamic]bool), numunits = make([dynamic]i32),
 		counts = make([dynamic]i32), finalradius = -1,
+		orders = make([dynamic]I_Standing_Order),
 	})
 	init_type_set_init(&st.terrain, .Terrain)
 	init_type_set_init(&st.units_def, .Unit)
@@ -3477,6 +3582,7 @@ init_side_create :: proc(st: ^Init_State) -> int {
 		trusts = make([dynamic]i32),
 		trades = make([dynamic]i32),
 		raw_scores = make([dynamic]i64),
+		orders = make([dynamic]I_Standing_Order),
 	}
 	for i := 0; i < len(st.units_def.rows); i += 1 {
 		append(&s.unitnamers, strings.clone(""))
@@ -3642,7 +3748,12 @@ i_new_doctrine :: proc(st: ^Init_State, id: i32, name: string) -> int {
 		resupply_percent = 50,
 		rearm_percent = 20,
 		repair_percent = 35,
-		locked = false,
+		resupply_complete = 100,
+		rearm_complete = 100,
+		repair_complete = 100,
+		min_turns_food = 5,
+		min_distance_fuel = 20,
+		locked = 0,
 		construction_run = make([dynamic]i32),
 	}
 	for _i := 0; _i < nu; _i += 1 { append(&d.construction_run, 0) }
@@ -3681,41 +3792,50 @@ i_doctrine_ref_index :: proc(st: ^Init_State, items: []I_Val) -> int {
 }
 
 i_interp_doctrine :: proc(st: ^Init_State, items: []I_Val) {
-	if len(items) < 2 { return }
 	idx := -1
 	pos := 1
-	ident := items[pos]
-	if ident.kind == .Int || ident.kind == .Fixed || ident.kind == .Sym || ident.kind == .Text {
-		pos = 2
-		if ident.kind == .Sym {
-			idx = i_find_doctrine_by_name(st, ident.text)
-			if idx < 0 { idx = i_new_doctrine(st, 0, ident.text) }
-			init_env_bind(st, ident.text, I_Val{kind = .Text, text = strings.clone(ident.text)})
-		} else if ident.kind == .Text {
-			idx = i_find_doctrine_by_name(st, ident.text)
-			if idx < 0 { idx = i_new_doctrine(st, 0, ident.text) }
-		} else if n, ok := ival_as_num(ident); ok {
-			idx = i_find_doctrine_by_id(st, i32(n))
-			if idx < 0 { idx = i_new_doctrine(st, i32(n), "") }
+	if len(items) >= 2 {
+		ident := items[pos]
+		if !(ident.kind == .List) {
+			pos = 2
+			if ident.kind == .Sym {
+				idx = i_find_doctrine_by_name(st, ident.text)
+				if idx < 0 { idx = i_new_doctrine(st, 0, ident.text) }
+				init_env_bind(st, ident.text, I_Val{kind = .Text, text = strings.clone(ident.text)})
+			} else if ident.kind == .Text {
+				idx = i_find_doctrine_by_name(st, ident.text)
+				if idx < 0 { idx = i_new_doctrine(st, 0, ident.text) }
+			} else if n, ok := ival_as_num(ident); ok {
+				idx = i_find_doctrine_by_id(st, i32(n))
+				if idx < 0 { idx = i_new_doctrine(st, i32(n), "") }
+			}
+		} else {
+			idx = i_new_doctrine(st, 0, "")
 		}
 	} else {
 		idx = i_new_doctrine(st, 0, "")
 	}
 	if idx < 0 { return }
 	d := &st.doctrines[idx]
+	last_num: i64 = 0
 	for pi := pos; pi < len(items); pi += 1 {
 		p := items[pi]
 		if p.kind != .List || len(p.list) < 1 || p.list[0].kind != .Sym { continue }
 		key := p.list[0].text
+		// Historical fill_in_doctrine keeps numval from the previous numeric
+		// property when the current property value is non-numeric.
+		if len(p.list) > 1 && (p.list[1].kind == .Int || p.list[1].kind == .Fixed) {
+			if n, ok := ival_as_num(p.list[1]); ok { last_num = n }
+		}
 		switch key {
 		case "resupply-percent":
-			if len(p.list) > 1 { if n, ok := ival_as_num(p.list[1]); ok { d.resupply_percent = i32(n) } }
+			d.resupply_percent = i32(last_num)
 		case "rearm-percent":
-			if len(p.list) > 1 { if n, ok := ival_as_num(p.list[1]); ok { d.rearm_percent = i32(n) } }
+			d.rearm_percent = i32(last_num)
 		case "repair-percent":
-			if len(p.list) > 1 { if n, ok := ival_as_num(p.list[1]); ok { d.repair_percent = i32(n) } }
+			d.repair_percent = i32(last_num)
 		case "locked":
-			if len(p.list) > 1 { if n, ok := ival_as_num(p.list[1]); ok { d.locked = n != 0 } }
+			d.locked = i32(last_num)
 		case "construction-run":
 			i_side_parse_type_values(st, &d.construction_run, p.list[1:], .Unit)
 		}
@@ -4075,9 +4195,13 @@ init_side_fill :: proc(st: ^Init_State, si: int, props: I_Val) {
 			} else {
 				st.sides[si].instructions = ival_nil()
 			}
+		case "standing-order":
+			if order, ok := m9_parse_standing_order(st, p.list[1:]); ok {
+				append(&st.sides[si].orders, order)
+			}
 		case "action-priorities", "aux-terrain-view",
 			"material-view", "attack-stats", "hit-stats", "ai-data", "ui-data",
-			"standing-order", "terminal-status":
+			"terminal-status":
 			// Retained elsewhere in full state.
 		}
 		ival_destroy(&val)
@@ -4669,17 +4793,28 @@ i_parse_unit_plan :: proc(st: ^Init_State, slot: int, props: []I_Val) {
 			if n, ok := i_eval_int_or_sym(st, val); ok { u.plan_wait_transport = n != 0 }
 		case "goal":
 			ival_destroy(&u.plan_maingoal)
-			u.plan_maingoal = ival_list()
-			for it in pr.list[1:] { append(&u.plan_maingoal.list, ival_clone(it)) }
+			if gv, gok := m9_parse_goal(st, pr.list[1:]); gok {
+				u.plan_maingoal = gv
+			} else {
+				u.plan_maingoal = ival_nil()
+			}
 		case "formation":
 			ival_destroy(&u.plan_formation)
-			u.plan_formation = ival_list()
-			for it in pr.list[1:] { append(&u.plan_formation.list, ival_clone(it)) }
+			if gv, gok := m9_parse_goal(st, pr.list[1:]); gok {
+				u.plan_formation = gv
+			} else {
+				u.plan_formation = ival_nil()
+			}
 		case "tasks":
-			ival_destroy(&u.plan_tasks)
-			u.plan_tasks = ival_list()
-			for it in pr.list[1:] { append(&u.plan_tasks.list, ival_clone(it)) }
-			ph_parse_plan_tasks_ival(st, slot, u.plan_tasks)
+			clear(&u.tasks)
+			if len(pr.list) > 1 {
+				for it in pr.list[1:] {
+					if t, tok := m9_parse_task_form(st, it); tok {
+						append(&u.tasks, t)
+					}
+				}
+			}
+			ph_sync_plan_tasks_ival(st, slot)
 		}
 	}
 }
@@ -5676,6 +5811,13 @@ i_resolve_side_refs_partial :: proc(st: ^Init_State) {
 i_patch_object_references :: proc(st: ^Init_State) {
 	i_resolve_side_refs_partial(st)
 	for si := 0; si < len(st.sides); si += 1 {
+		if st.sides[si].has_player && st.sides[si].player_id >= 0 &&
+			i_find_player_index(st, st.sides[si].player_id) < 0 {
+			st.sides[si].player_id = -1
+			st.sides[si].has_player = false
+		}
+	}
+	for si := 0; si < len(st.sides); si += 1 {
 		if st.sides[si].self_unit_id > 0 {
 			found := -1
 			for u, ui in st.units {
@@ -5817,6 +5959,20 @@ i_patch_object_references :: proc(st: ^Init_State) {
 				i_init_unit_plan(st, idx)
 			}
 		}
+		// Fill in a formation's leader slot and cancel missing leaders.
+		if u.plan_present && !ival_is_nil(u.plan_formation) {
+			id := i32(m9_goal_arg(u.plan_formation, 0))
+			if id > 0 {
+				ls := action_find_unit_alive(st, id)
+				if ls >= 0 {
+					u.plan_funit_id = id
+				} else {
+					ival_destroy(&u.plan_formation)
+					u.plan_formation = ival_nil()
+					u.plan_funit_id = -1
+				}
+			}
+		}
 	}
 	// Propagate cell positions from transports to occupants (possibly nested).
 	for pass := 0; pass < 8; pass += 1 {
@@ -5840,6 +5996,7 @@ i_patch_object_references :: proc(st: ^Init_State) {
 // ---- Globals calculation / trial assignments ----
 
 i_calculate_globals :: proc(st: ^Init_State) {
+	sc_finalize_scorekeepers(st)
 	if st.area.width <= 0 && st.area.height <= 0 {
 		_ = init_set_area_shape(st, 60, 30)
 	}
@@ -5928,6 +6085,7 @@ i_interp_scorekeeper :: proc(st: ^Init_State, items: []I_Val) {
 			when_val = ival_nil(), who = ival_nil(), knownto = ival_nil(),
 			trigger = ival_nil(), body = ival_nil(), notes = ival_nil(),
 			triggered = false, keepscore = true, initial = 0, scorenum = -1,
+			whomask = -1, knowntomask = -1,
 		}
 		st.next_scorekeeper_id += 1
 		if id > 0 { sk.id = id }
@@ -6121,8 +6279,11 @@ i_make_trial_assignments :: proc(st: ^Init_State) {
 	for i_real_side_count(st) < want {
 		_ = i_make_up_a_side(st)
 	}
-	// Keep adding sides if there are unassigned players.
-	for i_real_side_count(st) < min(len(st.players), sides_max) {
+	// Keep adding sides if there are unassigned players. Historical code
+	// subtracts one from numplayers because of the implied indepside player.
+	unassigned_limit := len(st.players) - 1
+	if unassigned_limit < 0 { unassigned_limit = 0 }
+	for i_real_side_count(st) < min(unassigned_limit, sides_max) {
 		_ = i_make_up_a_side(st)
 	}
 	if !i_indepside_needed(st) {
@@ -6138,34 +6299,44 @@ i_make_trial_assignments :: proc(st: ^Init_State) {
 		if len(st.players[idx].displayname) > 0 { delete(st.players[idx].displayname) }
 		st.players[idx].displayname = strings.clone("stdio")
 	}
-	// Explicit side player ids.
+	// Prespecified side->player assignments first (historical trial order).
 	for si := 0; si < len(st.sides); si += 1 {
 		s := &st.sides[si]
-		if s.player_id >= 0 && s.has_player && s.player_id != -1 {
-			// side.playerid was parsed as player id; map to player list if exists
+		if !s.has_player || s.player_id < 0 { continue }
+		pidx := i_find_player_index(st, s.player_id)
+		if pidx < 0 {
+			s.has_player = false
+			s.player_id = -1
+			continue
 		}
-		_ = s
+		pl := &st.players[pidx]
+		if pl.side_id < 0 {
+			pl.side_id = s.id
+			if pl.advantage == 0 { pl.advantage = s.advantage }
+		}
 	}
-	// Assign unassigned players to ingame sides without a player.
-	pl_cursor := 0
+	// Assign remaining unassigned players to ingame sides without a player.
 	for si := 0; si < len(st.sides); si += 1 {
 		s := &st.sides[si]
 		if !s.ingame { continue }
-		if s.player_id >= 0 && s.player_id != -1 { continue }
-		for pl_cursor < len(st.players) && st.players[pl_cursor].side_id >= 0 { pl_cursor += 1 }
-		if pl_cursor < len(st.players) {
-			pid := st.players[pl_cursor].id
-			st.players[pl_cursor].side_id = s.id
-			if st.players[pl_cursor].advantage == 0 { st.players[pl_cursor].advantage = s.advantage }
-			s.player_id = pid
-			s.has_player = true
-			pl_cursor += 1
+		if s.has_player && s.player_id >= 0 { continue }
+		pick := -1
+		for pi := 0; pi < len(st.players); pi += 1 {
+			if st.players[pi].side_id < 0 { pick = pi; break }
 		}
+		if pick < 0 { break }
+		pid := st.players[pick].id
+		st.players[pick].side_id = s.id
+		if st.players[pick].advantage == 0 { st.players[pick].advantage = s.advantage }
+		s.player_id = pid
+		s.has_player = true
 	}
-	// Add default players for remaining ingame sides.
+	// Add default players for ingame sides with none (separate loop so new
+	// player creation does not disturb traversal above).
 	for si := 0; si < len(st.sides); si += 1 {
 		s := &st.sides[si]
-		if !s.ingame || (s.player_id >= 0 && s.player_id != -1) { continue }
+		if !s.ingame { continue }
+		if s.has_player && s.player_id >= 0 { continue }
 		idx := i_add_player(st)
 		pid := st.players[idx].id
 		st.players[idx].side_id = s.id
@@ -6173,10 +6344,10 @@ i_make_trial_assignments :: proc(st: ^Init_State) {
 		s.player_id = pid
 		s.has_player = true
 	}
-	// Handle preassigned side->player references.
+	// Re-sync player->side for any side that already referenced a player id.
 	for si := 0; si < len(st.sides); si += 1 {
 		s := &st.sides[si]
-		if s.player_id >= 0 {
+		if s.has_player && s.player_id >= 0 {
 			pidx := i_find_player_index(st, s.player_id)
 			if pidx >= 0 {
 				st.players[pidx].side_id = s.id
@@ -6199,6 +6370,16 @@ i_make_trial_assignments :: proc(st: ^Init_State) {
 				s0.emblemname = strings.clone("flag-pirate")
 			}
 		}
+	}
+	// Historical assign_players_to_sides clamps player advantages to the
+	// assigned side's allowed range.
+	for &pl in st.players {
+		if pl.side_id < 0 { continue }
+		si := init_side_index_by_id(st, pl.side_id)
+		if si < 0 { continue }
+		s := &st.sides[si]
+		if pl.advantage < s.minadvantage { pl.advantage = s.minadvantage }
+		if pl.advantage > s.maxadvantage { pl.advantage = s.maxadvantage }
 	}
 	// Historical init_ui disables autofinish for sides with a display.
 	for si := 0; si < len(st.sides); si += 1 {
@@ -6360,7 +6541,9 @@ init_process_form :: proc(st: ^Init_State, form: I_Val) {
 	case "scorekeeper": i_interp_scorekeeper(st, items)
 	case "doctrine": i_interp_doctrine(st, items)
 	case "player": i_interp_player(st, items)
-	case "agreement", "evt", "exu", "imf", "print",
+	case "evt": i_interp_history(st, items)
+	case "exu": i_interp_past_unit(st, items)
+	case "agreement", "imf", "print",
 		"if", "else", "end-if", "include":
 		// Retained or skipped for now; snapshot state is unaffected.
 	case "__check_validity":
@@ -8670,6 +8853,27 @@ i_unit_revolt_one :: proc(st: ^Init_State, slot: int, force: bool) {
 	}
 	if newside == oldside { return }
 	ux := u.x; uy := u.y
+	// Historical notify() messages before the side change.
+	if newside == 0 {
+		uh := m9_unit_handle_slot(st, oldside, slot)
+		msg := fmt.aprintf("%s revolts, becomes independent!", uh)
+		delete(uh)
+		m9_notify_side(st, oldside, msg)
+		delete(msg)
+	} else {
+		uh1 := m9_unit_handle_slot(st, oldside, slot)
+		title := m9_short_side_title(st, newside)
+		msg1 := fmt.aprintf("%s revolts, goes over to %s!", uh1, title)
+		delete(uh1)
+		delete(title)
+		m9_notify_side(st, oldside, msg1)
+		delete(msg1)
+		uh2 := m9_unit_handle_slot(st, newside, slot)
+		msg2 := fmt.aprintf("%s revolts, comes over to your side!", uh2)
+		delete(uh2)
+		m9_notify_side(st, newside, msg2)
+		delete(msg2)
+	}
 	ph_change_unit_side(st, slot, newside, PH_H_UNIT_REVOLTED, -1)
 	if st.view_sim.active && i_in_area(st, ux, uy) {
 		i_sim_see_exact(st, &st.view_sim, oldside, ux, uy)
@@ -11083,9 +11287,13 @@ i_match_possible_item :: proc(st: ^Init_State, v: I_Val, side_idx: int) -> bool 
 	side := &st.sides[side_idx]
 	side_is_indep := side.id == 0
 	#partial switch v.kind {
-	case .Text, .Sym:
+	case .Text:
 		if side_is_indep { return v.text == "independent" }
 		return side.sideclass == v.text
+	case .Sym:
+		// Historical fn_test_side_in_sideclass returns permissive TRUE for
+		// non-string/number/list objects (including unquoted symbols).
+		return true
 	case .Int, .Fixed:
 		if side_is_indep { return v.int == 0 }
 		return i32(v.int) == side.id
@@ -11177,6 +11385,12 @@ i_hu_completed :: proc(st: ^Init_State, idx: int) -> bool {
 
 i_actual_advantage :: proc(st: ^Init_State, side_idx: int) -> i32 {
 	adv := max(st.sides[side_idx].advantage, 1)
+	s := &st.sides[side_idx]
+	if s.has_player && s.player_id >= 0 {
+		for pl in st.players {
+			if pl.id == s.player_id { return pl.advantage }
+		}
+	}
 	return adv
 }
 
