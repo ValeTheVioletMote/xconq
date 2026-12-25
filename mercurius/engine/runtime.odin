@@ -21,16 +21,32 @@ Runtime :: struct {
 }
 
 runtime_init :: proc(lib_root, module: string, seed: u64, variants: []string) -> (rt: Runtime, err: string) {
+	return runtime_init_ai(lib_root, module, seed, variants, false)
+}
+
+runtime_init_ai :: proc(lib_root, module: string, seed: u64, variants: []string, allow_default_ai: bool) -> (rt: Runtime, err: string) {
 	rt.st = init_state_new(seed)
+	rt.st.allow_default_ai = allow_default_ai
 	err = init_run(&rt.st, lib_root, module, seed, variants)
-	if err == "" { runtime_compose_actionvectors(&rt, true) }
+	if err == "" {
+		runtime_init_unit_priorities(&rt)
+		runtime_compose_actionvectors(&rt, true)
+	}
 	return rt, err
 }
 
 runtime_init_game :: proc(lib_root, game_path: string, seed: u64) -> (rt: Runtime, err: string) {
+	return runtime_init_game_ai(lib_root, game_path, seed, false)
+}
+
+runtime_init_game_ai :: proc(lib_root, game_path: string, seed: u64, allow_default_ai: bool) -> (rt: Runtime, err: string) {
 	rt.st = init_state_new(seed)
+	rt.st.allow_default_ai = allow_default_ai
 	err = init_run_game_file(&rt.st, lib_root, game_path, seed)
-	if err == "" { runtime_compose_actionvectors(&rt, true) }
+	if err == "" {
+		runtime_init_unit_priorities(&rt)
+		runtime_compose_actionvectors(&rt, true)
+	}
 	return rt, err
 }
 
@@ -42,22 +58,35 @@ runtime_destroy :: proc(rt: ^Runtime) {
 
 runtime_unit_priority :: proc(st: ^Init_State, slot: int) -> i64 {
 	u := &st.units[slot]
+	if u.priority >= 0 { return i64(u.priority) }
 	return i_u_prop_int(st, int(u.utype), "action-priority")
+}
+
+runtime_init_unit_priorities :: proc(rt: ^Runtime) {
+	st := &rt.st
+	hi: i64 = 9999
+	lo: i64 = -1
+	for ui := 0; ui < len(st.units_def.rows); ui += 1 {
+		p := i_u_prop_int(st, ui, "action-priority")
+		if p < hi { hi = p }
+		if p > lo { lo = p }
+	}
+	for ui := 0; ui < len(st.units); ui += 1 {
+		u := &st.units[ui]
+		if !u.used || !u.extras_alloc { continue }
+		p := i64(u.priority)
+		if p < hi { hi = p }
+		if p > lo { lo = p }
+	}
+	rt.highest_unit_priority = hi
+	rt.lowest_unit_priority = lo
+	rt.cur_unit_priority = hi
 }
 
 runtime_compose_actionvectors :: proc(rt: ^Runtime, turn_start: bool) {
 	st := &rt.st
 	if turn_start {
-		hi: i64 = 9999
-		lo: i64 = -1
-		for ui := 0; ui < len(st.units_def.rows); ui += 1 {
-			p := i_u_prop_int(st, ui, "action-priority")
-			if p < hi { hi = p }
-			if p > lo { lo = p }
-		}
-		rt.highest_unit_priority = hi
-		rt.lowest_unit_priority = lo
-		rt.cur_unit_priority = hi
+		rt.cur_unit_priority = rt.highest_unit_priority
 	}
 	for len(st.action_vectors) < len(st.sides) { append(&st.action_vectors, make([dynamic]i32)) }
 	for si := 0; si < len(st.sides); si += 1 {
@@ -118,6 +147,26 @@ runtime_unit_is_active :: proc(st: ^Init_State, slot: int) -> bool {
 	return i_hu_in_play(st, slot) && i_hu_completed(st, slot)
 }
 
+// Historical kernel/run.c action_reaction_needed.
+runtime_action_reaction_needed :: proc(st: ^Init_State, typ: i32, rslt: i32) -> bool {
+	if rslt == RESULT_CAPTURE_SUCCEEDED || rslt == RESULT_OVERRUN_SUCCEEDED ||
+		rslt == RESULT_BUILD_COMPLETED {
+		return true
+	}
+	if rslt == RESULT_DONE {
+		#partial switch Action_Index(typ) {
+		case .Move, .Enter, .Disband, .Change_Type, .Change_Side:
+			return true
+		case .Attack, .Fire_At, .Fire_Into, .Detonate:
+			if len(st.hist_events) > 0 {
+				et := st.hist_events[len(st.hist_events) - 1].type
+				if et == CM_H_UNIT_KILLED || et == CM_H_UNIT_CAPTURED { return true }
+			}
+		}
+	}
+	return false
+}
+
 // Mirrors kernel/run.c move_one_unit_multiple for the headless command lane.
 // This is deterministic and bounded; turn-end/phase progression is owned by
 // M8 and is not advanced here.
@@ -142,7 +191,11 @@ runtime_move_unit_multiple :: proc(rt: ^Runtime, slot: int, lim: int, plan_execs
 		if !u.alive { break }
 		if pending {
 			action := u.nextaction
-			_ = action_execute(st, slot, action)
+			u = &st.units[slot]
+			st.ai_latest_action_x = u.x
+			st.ai_latest_action_y = u.y
+			rslt := action_execute(st, slot, action)
+			st.ai_need_action_reaction = runtime_action_reaction_needed(st, action.kind, rslt)
 			u = &st.units[slot]
 			if u.act_present { u.nextaction = Action_State{} }
 			num += 1
@@ -226,15 +279,20 @@ runtime_side_units_still_acting :: proc(st: ^Init_State, side_slot: int) -> bool
 	if side_slot < 0 || side_slot >= len(st.sides) { return false }
 	s := &st.sides[side_slot]
 	if !s.ingame { return false }
-	if side_slot < len(st.side_lists) {
-		for s32 in st.side_lists[side_slot] {
+	if side_slot < len(st.action_vectors) {
+		for s32 in st.action_vectors[side_slot] {
 			slot := int(s32)
-			if runtime_unit_still_acting(st, slot) { return true }
+			if runtime_unit_still_acting(st, slot) &&
+				action_side_controls_unit(st, side_slot, slot) {
+				return true
+			}
 		}
 	}
 	if len(st.advances.rows) > 0 && init_globals_get_int(st, "side-can-research") != 0 &&
-		s.current_advance == -3 && s.advance_goal < 0 {
-		return true
+		s.current_advance == -3 {
+		for a := 0; a < len(st.advances.rows); a += 1 {
+			if econ_side_can_research(st, side_slot, a) { return true }
+		}
 	}
 	return false
 }
@@ -242,24 +300,50 @@ runtime_side_units_still_acting :: proc(st: ^Init_State, side_slot: int) -> bool
 runtime_run_turn :: proc(rt: ^Runtime) -> int {
 	st := &rt.st
 	total := 0
+	ai_run_local_ai(st, 1, 20)
 	for pass := 0; pass < 4000; pass += 1 {
 		if st.endofgame { break }
+
+		// Historical run_game() clears need_ai_planning at entry, before
+		// turn-start may set it again; AI-phase force_replan requests do
+		// not survive into the next pass's planning block.
+		st.ai_need_planning = false
+		last_taskexecs := st.ai_taskexecs
+		// Historical run_game() resets taskexecs at entry of every call;
+		// last_taskexecs observes the preceding call's count.
+		st.ai_taskexecs = 0
 		progress := 0
+		numacted := 0
+		planexecs := 0
+		numother := 0
 		if rt.at_turn_start {
 			i_run_turn_start(st)
 			runtime_compose_actionvectors(rt, true)
 			rt.at_turn_start = false
+			numother += 1
 			progress += 1
 			sc_test_for_game_end(st)
+			if !st.endofgame {
+				st.ai_need_init_turn = true
+				st.ai_need_planning = true
+			}
 		} else if runtime_all_sides_finished(st) {
 			i_run_turn_end(st)
 			rt.at_turn_start = true
+			st.ai_need_finish_movement = true
+			numother += 1
 			progress += 1
 			sc_test_for_game_end(st)
 		} else {
 			econ_run_side_research(st)
-			numacted := 0
-			planexecs := 0
+			if last_taskexecs > 0 {
+				for ui := 0; ui < len(st.units); ui += 1 {
+					if !st.units[ui].plan_present { continue }
+					if ai_controlled(st, ui) {
+						st.units[ui].plan_last_task_outcome = i32(Task_Outcome.Unknown)
+					}
+				}
+			}
 			use_pri := init_globals_get_int(st, "use-side-priority") != 0
 			for si := 0; si < len(st.sides); si += 1 {
 				s := &st.sides[si]
@@ -287,7 +371,7 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 				for retry := 0; retry < 3; retry += 1 {
 					found_any = false
 					num_following = 0
-					side_num = 0
+					// Historical goto try_again preserves num across wrap.
 					num_could_act := 0
 					num_delayed := 0
 					idx := cursor0
@@ -390,7 +474,6 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 				}
 				numacted += side_num
 			}
-			progress = numacted + planexecs
 			if rt.cur_unit_priority < rt.lowest_unit_priority {
 				bump := true
 				for si := 0; si < len(st.sides); si += 1 {
@@ -402,7 +485,7 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 				if bump {
 					rt.cur_unit_priority += 1
 					runtime_compose_actionvectors(rt, false)
-					progress += 1
+					numother += 1
 				}
 			} else {
 				for si := 0; si < len(st.sides); si += 1 {
@@ -411,10 +494,11 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 					if (!runtime_side_units_still_acting(st, si) && s.autofinish) ||
 						(!sc_side_has_display(st, si) && !sc_side_has_ai(st, si)) {
 						sc_finish_turn(st, si)
-						progress += 1
+						numother += 1
 					}
 				}
 			}
+			progress = numacted + planexecs + int(st.ai_taskexecs) + numother
 			sc_test_for_game_end(st)
 		}
 		if st.need_post_event_scores {
@@ -422,6 +506,7 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 		}
 		total += progress
 		if st.endofgame || progress == 0 { break }
+		ai_run_local_ai(st, 2, 20)
 	}
 	return total
 }

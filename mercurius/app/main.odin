@@ -691,6 +691,7 @@ Runtime_CLI_Options :: struct {
 	game_path:  string,
 	has_game:   bool,
 	seed:       u64,
+	allow_ai:   bool,
 }
 
 parse_runtime_cli :: proc(args: []string, start: int, opts: ^Runtime_CLI_Options) -> bool {
@@ -721,6 +722,8 @@ parse_runtime_cli :: proc(args: []string, start: int, opts: ^Runtime_CLI_Options
 				return false
 			}
 			opts.seed = parsed
+		case "--ai":
+			opts.allow_ai = true
 		case:
 			fmt.eprintf("unknown option: %s\n", args[i])
 			return false
@@ -735,9 +738,9 @@ parse_runtime_cli :: proc(args: []string, start: int, opts: ^Runtime_CLI_Options
 
 init_runtime_cli :: proc(opts: ^Runtime_CLI_Options) -> (engine.Runtime, string) {
 	if opts.has_game {
-		return engine.runtime_init_game(opts.lib_dir, opts.game_path, opts.seed)
+		return engine.runtime_init_game_ai(opts.lib_dir, opts.game_path, opts.seed, opts.allow_ai)
 	}
-	return engine.runtime_init(opts.lib_dir, opts.module, opts.seed, nil)
+	return engine.runtime_init_ai(opts.lib_dir, opts.module, opts.seed, nil, opts.allow_ai)
 }
 
 cmd_run_script :: proc(args: []string) -> int {
@@ -761,6 +764,7 @@ cmd_run_script :: proc(args: []string) -> int {
 			dump_full = true
 			continue
 		}
+		if args[i] == "--ai" { opts.allow_ai = true; continue }
 		if args[i] == "--side-projection" {
 			v, ok := next_flag_value(args, &i, args[i])
 			if !ok { return 2 }
@@ -794,7 +798,7 @@ cmd_run_script :: proc(args: []string) -> int {
 			i += 1
 			continue
 		}
-		if args[i] == "--dump-units" || args[i] == "--dump-full" { continue }
+		if args[i] == "--dump-units" || args[i] == "--dump-full" || args[i] == "--ai" { continue }
 		if args[i] == "--side-projection" { i += 1; continue }
 		append(&filtered, args[i])
 	}

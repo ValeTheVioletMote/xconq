@@ -177,6 +177,29 @@ def read_oracle_forms(path):
     return parse_sexprs(txt)
 
 
+def norm_oracle_ai_data(val):
+    # val is list of one binding list: [["mplayer", ["points0",...], ...]]
+    if not val or not is_list(val[0]):
+        return None
+    binds = val[0]
+    out = {}
+    for b in binds[1:]:
+        if not is_list(b) or len(b) < 2:
+            continue
+        k = sval(b[0])
+        if k in ('points0', 'alpoints0'):
+            out[k] = [int(sval(x)) for x in b[1:]]
+        elif k in ('strengths0', 'alstrengths0'):
+            rows = []
+            for pair in b[1:]:
+                if is_list(pair) and len(pair) >= 2:
+                    sid = int(sval(pair[0]))
+                    vals = [int(sval(x)) for x in pair[1]]
+                    rows.append((sid, vals))
+            out[k] = [vals for sid, vals in sorted(rows, key=lambda x: x[0])]
+    return out or None
+
+
 def parse_oracle(path):
     forms = read_oracle_forms(path)
     types = {}
@@ -233,6 +256,7 @@ def parse_oracle(path):
     features = []
     scorekeepers = {}
     doctrines = []
+    side_ai = {}
     for f in forms:
         if is_list(f) and len(f) >= 2 and f[0] == 'scorekeeper':
             try:
@@ -312,7 +336,7 @@ def parse_oracle(path):
                     if vn == 'unit-views':
                         entries = vf.setdefault('unit-views', [])
                         for ent in p[1:]:
-                            if is_list(ent) and len(ent) >= 10:
+                            if is_list(ent) and len(ent) >= 9:
                                 def fixnull(x):
                                     v = sval(x)
                                     if is_list(v) and len(v) == 1 and v[0] == 'null':
@@ -323,7 +347,11 @@ def parse_oracle(path):
                                 tname = sval(ent[0])
                                 # Layout: type, siden, variable-length name,
                                 # size, x, y, complete, date, id, image.
-                                name_toks = ent[2:len(ent) - 7]
+                                # Historical write omits a trailing null image
+                                # token in some views, yielding 9 tokens.
+                                has_image = len(ent) >= 10
+                                name_end = len(ent) - 7 if has_image else len(ent) - 6
+                                name_toks = ent[2:name_end]
                                 name_parts = []
                                 for tok in name_toks:
                                     if is_list(tok) and len(tok) == 1 and tok[0] == 'null':
@@ -331,11 +359,11 @@ def parse_oracle(path):
                                     else:
                                         name_parts.append(str(sval(tok)))
                                 name = ' '.join(name_parts).rstrip()
-                                nums = [int(sval(x)) for x in ent[len(ent) - 7:len(ent) - 1]]
+                                nums = [int(sval(x)) for x in ent[name_end:name_end + 6]]
                                 entries.append((
                                     str(tname), int(sval(ent[1])), name,
                                     nums[0], nums[1], nums[2], nums[3], nums[4], nums[5],
-                                    fixnull(ent[len(ent) - 1]),
+                                    fixnull(ent[-1]) if has_image else '',
                                 ))
                     else:
                         rows = []
@@ -345,12 +373,16 @@ def parse_oracle(path):
                                 rows.append(decode_rle_row2(txt))
                         vf.setdefault(vn, []).append(rows)
                 continue
+            if 'ai-data' in props:
+                side_ai[sid] = norm_oracle_ai_data(props.get('ai-data'))
             sides[sid] = props
         elif h == 'independent-units':
             props = {}
             for p in f[1:]:
                 if is_list(p) and p:
                     props[sval(p[0])] = [sval(v) for v in p[1:]]
+            if 'ai-data' in props:
+                side_ai[0] = norm_oracle_ai_data(props.get('ai-data'))
             sides[0] = props
         elif h in types:
             x = f[1]
@@ -394,7 +426,7 @@ def parse_oracle(path):
         'evts': evts, 'past': past,
         'features': features, 'nu': nu, 'nm': nm, 'na': na,
         'scorekeepers': scorekeepers, 'doctrines': doctrines,
-        'side_views': view_forms,
+        'side_views': view_forms, 'side_ai': side_ai,
     }
 
 
@@ -418,6 +450,7 @@ def parse_native(path):
     doctrines = {}
     side_layers = {}
     side_uviews = {}
+    side_ai = {}
     cur_unit = None
     cur_side = None
     cur_sk = None
@@ -571,6 +604,19 @@ def parse_native(path):
             pass
         elif line.startswith('side-namers '):
             sides[cur_side]['unit-namers'] = [json.loads(x) for x in re.findall(r'"(?:[^"\\]|\\.)*"', line)]
+        elif line.startswith('side-ai-data-mplayer '):
+            parts = line.split()
+            k = parts[1]
+            ai = side_ai.setdefault(cur_side, {})
+            if k in ('points0', 'alpoints0'):
+                ai[k] = [int(x) for x in parts[2:]]
+            elif k in ('strengths0', 'alstrengths0'):
+                rows = ai.setdefault(k, [])
+                if len(parts) >= 2:
+                    sid = int(parts[2])
+                    rows.append((sid, [int(x) for x in parts[3:]]))
+        elif line.startswith('side-ai-data-mplayer'):
+            pass
         elif line.startswith('hist-event '):
             evts.append(line)
         elif line.startswith('past-unit\t'):
@@ -591,6 +637,10 @@ def parse_native(path):
         'globals': globals_, 'features': features,
         'scorekeepers': scorekeepers, 'doctrines': doctrines,
         'side_layers': side_layers, 'side_uviews': side_uviews,
+        'side_ai': {sid: {
+            k: ([vals for _, vals in sorted(v, key=lambda x: x[0])] if k in ('strengths0', 'alstrengths0') else v)
+            for k, v in ai.items()
+        } or None for sid, ai in side_ai.items()},
     }
 
 
@@ -993,6 +1043,10 @@ def compare(oracle_path, native_path):
         norders = n['sides'].get(sid, {}).get('standing-orders', [])
         if oorders != norders:
             diffs.append(f"side {sid} standing-orders: oracle={oorders} native={norders}")
+        oai = o.get('side_ai', {}).get(sid)
+        nai = n.get('side_ai', {}).get(sid)
+        if oai != nai:
+            diffs.append(f"side {sid} ai-state: oracle={oai} native={nai}")
 
     # Side view layers and unit views (fog/secrecy projection storage).
     ovs = o.get('side_views', {})

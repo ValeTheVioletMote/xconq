@@ -708,7 +708,7 @@ econ_ai_pick_side_research_goal :: proc(st: ^Init_State, side_slot: int) {
 			if itable_get(st, "advance-needed-to-research", a2, a) != 0 { aval += 1 }
 		}
 		for u := 0; u < nu; u += 1 {
-			uval := i64(econ_total_worth(st, u))
+			uval := i64(ai_total_worth(st, u))
 			if uval > 0 {
 				aval += uval * i64(itable_get(st, "advance-needed-to-build", u, a))
 				aval += uval * i64(itable_get(st, "advance-to-change-type", u, a))

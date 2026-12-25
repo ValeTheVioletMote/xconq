@@ -610,14 +610,85 @@ m9_past_handle_basic :: proc(st: ^Init_State, side_slot: int, pid: i32) -> strin
 	return m9_past_unit_handle(st, side_slot, pid)
 }
 
+m9_plural_form :: proc(word: string) -> string {
+	if len(word) == 0 { return strings.clone("") }
+	endch := word[len(word)-1]
+	nextend := word[len(word)-2] if len(word) > 1 else byte(0)
+	if endch == 'h' || endch == 's' || (endch == 'e' && nextend == 's') {
+		return strings.clone(word)
+	}
+	return fmt.aprintf("%ss", word)
+}
+
 m9_short_side_title :: proc(st: ^Init_State, side_slot: int) -> string {
 	if side_slot < 0 || side_slot >= len(st.sides) { return strings.clone(" - ") }
 	s := &st.sides[side_slot]
 	if len(s.name) > 0 { return strings.clone(s.name) }
 	if len(s.pluralnoun) > 0 { return fmt.aprintf("the %s", s.pluralnoun) }
-	if len(s.noun) > 0 { return fmt.aprintf("the %ss", s.noun) }
+	if len(s.noun) > 0 {
+		pl := m9_plural_form(s.noun)
+		defer delete(pl)
+		return fmt.aprintf("the %s", pl)
+	}
 	if len(s.adjective) > 0 { return fmt.aprintf("the %s side", s.adjective) }
 	return strings.clone(" - ")
+}
+
+// Historical nlang.c short_side_title_with_adjective(side, NULL).
+m9_short_side_title_with_adjective :: proc(st: ^Init_State, side_slot: int, adjective: string) -> string {
+	if side_slot < 0 || side_slot >= len(st.sides) { return strings.clone(" - ") }
+	s := &st.sides[side_slot]
+	if len(s.name) > 0 {
+		if len(adjective) == 0 { return strings.clone(s.name) }
+		return fmt.aprintf("%s %s", adjective, s.name)
+	}
+	body := ""
+	has_body := false
+	if len(s.pluralnoun) > 0 { body = s.pluralnoun; has_body = true }
+	else if len(s.noun) > 0 { body = s.noun; has_body = true }
+	else if len(s.adjective) > 0 { body = s.adjective; has_body = true }
+	if !has_body { return strings.clone(" - ") }
+	if len(adjective) > 0 {
+		if len(s.adjective) > 0 && len(s.pluralnoun) == 0 && len(s.noun) == 0 {
+			return fmt.aprintf("the %s %s side", adjective, s.adjective)
+		}
+		return fmt.aprintf("the %s %s", adjective, body)
+	}
+	if len(s.adjective) > 0 && len(s.pluralnoun) == 0 && len(s.noun) == 0 {
+		return fmt.aprintf("the %s side", s.adjective)
+	}
+	return fmt.aprintf("the %s", body)
+}
+
+m9_short_side_title_plural_p :: proc(st: ^Init_State, side_slot: int) -> bool {
+	if side_slot < 0 || side_slot >= len(st.sides) { return false }
+	s := &st.sides[side_slot]
+	if len(s.name) > 0 { return false }
+	if len(s.pluralnoun) > 0 { return true }
+	if len(s.noun) > 0 { return true }
+	return false
+}
+
+// Historical nlang.c notify_all_of_resignation(side, side2).
+m9_notify_all_of_resignation :: proc(st: ^Init_State, side_slot, side2_slot: int) {
+	if side_slot < 0 || side_slot >= len(st.sides) { return }
+	title := m9_short_side_title_with_adjective(st, side_slot, "")
+	defer delete(title)
+	verb := "are" if m9_short_side_title_plural_p(st, side_slot) else "is"
+	msg1 := fmt.aprintf("%s %s giving up!", title, verb)
+	defer delete(msg1)
+	msg2 := ""
+	if side2_slot >= 0 && side2_slot < len(st.sides) {
+		t2 := m9_short_side_title(st, side2_slot)
+		msg2 = fmt.aprintf("... and donating everything to %s!", t2)
+		delete(t2)
+	}
+	defer if len(msg2) > 0 { delete(msg2) }
+	for si := 0; si < len(st.sides); si += 1 {
+		if si == side_slot { continue }
+		m9_notify_side(st, si, msg1)
+		if len(msg2) > 0 { m9_notify_side(st, si, msg2) }
+	}
 }
 
 m9_type_matches_symbol :: proc(st: ^Init_State, sym: I_Val, utype: int) -> bool {

@@ -175,6 +175,17 @@ ph_kill_unit :: proc(st: ^Init_State, slot: int, hevt: i32) {
 	if hevt >= 0 {
 		ph_record_unit_death(st, slot, hevt)
 	}
+	// Historical kill_unit_aux removes the unit from its side actionvector;
+	// live scan indices shift exactly as in kernel/unit.c.
+	if side_idx >= 0 && side_idx < len(st.action_vectors) {
+		av := &st.action_vectors[side_idx]
+		for i := 0; i < len(av^); i += 1 {
+			if int(av^[i]) == slot {
+				ordered_remove(av, i)
+				break
+			}
+		}
+	}
 	u = &st.units[slot]
 	u.hp = 0
 	u.alive = false
@@ -1046,6 +1057,15 @@ ph_change_unit_side :: proc(st: ^Init_State, slot: int, new_side_slot: int, hevt
 		}
 		if int(st.sides[old_side].self_unit) == slot { lostself = true }
 		init_unit_set_side(st, slot, new_side_slot)
+		// Release the old side's operational role for this unit (kernel/unit.c
+		// change_unit_side).
+		if old_side >= 0 && old_side < len(st.sides) {
+			if old_ai := st.sides[old_side].ai; old_ai != nil {
+				if old_r := ai_find_oprole(old_ai, st.units[slot].id); old_r != nil {
+					ai_release_oprole(old_ai, old_r)
+				}
+			}
+		}
 		if econ_u_is_transport(st, ut) {
 			econ_update_cancarry_vector(st, new_side_slot)
 		}
@@ -1201,111 +1221,17 @@ ph_reset_all_reserves :: proc(st: ^Init_State) {
 // Capture mplayer AI's initial strategy strength snapshot at player-assignment
 // time (after final_init, before run_game's turn start).
 ph_compute_ai_snapshots :: proc(st: ^Init_State) {
-	nu := len(st.units_def.rows)
-	// Side ids in increasing order, matching historical for_all_sides order.
-	n_all := 0
-	max_id := 0
-	for s in st.sides {
-		if int(s.id) > max_id { max_id = int(s.id) }
-	}
-	nids := max_id + 1
-	id_to_slot := make([]int, nids); defer delete(id_to_slot)
-	for i in 0 ..< nids { id_to_slot[i] = -1 }
-	for si := 0; si < len(st.sides); si += 1 { id_to_slot[int(st.sides[si].id)] = si }
-	// Determine whether each side has a local mplayer AI.
+	// Historical assign_players_to_sides -> init_ai runs mplayer_init for
+	// every side that wants the mplayer AI before the first turn starts.
 	for si := 0; si < len(st.sides); si += 1 {
-		s := &st.sides[si]
-		has_ai := false
-		if s.player_id >= 0 {
-			pidx := i_find_player_index(st, s.player_id)
-			if pidx >= 0 && st.players[pidx].aitypename == "mplayer" {
-				has_ai = true
-			}
+		pl := ai_side_player(st, si)
+		if pl == nil || len(pl.aitypename) == 0 { continue }
+		if pl.aitypename == "ai" {
+			delete(pl.aitypename)
+			pl.aitypename = strings.clone("mplayer")
 		}
-		if !has_ai { continue }
-		// strengths0 [side id] x [utype]
-		str := make([dynamic][dynamic]i32, nids)
-		for sid in 0 ..< nids {
-			arr := make([dynamic]i32, nu)
-			for u in 0 ..< nu { arr[u] = 0 }
-			str[sid] = arr
+		if pl.aitypename == "mplayer" {
+			ai_mplayer_init_side(st, si)
 		}
-		for sid in 0 ..< nids {
-			tslot := id_to_slot[sid]
-			if tslot < 0 { continue }
-			ai_side := si
-			trusted_target := (tslot == ai_side) || i_trusted_side(st, ai_side, tslot)
-			if trusted_target {
-				if tslot < len(st.side_lists) {
-					for s32 in st.side_lists[tslot] {
-						slot := int(s32)
-						if slot < 0 || slot >= len(st.units) { continue }
-						u := &st.units[slot]
-						if !u.used || !u.alive { continue }
-						if !(u.cp >= i32(i_u_prop_int(st, int(u.utype), "cp"))) { continue }
-						ut := int(u.utype)
-						if ut >= 0 && ut < nu { str[sid][ut] += 1 }
-					}
-				}
-			} else {
-				// Enemy sides: count top-level on-board completed units.
-				for x := i32(0); x < st.area.width; x += 1 {
-					for y := i32(0); y < st.area.height; y += 1 {
-						if !i_in_area(st, x, y) { continue }
-						cur := i_stack_at(st, x, y)
-						for cur >= 0 {
-							next := int(st.units[cur].nexthere)
-							u := &st.units[cur]
-							if u.used && u.alive && int(u.side) == tslot &&
-								u.cp >= i32(i_u_prop_int(st, int(u.utype), "cp")) {
-								ut := int(u.utype)
-								if ut >= 0 && ut < nu { str[sid][ut] += 1 }
-							}
-							cur = next
-						}
-					}
-				}
-			}
-		}
-		// alstrengths0 per side1 trusts relation
-		alstr := make([dynamic][dynamic]i32, nids)
-		for sid in 0 ..< nids {
-			arr := make([dynamic]i32, nu)
-			for u in 0 ..< nu { arr[u] = 0 }
-			alstr[sid] = arr
-		}
-		for sid in 0 ..< nids {
-			tslot := id_to_slot[sid]
-			if tslot < 0 { continue }
-			for sid2 in 0 ..< nids {
-				t2 := id_to_slot[sid2]
-				if t2 < 0 { continue }
-				trust := (tslot == t2) || i_trusted_side(st, tslot, t2)
-				if !trust { continue }
-				for u in 0 ..< nu { alstr[sid][u] += str[sid2][u] }
-			}
-		}
-		clear(&s.ai_points0); clear(&s.ai_alpoints0)
-		for old in s.ai_strengths0 { delete(old) }
-		clear(&s.ai_strengths0)
-		for old in s.ai_alstrengths0 { delete(old) }
-		clear(&s.ai_alstrengths0)
-		for sid in 0 ..< nids {
-			pts: i64 = 0
-			apts: i64 = 0
-			for u in 0 ..< nu {
-				pv := i_u_prop_int(st, u, "point-value")
-				pts += i64(str[sid][u]) * pv
-				apts += i64(alstr[sid][u]) * pv
-			}
-			append(&s.ai_points0, i32(pts))
-			append(&s.ai_alpoints0, i32(apts))
-			// move ownership of arrays
-			append(&s.ai_strengths0, str[sid])
-			append(&s.ai_alstrengths0, alstr[sid])
-		}
-		// Prevent double free: clear dynamic slots we moved.
-		clear(&str); clear(&alstr)
-		s.ai_has_state = true
 	}
 }

@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 Branch: `mercurius` (created from `remaster` at `2a6674d`)
-Status: **planning document; no implementation or parity claim yet**
+Status: **implementation in progress; M0–M11 complete and verified on branch `mercurius`**
 
 ## 1. Goal and constraints
 
@@ -300,7 +300,7 @@ alive before rules grow sideways.
 - **Exit:** fog semantics match oracle and all consumers use filtered views.
 
 ### M11 — Historical AI/mplayer parity and controls
-- **Status:** `[ ]` **Depends:** M9, M10
+- **Status:** `[x]` **Depends:** M9, M10
 - **Work:** Implement deterministic AI/mplayer behavior and controls: AI types/
   goals/controls, auto toggles, standing orders, exploration/offense/defense/
   colonization/transport/research/build/repair/resource distribution from GDL

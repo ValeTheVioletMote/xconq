@@ -122,6 +122,7 @@ ph_force_replan :: proc(st: ^Init_State, slot: int) {
 	u.plan_wait = false
 	u.plan_delayed = false
 	u.plan_last_task_outcome = i32(Task_Outcome.Unknown)
+	st.ai_need_planning = true
 }
 
 ph_set_waiting_for_tasks :: proc(st: ^Init_State, slot: int, flag: bool) {
@@ -395,6 +396,7 @@ ph_execute_task :: proc(st: ^Init_State, slot: int) -> Task_Outcome {
 		return Task_Outcome(u.plan_last_task_outcome)
 	}
 	if len(u.tasks) == 0 { return .Unknown }
+	st.ai_taskexecs += 1
 	rslt := ph_task_execute_dispatch(st, slot, &u.tasks[0])
 	u = &st.units[slot]
 	u.plan_last_task = u.tasks[0]
@@ -498,11 +500,27 @@ ph_execute_plan :: proc(st: ^Init_State, slot: int) -> int {
 	case .None:
 		break
 	case .Passive:
-		ph_plan_passive(st, slot)
-	case:
-		// Other plan types are owned by M9; keep explicit passive behavior
-		// and let AI plan selection install them later.
-		ph_plan_passive(st, slot)
+		if u.plan_aicontrol && ph_side_has_ai(st, int(u.side)) {
+			ai_plan_passive_ai(st, slot)
+		} else {
+			ph_plan_passive(st, slot)
+		}
+	case .Defensive:
+		if u.plan_aicontrol && ph_side_has_ai(st, int(u.side)) {
+			ai_plan_defense(st, slot)
+		} else { ph_plan_passive(st, slot) }
+	case .Exploratory:
+		if u.plan_aicontrol && ph_side_has_ai(st, int(u.side)) {
+			ai_plan_exploration(st, slot)
+		} else { ph_plan_passive(st, slot) }
+	case .Offensive:
+		if u.plan_aicontrol && ph_side_has_ai(st, int(u.side)) {
+			ai_plan_offense(st, slot)
+		} else { ph_plan_passive(st, slot) }
+	case .Improving:
+		if u.plan_aicontrol && ph_side_has_ai(st, int(u.side)) {
+			ai_plan_improve(st, slot)
+		} else { ph_plan_passive(st, slot) }
 	}
 	u = &st.units[slot]
 	if u.plan_present { u.plan_execs_this_turn += 1 }

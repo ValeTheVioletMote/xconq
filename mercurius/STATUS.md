@@ -63,6 +63,39 @@ Branch: `mercurius`
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
 
+- **M11 — Historical AI/mplayer parity and controls:**
+  - Ported the historical mplayer and AI layers from untouched `kernel/mplayer.c`,
+    `kernel/ai.c`, `kernel/plan.c`, `kernel/aioprt.cc`, `kernel/aiunit*.cc`,
+    `kernel/aiutil.c`, and `kernel/combat.c`: side strategy/goal/theater/
+    operational-role state, initial/current strength estimation, master unit
+    view cache, worth caches and action feasibility, construction/exploration/
+    offense/defense/colonization/transport/research/repair/resupply planning,
+    tactical victim scoring, task reactions, movement finishing, trusts, draw
+    willingness, and resignation/asset donation.
+  - Preserved historical C quirks required for decision parity: `short`
+    truncation/sign-extension in strategy strengths/points, raw-truthy
+    `can_survive_on_known` resupply predicate, inclusive running maximums for
+    night/occupant ACP tables, one-way trust reciprocity update, capture
+    typo/precedence in `attack_can_damage_or_capture`, occupant/stack/cell-wide
+    protection evaluation with visibility checks, and stable weight ties.
+  - Serialized AI state (`points0`, `alpoints0`, `strengths0`, `alstrengths0`)
+    in full-state dumps and wired the read/save paths; full-state comparison now
+    checks side AI data in addition to sides/units/views/history.
+  - Added 9 M11 differential traces (`m11_duel`, `m11_fantasy`, `m11_galaxy`,
+    `m11_lord_rings`, `m11_time`, `m11_short`, `m11_fog`, `m11_defense`,
+    `m11_resign`) covering representative modules, short overflow, fog/no-
+    cheating, defensive protection helpers, and resignation controls.
+  - Added leak-checked M11 engine tests and M11 lane: seeded determinism,
+    serialized AI state roundtrip, fog/target safety, legality invariants,
+    bounded search/role/turn budgets, setup AI defaults, `ai`/`draw`/`resign`
+    controls and notices, draw recommendation vs decision, autonomous resign,
+    and allied asset donation (49 engine tests total).
+  - Verified 77-module two-turn AI probe: 64 `MATCH` with zero full-state/AI
+    diffs and 13 known historical-oracle crash modules (`ORACLE_FAIL` from
+    historical save escaping/string limits). No AI behavior deviations found;
+    Windows packaging remains deferred by explicit earlier decision, and full
+    load/replay of persisted saves is M12.
+
 - **M10 — Per-side visibility, fog, and view projection:**
   - Completed exact historical visibility semantics against untouched
     `kernel/side.c`/`kernel/unit.c`: people-see chance/config branch on visible
@@ -89,7 +122,8 @@ Branch: `mercurius`
   - Committed 10 M10 fixtures/traces all matching oracle full state and action
     lines, deterministic replay, and leak-checked package tests (45 engine
     tests). M0-M10 verification lane, 77-module probe (63 match, 13 known
-    oracle crashes, 1 `lord-rings` M11 delta), and AppImage package smoke pass.
+    oracle crashes, 1 `lord-rings` M11 delta then closed by M11), and AppImage
+    package smoke pass.
 
 - **M9 — Plans, doctrines, agreements, events, scorekeepers, setup, and victory:**
   - Ported scorekeeper expression/list evaluator quirks, side-class masks,
@@ -288,8 +322,9 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M11 historical AI/mplayer parity and controls: deterministic AI types,
-goals/controls, auto toggles, standing orders, exploration/offense/defense/
-colonization/transport/research/build/repair/resource distribution from GDL
-parameters, fog-safe projection queries, bounded work, serialized AI state,
-seeded AI traces/summaries, and command/turn/AI budget verification.
+Begin M12 persistence, replay, and historical save compatibility: versioned
+full-state Odin saves for all world/unit/side/action/task/plan/scorekeeper/RNG/
+history/AI state, deterministic checkpoints/replay through one command pipeline,
+historical `.xcq` GDL import/export adapter with documented normalization,
+score/statistics persistence, atomic malformed-save rejection, and path
+containment.

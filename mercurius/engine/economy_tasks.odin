@@ -311,8 +311,7 @@ econ_direct_access_to :: proc(st: ^Init_State, unit_slot: int, x, y: i32) -> boo
 	uy := st.units[unit_slot].y
 	mf := econ_mobile_flags_for_type(st, u)
 	if mf.air { return true }
-	lc := i_divide_into_regions(st, true)
-	defer i_region_cache_destroy(&lc)
+	lc := i_landsea_regions_cached(st)
 	ci := i_cell_index(st, ux, uy)
 	if ci < 0 || ci >= len(lc.cells) { return false }
 	start_reg := lc.cells[ci]
@@ -391,23 +390,31 @@ econ_acp_per_turn_max_wo_effects :: proc(st: ^Init_State, u: int) -> i32 {
 }
 
 econ_type_max_night_acp_from_any_terrains :: proc(st: ^Init_State, u: int) -> i32 {
+	// Historical kernel/actions.c leaves maxacp unreset across u3 types, so
+	// each type inherits the running maximum of all lower-numbered types.
 	nt := len(st.terrain.rows)
+	nu := len(st.units_def.rows)
 	best: i32 = 0
-	for t := 0; t < nt; t += 1 {
-		if !i_t_is_cell(st, t) { continue }
-		v := itable_get(st, "night-adds-acp", u, t)
-		if v > best { best = v }
+	for u3 := 0; u3 < nu && u3 <= u; u3 += 1 {
+		for t := 0; t < nt; t += 1 {
+			if !i_t_is_cell(st, t) { continue }
+			v := itable_get(st, "night-adds-acp", u3, t)
+			if v > best { best = v }
+		}
 	}
 	return best
 }
 
 econ_type_max_acp_from_any_occs :: proc(st: ^Init_State, u: int) -> i32 {
+	// Same historical running-maximum cache quirk as above.
 	nu := len(st.units_def.rows)
 	best: i32 = 0
-	for u2 := 0; u2 < nu; u2 += 1 {
-		v := itable_get(st, "occupant-adds-acp", u, u2)
-		if v != 0 && i_type_can_occupy_empty_type(st, u2, u) {
-			if v > best { best = v }
+	for u3 := 0; u3 < nu && u3 <= u; u3 += 1 {
+		for u2 := 0; u2 < nu; u2 += 1 {
+			v := itable_get(st, "occupant-adds-acp", u3, u2)
+			if v != 0 && i_type_can_occupy_empty_type(st, u2, u3) {
+				if v > best { best = v }
+			}
 		}
 	}
 	return best

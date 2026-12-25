@@ -2808,6 +2808,132 @@ cm_occ_can_defend_transport :: proc(st: ^Init_State, o, t: int) -> bool {
 	return false
 }
 
+// Historical kernel/ai.c real_capture_chance: capture probability after
+// visible occupant, same-side stack, and trusted cell-wide protection.
+cm_real_capture_chance :: proc(st: ^Init_State, slot, target_slot: int) -> i32 {
+	if slot < 0 || slot >= len(st.units) || target_slot < 0 || target_slot >= len(st.units) {
+		return 0
+	}
+	u := &st.units[slot]
+	u2 := &st.units[target_slot]
+	ut := int(u.utype)
+	u2t := int(u2.utype)
+	chance := cm_capture_chance(st, ut, u2t, int(u2.side))
+	if chance == 0 { return 0 }
+	// Direct occupants can protect the unit.
+	occ := int(u2.occupant)
+	for occ >= 0 && occ < len(st.units) {
+		next := int(st.units[occ].nexthere)
+		if cm_active(st, occ) && cm_side_sees_image(st, int(u.side), occ) {
+			prot := itable_get(st, "protection", int(st.units[occ].utype), u2t)
+			if prot != 100 { chance = (chance * prot) / 100 }
+		}
+		occ = next
+	}
+	// Same-side top-level stack neighbours.
+	cur := i_stack_at(st, u2.x, u2.y)
+	for cur >= 0 {
+		next := int(st.units[cur].nexthere)
+		if cur != target_slot && cm_active(st, cur) &&
+			cm_side_sees_image(st, int(u.side), cur) &&
+			int(st.units[cur].side) == int(u2.side) {
+			prot := itable_get(st, "stack-protection", int(st.units[cur].utype), u2t)
+			if prot != 100 { chance = (chance * prot) / 100 }
+		}
+		cur = next
+	}
+	// Cell-wide protection including occupants, extended to trusted sides.
+	units := make([dynamic]int)
+	defer delete(units)
+	cm_collect_stack_with_occs(st, u2.x, u2.y, &units)
+	for uslot in units {
+		if !cm_active(st, uslot) || !cm_side_sees_image(st, int(u.side), uslot) { continue }
+		if !cm_trusted_side(st, int(st.units[uslot].side), int(u2.side)) { continue }
+		us_t := int(st.units[uslot].utype)
+		prot := itable_get(st, "cellwide-protection-against", us_t, ut)
+		if prot != 100 { chance = (chance * prot) / 100 }
+		prot = itable_get(st, "cellwide-protection-for", us_t, u2t)
+		if prot != 100 { chance = (chance * prot) / 100 }
+	}
+	return chance
+}
+
+// Historical kernel/ai.c attack_can_damage_or_capture.  Preserve the C
+// precedence quirk in `uu_hit(unit->type, occ->type <= 0)` (argument becomes
+// 1/0) because it affects observable AI decisions.
+cm_attack_can_damage_or_capture :: proc(st: ^Init_State, slot, target_slot: int) -> bool {
+	if !cm_alive(st, slot) || !cm_alive(st, target_slot) { return false }
+	u := &st.units[slot]
+	u2 := &st.units[target_slot]
+	ut := int(u.utype)
+	u2t := int(u2.utype)
+	if cm_capture_chance(st, ut, u2t, int(u2.side)) > 0 { return true }
+	if itable_get(st, "hit-chance", ut, u2t) <= 0 { return false }
+	if itable_get(st, "damage", ut, u2t) > 0 { return true }
+	unit_u := int(u.utype)
+	src_slot := slot
+	occ_list := make([dynamic]int)
+	defer delete(occ_list)
+	cm_collect_occ_preorder(st, target_slot, &occ_list, 0)
+	for occ in occ_list[1:] {
+		// Kernel typo preserved: occ->type <= 0 is passed as the second arg.
+		bad_arg := 1 if int(st.units[occ].utype) <= 0 else 0
+		if itable_get(st, "hit-chance", unit_u, bad_arg) <= 0 ||
+			itable_get(st, "damage", unit_u, bad_arg) <= 0 { continue }
+		if !cm_side_sees_image(st, int(st.units[src_slot].side), occ) { continue }
+		immune := false
+		tr := int(st.units[occ].transport_id)
+		for tr >= 0 && tr < len(st.units) {
+			if itable_get(st, "hit-chance", unit_u, int(st.units[tr].utype)) <= 0 {
+				immune = true
+				break
+			}
+			tr = int(st.units[tr].transport_id)
+		}
+		if !immune { return true }
+	}
+	return false
+}
+
+// Historical kernel/ai.c fire_can_damage.
+cm_fire_can_damage :: proc(st: ^Init_State, slot, target_slot: int) -> bool {
+	if !cm_alive(st, slot) || !cm_alive(st, target_slot) { return false }
+	u := &st.units[slot]
+	u2 := &st.units[target_slot]
+	ut := int(u.utype)
+	u2t := int(u2.utype)
+	if cm_fire_hit_chance(st, ut, u2t) <= 0 { return false }
+	if cm_fire_damage(st, ut, u2t) > 0 { return true }
+	src_slot := slot
+	occ_list := make([dynamic]int)
+	defer delete(occ_list)
+	cm_collect_occ_preorder(st, target_slot, &occ_list, 0)
+	for occ in occ_list[1:] {
+		occ_t := int(st.units[occ].utype)
+		if cm_fire_hit_chance(st, ut, occ_t) <= 0 || cm_fire_damage(st, ut, occ_t) <= 0 { continue }
+		if !cm_side_sees_image(st, int(st.units[src_slot].side), occ) { continue }
+		immune := false
+		tr := int(st.units[occ].transport_id)
+		for tr >= 0 && tr < len(st.units) {
+			if cm_fire_hit_chance(st, ut, int(st.units[tr].utype)) <= 0 {
+				immune = true
+				break
+			}
+			tr = int(st.units[tr].transport_id)
+		}
+		if !immune { return true }
+	}
+	return false
+}
+
+cm_fire_can_damage_or_capture :: proc(st: ^Init_State, slot, target_slot: int) -> bool {
+	if !cm_alive(st, slot) || !cm_alive(st, target_slot) { return false }
+	u := &st.units[slot]
+	u2 := &st.units[target_slot]
+	if cm_capture_chance(st, int(u.utype), int(u2.utype), int(u2.side)) > 0 { return true }
+	return cm_fire_can_damage(st, slot, target_slot)
+}
+
 cm_mobile_enemy_threat :: proc(st: ^Init_State, slot: int, range: i32) -> int {
 	ux := st.units[slot].x
 	uy := st.units[slot].y
@@ -2831,7 +2957,7 @@ cm_mobile_enemy_threat :: proc(st: ^Init_State, slot: int, range: i32) -> int {
 					if !cm_side_sees_image(st, side_slot, uslot) { continue }
 					if cm_trusted_side(st, side_slot, int(us.side)) { continue }
 					if cm_could_hit(st, int(us.utype), u) ||
-						cm_capture_chance(st, int(us.utype), u, int(us.side)) > 0 {
+						cm_capture_chance(st, int(us.utype), u, int(st.units[slot].side)) > 0 {
 						return uslot
 					}
 				}

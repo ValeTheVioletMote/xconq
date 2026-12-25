@@ -481,6 +481,32 @@ m9_set_trust :: proc(st: ^Init_State, side_slot, side2_slot: int, val: i32) -> b
 	if sid < 0 || sid >= len(st.sides[side_slot].trusts) { return false }
 	if st.sides[side_slot].trusts[sid] == val { return true }
 	st.sides[side_slot].trusts[sid] = val
+	// Historical side.c set_trust notification to active displays.
+	msg := fmt.aprintf("%s %s %s", m9_side_name_str(st, side_slot),
+		"now trusts" if val != 0 else "no longer trusts",
+		m9_side_name_str(st, side2_slot))
+	for si := 0; si < len(st.sides); si += 1 {
+		if sc_active_display(st, si) {
+			m9_notify_side(st, si, msg)
+		}
+	}
+	delete(msg)
+	return true
+}
+
+// Historical side.c set_willing_to_draw.
+m9_set_willing_to_draw :: proc(st: ^Init_State, side_slot: int, flag: bool) -> bool {
+	if side_slot < 0 || side_slot >= len(st.sides) { return false }
+	if st.sides[side_slot].willingtodraw == flag { return true }
+	st.sides[side_slot].willingtodraw = flag
+	msg := fmt.aprintf("%s is%s willing to declare the game a draw.",
+		m9_side_name_str(st, side_slot), "" if flag else " not")
+	for si := 0; si < len(st.sides); si += 1 {
+		if sc_active_display(st, si) {
+			m9_notify_side(st, si, msg)
+		}
+	}
+	delete(msg)
 	return true
 }
 

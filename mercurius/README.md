@@ -43,7 +43,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M10 progress-preview window (Esc/close quits, F1 toggles
+The AppImage opens the Mercurius M11 progress-preview window (Esc/close quits, F1 toggles
 details). `--cli` dispatches the bundled headless CLI:
 
 ```sh
@@ -66,8 +66,8 @@ out/mercurius/bin/xconq oracle-trace mercurius/tests/traces/combat.ftrace
 out/mercurius/bin/xconq gdl-parse lib/duel.g
 out/mercurius/bin/xconq gdl-check --lib lib
 out/mercurius/bin/xconq gdl-model --module duel --state
-out/mercurius/bin/xconq run-script --module duel --script FILE [--dump-units]
-out/mercurius/bin/xconq run-script --game mercurius/tests/fixtures/m5_path.g --script FILE [--dump-units] [--side-projection SIDE]
+out/mercurius/bin/xconq run-script --module duel --script FILE [--dump-units] [--ai]
+out/mercurius/bin/xconq run-script --game mercurius/tests/fixtures/m5_path.g --script FILE [--dump-units] [--ai] [--side-projection SIDE]
 out/mercurius/bin/xconq state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
 out/mercurius/bin/xconq state-snapshot --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
 out/mercurius/bin/xconq query-action --module duel --actor 1 --action none

@@ -433,6 +433,7 @@ I_Side :: struct {
 	ai_alpoints0: [dynamic]i32,
 	ai_strengths0: [dynamic][dynamic]i32,
 	ai_alstrengths0: [dynamic][dynamic]i32,
+	ai:                ^AI_State,
 	orders:            [dynamic]I_Standing_Order,
 }
 
@@ -500,6 +501,7 @@ I_Unit :: struct {
 	morale:       i32,
 	point_value:  i32,
 	priority:     i32,
+	extras_alloc: bool,
 	supply:       [dynamic]i64,
 	production:   [dynamic]i64,
 	tooling:      [dynamic]i32,
@@ -532,6 +534,20 @@ I_Unit :: struct {
 	plan_last_task_outcome: i32,
 	plan_execs_this_turn: i32,
 	plan_funit_id:      i32,
+	ai_theater_id:      i32,
+	// Cached master uview (kernel/side.c update_master_uview); allocated
+	// lazily by AI master-view queries and intentionally allowed to be stale
+	// until that unit's master view is refreshed.
+	mu_alloc:           bool,
+	mu_id:              i32,
+	mu_utype:           i32,
+	mu_siden:           i32,
+	mu_x:               i32,
+	mu_y:               i32,
+	mu_complete:        bool,
+	mu_transport:       int,
+	mu_occupant:        int,
+	mu_nexthere:        int,
 	s_flow:             i32,
 	s_conn:             i32,
 }
@@ -601,6 +617,23 @@ Init_State :: struct {
 	players:   [dynamic]I_Player,
 	pending_side_specs: [dynamic]string,
 	need_ai_for_new_side: bool,
+	ai_need_init_turn: bool,
+	ai_need_planning: bool,
+	ai_need_action_reaction: bool,
+	ai_need_finish_movement: bool,
+	ai_taskexecs: i32,
+	ai_latest_action_x: i32,
+	ai_latest_action_y: i32,
+	ai_num_local_ais: i32,
+	ai_could_attack_any_init: bool,
+	ai_could_attack_any_first_u: int,
+	ai_game_class: i32,
+	allow_default_ai: bool,
+	ai_bhw_max: i32,
+	// Runtime cache equivalent to C area.landsea_regions (computed after
+	// map generation and never invalidated by later terrain changes).
+	landsea_regions: I_Region_Cache,
+	landsea_regions_valid: bool,
 	curpriority: i32,
 	next_player_id: i32,
 	indep_created: bool,
@@ -1131,11 +1164,21 @@ i_between :: proc(lo, n, hi: i32) -> bool {
 
 i_isqrt :: proc(n: i32) -> i32 {
 	if n <= 0 { return 0 }
-	x := i32(n)
-	// integer sqrt
-	for (x + 1) * (x + 1) <= n { x += 1 }
-	for x * x > n { x -= 1 }
-	return x
+	nn := i64(n)
+	lo: i64 = 0
+	hi: i64 = 46340
+	if nn < hi * hi {
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			if mid * mid <= nn { lo = mid } else { hi = mid - 1 }
+		}
+		return i32(lo)
+	}
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if mid * mid <= nn { lo = mid } else { hi = mid - 1 }
+	}
+	return i32(lo)
 }
 
 i_terrain_at :: proc(st: ^Init_State, x, y: i32) -> i32 {
@@ -1897,6 +1940,8 @@ init_side_destroy :: proc(s: ^I_Side) {
 	delete(s.ai_strengths0)
 	for a in s.ai_alstrengths0 { delete(a) }
 	delete(s.ai_alstrengths0)
+	ai_state_destroy(s.ai)
+	s.ai = nil
 	ival_destroy(&s.possible_units)
 	ival_destroy(&s.feature_namers)
 	ival_destroy(&s.instructions)
@@ -1983,6 +2028,7 @@ init_state_destroy :: proc(st: ^Init_State) {
 	for &t in st.tables { init_table_destroy(&t) }
 	delete(st.tables)
 	if len(st.area.image_name) > 0 { delete(st.area.image_name) }
+	i_region_cache_destroy(&st.landsea_regions)
 	delete(st.terrain_cells)
 	delete(st.elevations)
 	delete(st.people)
@@ -2100,6 +2146,7 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		sides = make([dynamic]I_Side),
 		doctrines = make([dynamic]I_Doctrine),
 		next_doctrine_id = 1,
+		ai_num_local_ais = -1,
 		players = make([dynamic]I_Player),
 		pending_side_specs = make([dynamic]string),
 		next_player_id = 0,
@@ -4584,6 +4631,7 @@ init_unit_alloc :: proc(st: ^Init_State, ut: int, from_synth: bool) -> int {
 		tracking = 0,
 		point_value = -1,
 		priority = -1,
+		extras_alloc = false,
 		supply = make([dynamic]i64),
 		production = make([dynamic]i64),
 		tooling = make([dynamic]i32),
@@ -4937,21 +4985,24 @@ init_interp_unit_call :: proc(st: ^Init_State, items: []I_Val) {
 		case "reach": st.units[slot].reach = numval
 		case "usedcells": st.units[slot].usedcells = numval
 		case "maxcells": st.units[slot].maxcells = numval
-		case "point-value": st.units[slot].point_value = numval
-		case "priority": st.units[slot].priority = numval
+		case "point-value": st.units[slot].point_value = numval; st.units[slot].extras_alloc = true
+		case "priority": st.units[slot].priority = numval; st.units[slot].extras_alloc = true
 		case "trk": st.units[slot].tracking = numval
 		case "in":
 			ival_destroy(&st.units[slot].transport_ref)
 			st.units[slot].transport_ref = ival_clone(raw)
 		case "sides":
+			st.units[slot].extras_alloc = true
 			ival_destroy(&st.units[slot].sides_lisp)
 			nv := ival_list()
 			for j := 1; j < len(p.list); j += 1 { append(&nv.list, ival_clone(p.list[j])) }
 			st.units[slot].sides_lisp = nv
 		case "sym":
+			st.units[slot].extras_alloc = true
 			ival_destroy(&st.units[slot].sym)
 			st.units[slot].sym = ival_clone(raw)
 		case "appear":
+			st.units[slot].extras_alloc = true
 			st.units[slot].appear = numval
 			if len(p.list) > 2 {
 				if n2, ok := ival_as_num(p.list[2]); ok { st.units[slot].appear_var_x = i32(n2) }
@@ -4959,7 +5010,7 @@ init_interp_unit_call :: proc(st: ^Init_State, items: []I_Val) {
 			if len(p.list) > 3 {
 				if n3, ok := ival_as_num(p.list[3]); ok { st.units[slot].appear_var_y = i32(n3) }
 			}
-		case "disappear": st.units[slot].disappear = numval
+		case "disappear": st.units[slot].disappear = numval; st.units[slot].extras_alloc = true
 		case "tp":
 			i_side_parse_type_values(st, &st.units[slot].tooling, p.list[1:], .Unit)
 		case "opinions":
@@ -5728,6 +5779,19 @@ i_add_new_sides_to_game :: proc(st: ^Init_State) {
 		if len(pl.aitypename) > 0 {
 			st.need_ai_for_new_side = true
 		}
+		for si2 := 0; si2 < len(st.sides); si2 += 1 {
+			if ai_side_has_ai(st, si2) && si2 != si {
+				ai_mplayer_react_to_new_side(st, si2, si)
+			}
+			if sc_side_has_display(st, si2) {
+				sd := init_side_desig_notice(st, si)
+				pd := init_player_desig_notice(pl)
+				msg := fmt.aprintf(
+					"A new side %s (played by %s) is in the game.", sd, pd)
+				m9_notify_side(st, si2, msg)
+				delete(msg); delete(sd); delete(pd)
+			}
+		}
 		// Newly-created historical sides have no init_view/coverage layer.
 		sim := &st.view_sim
 		for len(sim.cover) < len(st.sides) {
@@ -5743,8 +5807,33 @@ i_add_new_sides_to_game :: proc(st: ^Init_State) {
 		i_reset_all_views(st)
 		i_compute_all_feature_centroids(st)
 	}
+	if added < len(st.pending_side_specs) {
+		missing := len(st.pending_side_specs) - added
+		msg := fmt.aprintf("Cannot create %d of the requested new sides", missing)
+		m9_notify_all_sides(st, msg)
+		delete(msg)
+	}
 	for spec in st.pending_side_specs { if len(spec) > 0 { delete(spec) } }
 	clear(&st.pending_side_specs)
+}
+
+init_side_desig_notice :: proc(st: ^Init_State, si: int) -> string {
+	base := fmt.aprintf("s%d %s", st.sides[si].id, m9_side_name_str(st, si))
+	lead := init_side_leader_desig(st, si)
+	if len(lead) > 0 {
+		out := fmt.aprintf("%s (%s)", base, lead)
+		delete(base)
+		delete(lead)
+		return out
+	}
+	delete(lead)
+	return base
+}
+
+init_player_desig_notice :: proc(pl: ^I_Player) -> string {
+	if pl == nil { return strings.clone("nullplayer") }
+	return fmt.aprintf("%s,%s/%s@%s+%d", pl.name, pl.aitypename,
+		pl.configname, pl.displayname, pl.advantage)
 }
 
 i_really_reset_coverage :: proc(st: ^Init_State) {
@@ -6357,6 +6446,11 @@ i_make_trial_assignments :: proc(st: ^Init_State) {
 		pid := st.players[idx].id
 		st.players[idx].side_id = s.id
 		if st.players[idx].advantage == 0 { st.players[idx].advantage = s.advantage }
+		// Historical default players for unassigned sides are AIs unless
+		// -noai was requested (native default trace semantics mirror -noai).
+		if st.allow_default_ai && len(st.players[idx].aitypename) == 0 {
+			st.players[idx].aitypename = strings.clone("mplayer")
+		}
 		s.player_id = pid
 		s.has_player = true
 	}
@@ -7626,6 +7720,23 @@ i_sim_prepare_previews :: proc(st: ^Init_State) {
 	sim.active = true
 }
 
+i_calc_start_xy :: proc(st: ^Init_State, side: int) {
+	if side < 0 || side >= len(st.sides) || side >= len(st.side_lists) { return }
+	num, sumx, sumy: i32 = 0, 0, 0
+	for s32 in st.side_lists[side] {
+		slot := int(s32)
+		if slot < 0 || slot >= len(st.units) { continue }
+		if !i_hu_in_play(st, slot) { continue }
+		sumx += st.units[slot].x
+		sumy += st.units[slot].y
+		num += 1
+	}
+	if num > 0 {
+		st.sides[side].startx = i_wrapx(st, sumx / num)
+		st.sides[side].starty = sumy / num
+	}
+}
+
 i_init_all_views :: proc(st: ^Init_State) {
 	sim := &st.view_sim
 	n := i_cell_count(st)
@@ -7657,6 +7768,7 @@ i_init_all_views :: proc(st: ^Init_State) {
 			}
 		}
 		i_sim_init_view_side(st, sim, side, terrainset)
+		i_calc_start_xy(st, side)
 	}
 	if sim.see_all { return }
 	// Second phase: all-cells see_cell for each side.
@@ -8043,7 +8155,19 @@ i_will_not_move :: proc(st: ^Init_State, slot: int) -> bool {
 	if i_u_prop_int(st, ut, "speed") <= 0 { return true }
 	if !(i_hu_in_play(st, slot) && i_hu_completed(st, slot)) { return true }
 	if u.plan_present && u.plan_asleep { return true }
-	// Initial turn plans have no active maingoal.
+	// The AI may have assigned the unit to occupy something (kernel/unit.c
+	// will_not_move).
+	if u.plan_present && !ival_is_nil(u.plan_maingoal) {
+		idx := ai_goal_type_index(u.plan_maingoal)
+		if idx == int(AI_GOAL_UNIT_OCCUPIED) {
+			target := i_find_unit_by_id(st, ai_goal_arg_i32(u.plan_maingoal, 0))
+			if int(u.transport_id) >= 0 && int(u.transport_id) == target { return true }
+		} else if idx == int(AI_GOAL_CELL_OCCUPIED) {
+			x := ai_goal_arg_i32(u.plan_maingoal, 0)
+			y := ai_goal_arg_i32(u.plan_maingoal, 1)
+			if x == u.x && y == u.y { return true }
+		}
+	}
 	return false
 }
 
@@ -8090,9 +8214,10 @@ i_type_can_occupy_empty_type :: proc(st: ^Init_State, u: int, u2: int) -> bool {
 
 i_type_max_speed :: proc(st: ^Init_State, u: int) -> i32 {
 	speed := i32(i_u_prop_int(st, u, "speed"))
+	// Historical kernel/move.c keeps maxspeed across u3 iterations.
 	maxspeed: i32 = 0
 	nu := len(st.units_def.rows)
-	for u3 := 0; u3 < nu; u3 += 1 {
+	for u3 := 0; u3 < nu && u3 <= u; u3 += 1 {
 		for u2 := 0; u2 < nu; u2 += 1 {
 			sp := itable_get(st, "occupant-adds-acp", u3, u2)
 			if sp != 0 && i_type_can_occupy_empty_type(st, u2, u3) {
@@ -9465,6 +9590,9 @@ i_final_init_world :: proc(st: ^Init_State) {
 			break
 		}
 	}
+	if !st.landsea_regions_valid {
+		_ = i_landsea_regions_cached(st)
+	}
 }
 
 i_interpolate_in_list :: proc(val: i32, lis: []I_Val, rslt: ^i32) -> i32 {
@@ -9671,6 +9799,7 @@ init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> s
 	i_init_scores(st)
 	i_final_init_world(st)
 	ph_history_start(st)
+	ai_init_shared(st)
 	ph_compute_ai_snapshots(st)
 	// run_game(0) test_for_game_start records game-started at turn 0.
 	ph_record_event_n(st, 4, -1, nil)
@@ -9681,6 +9810,10 @@ init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> s
 	// start in historical run_game; post-event scorekeepers run at run_game's
 	// return path (e.g. game-started event with when after-event).
 	if !st.endofgame { sc_test_for_game_end(st) }
+	if !st.endofgame {
+		st.ai_need_init_turn = true
+		st.ai_need_planning = true
+	}
 	if st.need_post_event_scores { sc_check_post_event_scores(st) }
 	st.globals.ints["zz-run-serial-number"] = init_globals_get_int(st, "zz-run-serial-number") + 1
 	return ""
@@ -13071,6 +13204,14 @@ i_region_cache_destroy :: proc(c: ^I_Region_Cache) {
 	delete(c.cells)
 	delete(c.regions)
 	c^ = {}
+}
+
+i_landsea_regions_cached :: proc(st: ^Init_State) -> ^I_Region_Cache {
+	if !st.landsea_regions_valid {
+		st.landsea_regions = i_divide_into_regions(st, true)
+		st.landsea_regions_valid = true
+	}
+	return &st.landsea_regions
 }
 
 i_region_value :: proc(st: ^Init_State, x, y: i32, landsea: bool) -> i32 {

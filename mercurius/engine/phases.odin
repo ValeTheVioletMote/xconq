@@ -1,6 +1,5 @@
 package engine
 
-import "core:fmt"
 import "mercurius:gdl"
 
 // Historical turn-start phase implementations ported from kernel/run2.c,
@@ -374,7 +373,8 @@ ph_run_auto_repair :: proc(st: ^Init_State) {
 			}
 		}
 	}
-	ph_auto_repair_stop = false
+	// Historical stop_apply is a persistent global flag; run_auto_repair does
+	// not reset it (only apply_to_area does).
 	order := make([dynamic]i32, len(st.unit_order))
 	copy(order[:], st.unit_order[:])
 	defer delete(order)

@@ -1038,7 +1038,7 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
 		val := cmd.prefix != 0
 		if cmd.prefix < 0 { val = true }
-		st.sides[side_slot].willingtodraw = val
+		_ = m9_set_willing_to_draw(st, side_slot, val)
 		out.status = .Accepted
 		return out
 	}
@@ -1047,6 +1047,8 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
 		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
 		if !st.sides[side_slot].ingame { return command_reject(.InvalidArgs, &out) }
+		// Historical resign_game: notify observers then side_loses.
+		m9_notify_all_of_resignation(st, side_slot, -1)
 		sc_side_loses(st, side_slot, -1, -1)
 		out.status = .Accepted
 		return out
@@ -1055,21 +1057,44 @@ command_execute :: proc(st: ^Init_State, cmd: ^Command_State) -> Command_Outcome
 		side_slot := m9_side_slot_for_command(st, cmd.side_id, cmd.unit_id)
 		if side_slot < 0 { return command_reject(.UnknownSide, &out) }
 		spec := strings.trim_space(cmd.raw_args)
-		if spec == "help" || spec == "?" { out.status = .Accepted; return out }
-		if spec == "+" { st.sides[side_slot].ai_may_resign = true; out.status = .Accepted; return out }
-		if spec == "-" { st.sides[side_slot].ai_may_resign = false; out.status = .Accepted; return out }
+		token := spec
+		for i := 0; i < len(spec); i += 1 {
+			if spec[i] == ' ' || spec[i] == '\t' {
+				token = spec[:i]
+				break
+			}
+		}
+		if token == "help" || token == "?" { out.status = .Accepted; return out }
+		if token == "+" {
+			st.sides[side_slot].ai_may_resign = true
+			m9_notify_side(st, side_slot, "AI may decide to draw or resign.")
+			out.status = .Accepted
+			return out
+		}
+		if token == "-" {
+			st.sides[side_slot].ai_may_resign = false
+			m9_notify_side(st, side_slot, "AI may only recommend whether to draw or resign.")
+			out.status = .Accepted
+			return out
+		}
 		pid := st.sides[side_slot].player_id
 		pidx := i_find_player_index(st, pid)
 		if pidx < 0 { return command_reject(.InvalidArgs, &out) }
 		pl := &st.players[pidx]
-		ai_name := spec
+		ai_name := token
 		if len(ai_name) == 0 {
 			if len(pl.aitypename) > 0 { ai_name = "" } else { ai_name = "mplayer" }
 		} else if ai_name == "none" {
 			ai_name = ""
 		}
-		if len(pl.aitypename) > 0 { delete(pl.aitypename) }
-		pl.aitypename = strings.clone(ai_name)
+		if len(ai_name) > 0 {
+			msg := fmt.aprintf("Want to have AI %s running this side.", ai_name)
+			m9_notify_side(st, side_slot, msg)
+			delete(msg)
+		} else {
+			m9_notify_side(st, side_slot, "Want to have no AI running this side.")
+		}
+		ai_set_side_ai(st, side_slot, ai_name)
 		out.status = .Accepted
 		return out
 	}
