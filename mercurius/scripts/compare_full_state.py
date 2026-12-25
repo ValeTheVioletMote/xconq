@@ -169,8 +169,16 @@ def decode_rle_row2(s):
             out.append(char_value(c))
     return out
 
+def read_oracle_forms(path):
+    txt = open(path, encoding='latin1').read()
+    idx = txt.find('[state]\n')
+    if idx >= 0:
+        txt = txt[idx + len('[state]\n'):]
+    return parse_sexprs(txt)
+
+
 def parse_oracle(path):
-    forms = parse_sexprs(open(path, encoding='latin1').read())
+    forms = read_oracle_forms(path)
     types = {}
     materials = []
     advances = []
@@ -199,6 +207,7 @@ def parse_oracle(path):
     units = {}
     players = {}
     side_symbols = {}
+    view_forms = {}
     for f in forms:
         if is_list(f) and len(f) >= 2 and f[0] == 'player':
             try:
@@ -291,9 +300,50 @@ def parse_oracle(path):
                 'terrain-view', 'terrain-view-dates', 'aux-terrain-view',
                 'material-view', 'material-view-dates', 'temperature-view',
                 'temperature-view-dates', 'cloud-view', 'cloud-view-dates',
+                'cloud-bottom-view', 'cloud-height-view',
                 'wind-view', 'wind-view-dates', 'unit-views',
             }
             if set(props.keys()).issubset(viewkeys) and sid in sides:
+                vf = view_forms.setdefault(sid, {})
+                for p in f[2:]:
+                    if not is_list(p) or not p:
+                        continue
+                    vn = sval(p[0])
+                    if vn == 'unit-views':
+                        entries = vf.setdefault('unit-views', [])
+                        for ent in p[1:]:
+                            if is_list(ent) and len(ent) >= 10:
+                                def fixnull(x):
+                                    v = sval(x)
+                                    if is_list(v) and len(v) == 1 and v[0] == 'null':
+                                        return ''
+                                    if v is None:
+                                        return ''
+                                    return str(v)
+                                tname = sval(ent[0])
+                                # Layout: type, siden, variable-length name,
+                                # size, x, y, complete, date, id, image.
+                                name_toks = ent[2:len(ent) - 7]
+                                name_parts = []
+                                for tok in name_toks:
+                                    if is_list(tok) and len(tok) == 1 and tok[0] == 'null':
+                                        name_parts.append('')
+                                    else:
+                                        name_parts.append(str(sval(tok)))
+                                name = ' '.join(name_parts).rstrip()
+                                nums = [int(sval(x)) for x in ent[len(ent) - 7:len(ent) - 1]]
+                                entries.append((
+                                    str(tname), int(sval(ent[1])), name,
+                                    nums[0], nums[1], nums[2], nums[3], nums[4], nums[5],
+                                    fixnull(ent[len(ent) - 1]),
+                                ))
+                    else:
+                        rows = []
+                        for row in p[1:]:
+                            txt = sval(row)
+                            if isinstance(txt, str):
+                                rows.append(decode_rle_row2(txt))
+                        vf.setdefault(vn, []).append(rows)
                 continue
             sides[sid] = props
         elif h == 'independent-units':
@@ -344,6 +394,7 @@ def parse_oracle(path):
         'evts': evts, 'past': past,
         'features': features, 'nu': nu, 'nm': nm, 'na': na,
         'scorekeepers': scorekeepers, 'doctrines': doctrines,
+        'side_views': view_forms,
     }
 
 
@@ -365,11 +416,51 @@ def parse_native(path):
     players = {}
     scorekeepers = {}
     doctrines = {}
+    side_layers = {}
+    side_uviews = {}
     cur_unit = None
     cur_side = None
     cur_sk = None
+    layer_remaining = 0
+    layer_kind = ''
+    layer_sid = 0
+    layer_param = 0
+    layer_rows = []
     for line in open(path, encoding='latin1'):
         line = line.rstrip('\n')
+        if layer_remaining > 0:
+            vals = [int(x) for x in line.split()] if line.strip() else []
+            layer_rows.append(vals)
+            layer_remaining -= 1
+            if layer_remaining == 0:
+                side_layers.setdefault(layer_sid, {}).setdefault(layer_kind, []).append((layer_param, layer_rows))
+            continue
+        if line.startswith('side-layer '):
+            parts = line.split()
+            layer_kind = parts[1]
+            layer_sid = int(parts[2])
+            layer_param = int(parts[3])
+            w = int(parts[4]); h = int(parts[5])
+            layer_rows = []
+            layer_remaining = h
+            if layer_remaining == 0:
+                side_layers.setdefault(layer_sid, {}).setdefault(layer_kind, []).append((layer_param, layer_rows))
+            continue
+        if line.startswith('side-unit-view '):
+            m = re.match(r'^side-unit-view (-?\d+) ("(?:[^"\\]|\\.)*") ((?:-?\d+ ){7})("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$', line)
+            if m:
+                sid = int(m.group(1))
+                tname = json.loads(m.group(2))
+                nums = [int(x) for x in m.group(3).split()]
+                name = json.loads(m.group(4))
+                image = json.loads(m.group(5))
+                # native nums: siden,size,x,y,complete,date,uid
+                if len(nums) == 7:
+                    side_uviews.setdefault(sid, []).append((
+                        tname, nums[0], name.rstrip(), nums[1], nums[2], nums[3],
+                        nums[4], nums[5], nums[6], image,
+                    ))
+            continue
         if line.startswith('scorekeeper '):
             parts = line.split()
             sid = int(parts[1])
@@ -499,6 +590,7 @@ def parse_native(path):
         'evts': evts, 'past': past,
         'globals': globals_, 'features': features,
         'scorekeepers': scorekeepers, 'doctrines': doctrines,
+        'side_layers': side_layers, 'side_uviews': side_uviews,
     }
 
 
@@ -862,7 +954,7 @@ def parse_native_events(lines):
 
 
 def compare(oracle_path, native_path):
-    oforms = parse_sexprs(open(oracle_path, encoding='latin1').read())
+    oforms = read_oracle_forms(oracle_path)
     nlines = open(native_path, encoding='latin1').read().splitlines()
     o = parse_oracle(oracle_path)
     n = parse_native(native_path)
@@ -901,6 +993,26 @@ def compare(oracle_path, native_path):
         norders = n['sides'].get(sid, {}).get('standing-orders', [])
         if oorders != norders:
             diffs.append(f"side {sid} standing-orders: oracle={oorders} native={norders}")
+
+    # Side view layers and unit views (fog/secrecy projection storage).
+    ovs = o.get('side_views', {})
+    nvs = n.get('side_layers', {})
+    nuv = n.get('side_uviews', {})
+    all_vsids = sorted(set(ovs.keys()) | set(nvs.keys()) | set(nuv.keys()))
+    for sid in all_vsids:
+        ov = ovs.get(sid, {})
+        nl = nvs.get(sid, {})
+        for kind in sorted(set(ov.keys()) | set(nl.keys())):
+            if kind == 'unit-views':
+                continue
+            orows = ov.get(kind, [])
+            nrows = [rows for _param, rows in sorted(nl.get(kind, []), key=lambda x: x[0])]
+            if orows != nrows:
+                diffs.append(f"side {sid} view {kind}: oracle={orows[:2]} native={nrows[:2]}")
+        ouviews = ov.get('unit-views', [])
+        nuviews = nuv.get(sid, [])
+        if ouviews != nuviews:
+            diffs.append(f"side {sid} unit-views: oracle={ouviews[:4]} native={nuviews[:4]}")
 
     # Scorekeepers (oracle's write_scorekeepers mistakenly writes who into known-to).
     if set(o['scorekeepers'].keys()) != set(n['scorekeepers'].keys()):

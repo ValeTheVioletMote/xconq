@@ -967,7 +967,7 @@ mv_change_cell_aux_rec :: proc(st: ^Init_State, slot: int, x0, y0, x, y: i32) {
 		int(u.side) < len(st.sides) {
 		side_idx := int(u.side)
 		for dir := i32(0); dir < NUMDIRS; dir += 1 {
-			x1, y1, ok := i_interior_point_in_dir(st, x, y, dir)
+			x1, y1, ok := i_point_in_dir(st, x, y, dir)
 			if ok && i_terrain_view_val(st, side_idx, x1, y1) == 0 {
 				i_set_tview_val(st, &st.view_sim, side_idx, x1, y1, i_terrain_at(st, x1, y1) + 1)
 			}

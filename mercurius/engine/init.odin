@@ -565,6 +565,14 @@ View_Sim :: struct {
 	any_los:             bool,
 	max_see_range:       i32,
 	people_always_see:   bool,
+	any_people_see_chances: bool,
+	suppress_see_wakeup: bool,
+	suppress_see_cell:   bool,
+	overwatch_ready:     bool,
+	any_overwatch_cache: bool,
+	any_overwatch_by_u:  [dynamic]bool,
+	overwatch_range_max: [dynamic]i32,
+	overwatch_range_min: [dynamic]i32,
 	tmp1:                [dynamic]i32,
 	tmp2:                [dynamic]i32,
 	tmp3:                [dynamic]i32,
@@ -710,6 +718,8 @@ Init_State :: struct {
 	score_we_have_a_winner: bool,
 	num_sides_originally: int,
 	endofgame: bool,
+	gameinited: bool,
+	suppress_reactions: bool,
 }
 
 I_Globals_Entry :: struct {
@@ -2063,6 +2073,9 @@ init_state_destroy :: proc(st: ^Init_State) {
 	delete(st.view_sim.terrview_null)
 	delete(st.view_sim.side_has_view)
 	delete(st.view_sim.any_material_views_by_m)
+	delete(st.view_sim.any_overwatch_by_u)
+	delete(st.view_sim.overwatch_range_max)
+	delete(st.view_sim.overwatch_range_min)
 	delete(st.view_sim.tmp1)
 	delete(st.view_sim.tmp2)
 	delete(st.view_sim.tmp3)
@@ -2145,6 +2158,8 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		score_we_have_a_winner = false,
 		num_sides_originally = 0,
 		endofgame = false,
+		gameinited = false,
+		suppress_reactions = false,
 		root_dir = strings.clone(""),
 		loaded_modules = make([dynamic]string),
 	}
@@ -3090,6 +3105,7 @@ init_interp_area :: proc(st: ^Init_State, items: []I_Val) {
 				ev := init_eval_val(st, p.list[1])
 				if ev.kind == .Type && ev.type_kind == .Terrain {
 					i_read_rle(st, p.list[2:], 1, ev.type_id)
+					i_patch_linear_terrain(st, int(ev.type_id))
 				}
 				ival_destroy(&ev)
 			}
@@ -6939,8 +6955,37 @@ i_sim_see_cell :: proc(st: ^Init_State, sim: ^View_Sim, side: int, x, y: i32) ->
 		}
 		cur = next
 	}
+	// Populations in the cell may see something on their own.
+	if !sim.people_always_see && sim.any_people_see_chances && st.people_def &&
+		i_people_side_at(st, x, y) == i8(st.sides[side].id) &&
+		i_any_cell_materials_defined(st) {
+		cur = i_stack_at(st, x, y)
+		for cur >= 0 {
+			next := int(st.units[cur].nexthere)
+			ut := int(st.units[cur].utype)
+			nm := len(st.materials.rows)
+			for m := 0; m < nm; m += 1 {
+				if i_material_cell_defined(st, m) && i_material_at(st, x, y, m) > 0 {
+					chance := itable_get(st, "people-see-chance", ut, m)
+					if init_rng_probability(st, chance) {
+						_, _ = i_uv_add(st, sim, side, cur)
+						break
+					}
+				}
+			}
+			cur = next
+		}
+	}
 	return rslt
 }
+
+i_any_cell_materials_defined :: proc(st: ^Init_State) -> bool {
+	for m := 0; m < len(st.material_cells); m += 1 {
+		if len(st.material_cells[m]) > 0 { return true }
+	}
+	return false
+}
+
 i_sim_all_see_occupy :: proc(st: ^Init_State, sim: ^View_Sim, unit_slot: int, x, y: i32, inopen: bool) {
 	i_sim_all_see_occupy_exact(st, sim, unit_slot, x, y, inopen)
 }
@@ -7068,6 +7113,54 @@ i_sim_calc_vis_layer :: proc(
 	}
 }
 
+i_sim_react_to_seen_unit :: proc(
+	st: ^Init_State,
+	sim: ^View_Sim,
+	side: int,
+	unit_slot: int,
+	x, y: i32,
+) {
+	if unit_slot < 0 || unit_slot >= len(st.units) { return }
+	unit := &st.units[unit_slot]
+	if !unit.plan_present { return }
+	if init_globals_get_int(st, "see-all") != 0 {
+		eunit_slot := i_stack_at(st, x, y)
+		if eunit_slot >= 0 {
+			es := int(st.units[eunit_slot].side)
+			if !i_sim_allied_side(st, es, side) {
+				ph_selectively_wake_unit(st, unit_slot, true, false)
+			}
+		}
+	} else if side >= 0 && side < len(sim.cover) {
+		uv := i_uv_first_at(st, side, x, y)
+		if uv >= 0 {
+			v := &st.sides[side].unit_views[uv]
+			es := i_sim_side_slot_by_id(st, v.siden)
+			if !i_sim_allied_side(st, es, side) {
+				ph_selectively_wake_unit(st, unit_slot, true, false)
+			}
+		}
+	}
+}
+
+i_sim_side_slot_by_id :: proc(st: ^Init_State, sid: i32) -> int {
+	for s, i in st.sides {
+		if s.id == sid { return i }
+	}
+	return -1
+}
+
+i_sim_allied_side :: proc(st: ^Init_State, a, b: int) -> bool {
+	if a < 0 || a >= len(st.sides) || b < 0 || b >= len(st.sides) {
+		return a == b && a >= 0 && a < len(st.sides)
+	}
+	return i_trusted_side(st, a, b)
+}
+
+i_sim_enemy_side :: proc(st: ^Init_State, a, b: int) -> bool {
+	return !i_sim_allied_side(st, a, b)
+}
+
 i_sim_cover_area_1 :: proc(
 	st: ^Init_State,
 	sim: ^View_Sim,
@@ -7081,13 +7174,21 @@ i_sim_cover_area_1 :: proc(
 	if side < 0 || side >= len(sim.cover) || side >= len(sim.side_has_view) || !sim.side_has_view[side] { return }
 	range0 := i32(i_u_prop_int(st, ut, "vision-range"))
 	nrange := range0
-	if i_in_area(st, x0, y0) && i_sim_night_at(st, x0, y0) {
-		range0 = (range0 * itable_get(st, "vision-night-effect", ut,
-			int(i_terrain_at(st, x0, y0)))) / 100
+	if i_in_area(st, x0, y0) {
+		if i_sim_night_at(st, x0, y0) {
+			range0 = (range0 * itable_get(st, "vision-night-effect", ut,
+				int(i_terrain_at(st, x0, y0)))) / 100
+		}
+	} else {
+		range0 = 0
 	}
-	if i_in_area(st, nx, ny) && i_sim_night_at(st, nx, ny) {
-		nrange = (nrange * itable_get(st, "vision-night-effect", ut,
-			int(i_terrain_at(st, nx, ny)))) / 100
+	if i_in_area(st, nx, ny) {
+		if i_sim_night_at(st, nx, ny) {
+			nrange = (nrange * itable_get(st, "vision-night-effect", ut,
+				int(i_terrain_at(st, nx, ny)))) / 100
+		}
+	} else {
+		nrange = 0
 	}
 	range := max(range0, nrange)
 	// Union bounds.
@@ -7195,8 +7296,13 @@ i_sim_cover_area_1 :: proc(
 				newcov := sim.tmp1[idx]
 				if newcov != oldcov {
 					i_sim_set_cover(sim, st, side, x, y, newcov)
+					if sim.suppress_see_cell {
+						continue
+					}
 					if newcov > oldcov {
-						_ = i_sim_see_cell(st, sim, side, x, y)
+						if i_sim_see_cell(st, sim, side, x, y) && !sim.suppress_see_wakeup {
+							i_sim_react_to_seen_unit(st, sim, side, unit_slot, x, y)
+						}
 					}
 				}
 			}
@@ -7428,6 +7534,7 @@ i_sim_compute_config :: proc(st: ^Init_State, sim: ^View_Sim) {
 	sim.show_all = sim.see_all
 	sim.see_weather_always = init_globals_get_int(st, "see-weather-always") != 0
 	sim.people_always_see = true
+	sim.any_people_see_chances = false
 	sim.any_los = false
 	// Compute any_material_views and per-material flags like init_view().
 	sim.any_material_views = false
@@ -7455,16 +7562,18 @@ i_sim_compute_config :: proc(st: ^Init_State, sim: ^View_Sim) {
 		if vr > sim.max_see_range { sim.max_see_range = vr }
 	}
 	nm := len(st.materials.rows)
-	for m := 0; m < nm; m += 1 {
-		if i_m_prop_int(st, m, "people") > 0 {
-			for u := 0; u < nu; u += 1 {
-				if itable_get(st, "people-see-chance", u, m) > 0 &&
-					itable_get(st, "people-see-chance", u, m) < 100 {
-					sim.people_always_see = false
+	for u := 0; u < nu; u += 1 {
+		for m := 0; m < nm; m += 1 {
+			if i_m_prop_int(st, m, "people") > 0 {
+				chance := itable_get(st, "people-see-chance", u, m)
+				if chance > 0 {
+					sim.any_people_see_chances = true
+					if chance < 100 { sim.people_always_see = false }
 				}
 			}
 		}
 	}
+	if st.people_def { sim.any_people_see_chances = true }
 }
 
 i_sim_alloc_layers :: proc(st: ^Init_State, sim: ^View_Sim, preserve_existing: bool) {
@@ -7536,6 +7645,7 @@ i_init_all_views :: proc(st: ^Init_State) {
 	// Preloaded side terrain_known may have been built in prepare_previews.
 	// For those sides, preserve; fresh sides get new view allocation state below.
 	sim.active = true
+	sim.suppress_see_wakeup = true
 	// First phase: per-side init_view, calc_coverage, init_view_cell pass.
 	for side := 0; side < len(st.sides); side += 1 {
 		terrainset := i_init_view(st, side)
@@ -7560,6 +7670,7 @@ i_init_all_views :: proc(st: ^Init_State) {
 		}
 	}
 	i_sim_ranged_views(st, sim)
+	sim.suppress_see_wakeup = false
 }
 
 // ---- Advanced unit economy support ----
@@ -9563,6 +9674,7 @@ init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> s
 	ph_compute_ai_snapshots(st)
 	// run_game(0) test_for_game_start records game-started at turn 0.
 	ph_record_event_n(st, 4, -1, nil)
+	st.gameinited = true
 	// run_game(0) enters the first turn start before the interactive loop.
 	i_run_turn_start(st)
 	// update_research_display / test_for_game_end happen at the end of turn
@@ -10487,6 +10599,40 @@ i_set_connection_at :: proc(st: ^Init_State, x, y, dir: i32, t: int, onoff: bool
 	oold := i_aux_at(st, ox, oy, t)
 	onv := oold | obit if onoff else oold & ~obit
 	i_set_aux_at(st, ox, oy, t, onv)
+}
+
+i_patch_linear_terrain :: proc(st: ^Init_State, t: int) {
+	if i_t_is_border(st, t) {
+		for x := i32(0); x < st.area.width; x += 1 {
+			for y := i32(0); y < st.area.height; y += 1 {
+				if !i_x_in_area(st, x, y) { continue }
+				if i_aux_at(st, x, y, t) != 0 {
+					for dir := i32(0); dir < NUMDIRS; dir += 1 {
+						ox, oy, ok := i_point_in_dir(st, x, y, dir)
+						if i_border_at(st, x, y, dir, t) && ok &&
+							!i_border_at(st, ox, oy, i_dopp(dir), t) {
+							i_set_border_at(st, x, y, dir, t, true)
+						}
+					}
+				}
+			}
+		}
+	} else if i_t_is_connection(st, t) {
+		for x := i32(0); x < st.area.width; x += 1 {
+			for y := i32(0); y < st.area.height; y += 1 {
+				if !i_x_in_area(st, x, y) { continue }
+				if i_aux_at(st, x, y, t) != 0 {
+					for dir := i32(0); dir < NUMDIRS; dir += 1 {
+						ox, oy, ok := i_point_in_dir(st, x, y, dir)
+						if i_connection_at(st, x, y, dir, t) && ok &&
+							!i_connection_at(st, ox, oy, i_dopp(dir), t) {
+							i_set_connection_at(st, x, y, dir, t, true)
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 i_set_edge_elevation :: proc(st: ^Init_State, x, y: i32) {

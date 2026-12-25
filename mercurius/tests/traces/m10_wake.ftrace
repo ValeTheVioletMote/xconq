@@ -1,0 +1,6 @@
+# @game mercurius/tests/fixtures/m10_wake.g
+# @seed 12345
+O| (2 2 sleep)
+F| (2 2 sleep)
+O| (1 1 move 5 6 0)
+F| (1 1 move 5 6 0)

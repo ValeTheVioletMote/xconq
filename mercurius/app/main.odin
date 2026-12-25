@@ -22,14 +22,15 @@ usage :: proc() {
 	fmt.println("  xconq gdl-parse FILE")
 	fmt.println("  xconq gdl-check [--lib DIR]")
 	fmt.println("  xconq gdl-model --module NAME [--lib DIR] [--variant KEY] [--state]")
-	fmt.println("  xconq state-snapshot --module NAME [--lib DIR]")
+	fmt.println("  xconq state-snapshot --module NAME [--lib DIR] [--side ID]")
+	fmt.println("  xconq state-projection --module NAME --side ID [--lib DIR]")
 	fmt.println("  xconq state-dump-layers --module NAME [--lib DIR]")
 	fmt.println("  xconq state-dump-full --module NAME [--lib DIR]")
-	fmt.println("  xconq run-script --module NAME --script FILE [--lib DIR] [--seed N]")
+	fmt.println("  xconq run-script --module NAME --script FILE [--lib DIR] [--seed N] [--side-projection ID]")
 	fmt.println("  xconq query-action --module NAME --actor ID --action NAME [--arg N ...] [--seed N]")
-	fmt.println("  xconq query-unit --module NAME --unit ID [--seed N]")
+	fmt.println("  xconq query-unit --module NAME --unit ID [--viewer-side ID] [--seed N]")
 	fmt.println("  xconq query-plan --module NAME --unit ID [--seed N]")
-	fmt.println("  xconq query-cell --module NAME --x N --y N [--seed N]")
+	fmt.println("  xconq query-cell --module NAME --x N --y N [--viewer-side ID] [--seed N]")
 }
 
 repo_default :: proc() -> string {
@@ -569,6 +570,10 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 	lib_dir := "lib"
 	module := ""
 	has_module := false
+	side_id: i32 = -1
+	has_side := false
+	game_path := ""
+	has_game := false
 	for i := 2; i < len(args); i += 1 {
 		switch args[i] {
 		case "--lib":
@@ -580,14 +585,36 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 			if !ok { return 2 }
 			module = value
 			has_module = true
+		case "--game":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			game_path = value; has_game = true
+		case "--side":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			n, nok := strconv.parse_i64(value)
+			if !nok { fmt.eprintf("bad --side value %q\n", value); return 2 }
+			side_id = i32(n); has_side = true
 		case:
 			fmt.eprintf("unknown option: %s\n", args[i])
 			return 2
 		}
 	}
-	if !has_module {
-		fmt.eprintln("state-snapshot requires --module NAME")
+	if !has_module && !has_game {
+		fmt.eprintln("state-snapshot requires --module NAME or --game PATH")
 		return 2
+	}
+	if has_side {
+		snap, serr: string
+		if has_game { snap, serr = engine.side_projection_game_snapshot(lib_dir, game_path, side_id, 12345) }
+		else { snap, serr = engine.side_projection_init_snapshot(lib_dir, module, side_id, 12345) }
+		if serr != "" {
+			fmt.eprintf("state build error: %s\n", serr)
+			return 1
+		}
+		defer delete(snap)
+		fmt.print(snap)
+		return 0
 	}
 	state, serr := engine.initialize_module_state(lib_dir, module, 12345, nil)
 	defer engine.state_destroy(&state)
@@ -598,6 +625,62 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 	snap := engine.state_canonical_init_snapshot(&state)
 	defer delete(snap)
 	fmt.print(snap)
+	return 0
+}
+
+cmd_state_projection :: proc(args: []string) -> int {
+	lib_dir := "lib"
+	module := ""
+	has_module := false
+	game_path := ""
+	has_game := false
+	side_id: i32 = -1
+	has_side := false
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			lib_dir = value
+		case "--module":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			module = value; has_module = true
+		case "--game":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			game_path = value; has_game = true
+		case "--side":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			n, nok := strconv.parse_i64(value)
+			if !nok { fmt.eprintf("bad --side value %q\n", value); return 2 }
+			side_id = i32(n); has_side = true
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i])
+			return 2
+		}
+	}
+	if (!has_module && !has_game) || !has_side {
+		fmt.eprintln("state-projection requires (--module NAME | --game PATH) --side ID")
+		return 2
+	}
+	rt: engine.Runtime
+	serr: string
+	if has_game { rt, serr = engine.runtime_init_game(lib_dir, game_path, 12345) }
+	else { rt, serr = engine.runtime_init(lib_dir, module, 12345, nil) }
+	defer engine.runtime_destroy(&rt)
+	if serr != "" {
+		fmt.eprintf("runtime init error: %s\n", serr)
+		return 1
+	}
+	text, ok := engine.runtime_side_projection_text(&rt, side_id)
+	if !ok {
+		fmt.eprintf("unknown side %d\n", side_id)
+		return 1
+	}
+	defer delete(text)
+	fmt.print(text)
 	return 0
 }
 
@@ -662,6 +745,7 @@ cmd_run_script :: proc(args: []string) -> int {
 	script_path := ""
 	dump_units := false
 	dump_full := false
+	projection_side: i32 = -1
 	for i := 2; i < len(args); i += 1 {
 		if args[i] == "--script" {
 			v, ok := next_flag_value(args, &i, args[i])
@@ -675,6 +759,14 @@ cmd_run_script :: proc(args: []string) -> int {
 		}
 		if args[i] == "--dump-full" {
 			dump_full = true
+			continue
+		}
+		if args[i] == "--side-projection" {
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			n, nok := strconv.parse_i64(v)
+			if !nok { fmt.eprintf("bad --side-projection value %q\n", v); return 2 }
+			projection_side = i32(n)
 			continue
 		}
 		switch args[i] {
@@ -703,6 +795,7 @@ cmd_run_script :: proc(args: []string) -> int {
 			continue
 		}
 		if args[i] == "--dump-units" || args[i] == "--dump-full" { continue }
+		if args[i] == "--side-projection" { i += 1; continue }
 		append(&filtered, args[i])
 	}
 	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
@@ -760,6 +853,15 @@ cmd_run_script :: proc(args: []string) -> int {
 	}
 	if dump_full {
 		text := engine.runtime_dump_full(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if projection_side >= 0 {
+		text, ok := engine.runtime_side_projection_text(&rt, projection_side)
+		if !ok {
+			fmt.eprintf("unknown projection side %d\n", projection_side)
+			return 1
+		}
 		fmt.print(text)
 		delete(text)
 	}
@@ -852,6 +954,8 @@ cmd_query_action :: proc(args: []string) -> int {
 cmd_query_unit :: proc(args: []string) -> int {
 	opts := Runtime_CLI_Options{}
 	unit_id: i32 = -1
+	viewer_side: i32 = -1
+	has_viewer := false
 	for i := 2; i < len(args); i += 1 {
 		switch args[i] {
 		case "--lib", "--module", "--game", "--seed":
@@ -863,6 +967,12 @@ cmd_query_unit :: proc(args: []string) -> int {
 			if !ok { return 2 }
 			unit_id = i32(v)
 			i += 1
+		case "--viewer-side":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { return 2 }
+			viewer_side = i32(v); has_viewer = true
+			i += 1
 		case:
 			fmt.eprintf("unknown option: %s\n", args[i])
 			return 2
@@ -871,7 +981,7 @@ cmd_query_unit :: proc(args: []string) -> int {
 	filtered := make([dynamic]string, 0, len(args))
 	defer delete(filtered)
 	for i := 2; i < len(args); i += 1 {
-		if args[i] == "--unit" { i += 1; continue }
+		if args[i] == "--unit" || args[i] == "--viewer-side" { i += 1; continue }
 		append(&filtered, args[i])
 	}
 	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
@@ -880,7 +990,13 @@ cmd_query_unit :: proc(args: []string) -> int {
 	defer engine.runtime_destroy(&rt)
 	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
 	q := engine.runtime_query_unit(&rt, unit_id)
+	if has_viewer { q = engine.runtime_query_unit_for_side(&rt, viewer_side, unit_id) }
 	if !q.found { fmt.printf("unit %d found=false\n", unit_id); return 0 }
+	if q.from_view {
+		fmt.printf("unit %d type=%s side=%d x=%d y=%d z=0 hp=0 acp=0 init-acp=0 alive=true actor=false plan=false/? tasks=0 asleep=false reserve=false delayed=false wait=false view-date=%d complete=%v\n",
+			q.id, q.utype_name, q.side_id, q.x, q.y, q.view_date, q.view_complete)
+		return 0
+	}
 	fmt.printf("unit %d type=%s side=%d x=%d y=%d z=%d hp=%d acp=%d init-acp=%d alive=%v actor=%v plan=%v/%s tasks=%d asleep=%v reserve=%v delayed=%v wait=%v\n",
 		q.id, q.utype_name, q.side_id, q.x, q.y, q.z, q.hp, q.acp, q.init_acp,
 		q.alive, q.actor_present, q.has_plan, q.plan_type_name, q.task_count,
@@ -949,6 +1065,8 @@ cmd_query_cell :: proc(args: []string) -> int {
 	y: i32 = 0
 	has_x := false
 	has_y := false
+	viewer_side: i32 = -1
+	has_viewer := false
 	for i := 2; i < len(args); i += 1 {
 		switch args[i] {
 		case "--lib", "--module", "--game", "--seed":
@@ -964,6 +1082,11 @@ cmd_query_cell :: proc(args: []string) -> int {
 			v, ok := strconv.parse_i64(args[i + 1])
 			if !ok { return 2 }
 			y = i32(v); has_y = true; i += 1
+		case "--viewer-side":
+			if i + 1 >= len(args) { return 2 }
+			v, ok := strconv.parse_i64(args[i + 1])
+			if !ok { return 2 }
+			viewer_side = i32(v); has_viewer = true; i += 1
 		case:
 			fmt.eprintf("unknown option: %s\n", args[i])
 			return 2
@@ -972,7 +1095,7 @@ cmd_query_cell :: proc(args: []string) -> int {
 	filtered := make([dynamic]string, 0, len(args))
 	defer delete(filtered)
 	for i := 2; i < len(args); i += 1 {
-		if args[i] == "--x" || args[i] == "--y" { i += 1; continue }
+		if args[i] == "--x" || args[i] == "--y" || args[i] == "--viewer-side" { i += 1; continue }
 		append(&filtered, args[i])
 	}
 	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
@@ -981,6 +1104,12 @@ cmd_query_cell :: proc(args: []string) -> int {
 	defer engine.runtime_destroy(&rt)
 	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
 	q := engine.runtime_query_cell(&rt, x, y)
+	if has_viewer { q = engine.runtime_query_cell_for_side(&rt, viewer_side, x, y) }
+	if q.from_view {
+		fmt.printf("cell %d %d in-area=%v visible=%v terrain=%d elevation=%d people=%v control=%v\n",
+			x, y, q.in_area, q.visible, q.terrain_type, q.elevation, q.has_people, q.has_control)
+		return 0
+	}
 	fmt.printf("cell %d %d in-area=%v terrain=%d elevation=%d people=%v control=%v\n",
 		x, y, q.in_area, q.terrain_type, q.elevation, q.has_people, q.has_control)
 	return 0
@@ -1012,6 +1141,8 @@ main :: proc() {
 		code = cmd_gdl_model(args)
 	case "state-snapshot":
 		code = cmd_state_snapshot(args)
+	case "state-projection":
+		code = cmd_state_projection(args)
 	case "state-dump-layers":
 		code = cmd_state_dump_layers(args)
 	case "state-dump-full":

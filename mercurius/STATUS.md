@@ -63,6 +63,34 @@ Branch: `mercurius`
     canonical history trailing-zero normalization).
   - Temporary debug tracing/print output removed.
 
+- **M10 — Per-side visibility, fog, and view projection:**
+  - Completed exact historical visibility semantics against untouched
+    `kernel/side.c`/`kernel/unit.c`: people-see chance/config branch on visible
+    cell materials; `see-chance`/at/adjacent, terrain/aux visibility, night
+    effect, LOS/elevation occlusion, mistake/looks-like views, occupant vision,
+    `see-occupants`, `see-always`, `already-seen`, initial radius, world-seen/
+    see-all, spies/tracking quirks, glimpse-adjacent edge semantics, linear
+    border/connection terrain patching, and target/attacker ACP/range/fire
+    overwatch reactions with cache/range tables.
+  - Added nearby-enemy wake and `react_to_seen_unit` wake paths, historical
+    suppress flags around initial view construction, and exact overwatch
+    cache/search/firing behavior; sampled full-state oracle traces now cover
+    people-see, overwatch, wake, LOS/height, night range, terrain visibility,
+    forest occlusion, occupant vision, see-always, initial radius, `already-seen`,
+    glimpse, and weather/material fog.
+  - Added one deterministic `Side_Projection` (text and versioned binary codec)
+    exposing only that side's terrain/aux/material/weather views, coverage,
+    unit views, own-unit details, observer-filtered history/notices, and past
+    units. Routed `state-projection`, side-filtered `state-snapshot`,
+    `query-unit`/`query-cell --viewer-side`, and `run-script --side-projection`
+    through it; fog canary tests mutate hidden enemy private fields, unseen
+    terrain/material/weather, observer-masked events/notices/past units and
+    verify no leak while preserving deterministic projection bytes.
+  - Committed 10 M10 fixtures/traces all matching oracle full state and action
+    lines, deterministic replay, and leak-checked package tests (45 engine
+    tests). M0-M10 verification lane, 77-module probe (63 match, 13 known
+    oracle crashes, 1 `lord-rings` M11 delta), and AppImage package smoke pass.
+
 - **M9 — Plans, doctrines, agreements, events, scorekeepers, setup, and victory:**
   - Ported scorekeeper expression/list evaluator quirks, side-class masks,
     initial score setup, applicable/known-to masks, scorekeeper persistence,
@@ -260,9 +288,8 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M10 per-side visibility, fog, and view projection: replace approximate
-radius visibility with historical see-chance/adjacent/at/mistake rules,
-terrain/height/occupant/weapon effects, `see-always`, `lose-track`, spies,
-capture knowledge, `already-seen`, initial radius, world-seen/see-all,
-coverage/view-history layers, and per-side unit/terrain/material visibility,
-then route UI, AI, saves, snapshots, and networking through one side projection.
+Begin M11 historical AI/mplayer parity and controls: deterministic AI types,
+goals/controls, auto toggles, standing orders, exploration/offense/defense/
+colonization/transport/research/build/repair/resource distribution from GDL
+parameters, fog-safe projection queries, bounded work, serialized AI state,
+seeded AI traces/summaries, and command/turn/AI budget verification.

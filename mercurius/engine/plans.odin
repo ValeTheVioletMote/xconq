@@ -194,6 +194,22 @@ ph_wake_unit :: proc(st: ^Init_State, slot: int, force_occs: bool) {
 	}
 }
 
+ph_selectively_wake_unit :: proc(st: ^Init_State, slot: int, wake_occs: bool, force_occs: bool) {
+	if slot < 0 || slot >= len(st.units) { return }
+	if !i_hu_in_play(st, slot) { return }
+	_ = wake_occs
+	u := &st.units[slot]
+	tr := int(u.transport_id)
+	if tr >= 0 {
+		if tr < len(st.units) &&
+			itable_get(st, "can-recursively-wake", int(st.units[tr].utype), int(u.utype)) != 0 {
+			ph_wake_unit(st, slot, force_occs)
+		}
+	} else {
+		ph_wake_unit(st, slot, force_occs)
+	}
+}
+
 ph_wake_area :: proc(st: ^Init_State, side_slot: int, cx, cy: i32, n: i32, occs: bool) {
 	if side_slot < 0 || side_slot >= len(st.sides) || n < 0 { return }
 	// Historical apply_to_area visits a clipped square around the center; each

@@ -287,7 +287,7 @@ alive before rules grow sideways.
 - **Exit:** these systems are functional and covered by oracle-backed tests.
 
 ### M10 — Per-side visibility, fog, and view projection
-- **Status:** `[ ]` **Depends:** M3, M5–M9
+- **Status:** `[x]` **Depends:** M3, M5–M9
 - **Work:** Replace approximate radius visibility with historical see-chance/
   adjacent/at/mistake rules, terrain/height/occupant/weapon effects, `see-always`,
   `lose-track`, spies, capture knowledge, `already-seen`, initial radius,

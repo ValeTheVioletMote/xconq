@@ -641,6 +641,7 @@ i_sim_all_see_occupy_exact :: proc(st: ^Init_State, sim: ^View_Sim, unit_slot: i
 	u := &st.units[unit_slot]
 	if !u.used || !u.alive { return }
 	always := i_u_prop_int(st, int(u.utype), "see-always") != 0
+	ut := int(u.utype)
 	for side_idx := 0; side_idx < len(st.sides); side_idx += 1 {
 		if side_idx >= len(sim.side_has_view) || !sim.side_has_view[side_idx] { continue }
 		if i_sim_side_sees_unit(st, sim, side_idx, unit_slot) {
@@ -657,6 +658,196 @@ i_sim_all_see_occupy_exact :: proc(st: ^Init_State, sim: ^View_Sim, unit_slot: i
 				_ = i_sim_see_cell(st, sim, side_idx, x, y)
 			}
 		}
+	}
+	if st.gameinited {
+		for dir := i32(0); dir < NUMDIRS; dir += 1 {
+			x1, y1, ok := i_interior_point_in_dir(st, x, y, dir)
+			if !ok { continue }
+			cur := i_stack_at(st, x1, y1)
+			for cur >= 0 {
+				next := int(st.units[cur].nexthere)
+				u2 := &st.units[cur]
+				s2 := int(u2.side)
+				if s2 >= 0 && s2 < len(st.sides) && s2 != int(u.side) &&
+					(sim.see_all || i_sim_cover_at(sim, st, s2, x, y) >= 1) &&
+					!i_unit_trusts_unit(st, cur, unit_slot) {
+					ph_wake_unit(st, cur, false)
+				}
+				occ := int(u2.occupant)
+				for occ >= 0 && occ < len(st.units) {
+					nextocc := int(st.units[occ].nexthere)
+					u3 := &st.units[occ]
+					s3 := int(u3.side)
+					if s3 >= 0 && s3 < len(st.sides) && s3 != int(u.side) &&
+						(sim.see_all || i_sim_cover_at(sim, st, s3, x, y) >= 1) &&
+						!i_unit_trusts_unit(st, occ, unit_slot) {
+						ph_wake_unit(st, occ, false)
+					}
+					occ = nextocc
+				}
+				cur = next
+			}
+		}
+		if !sim.overwatch_ready { i_sim_compute_overwatch_cache(st, sim) }
+		if sim.any_overwatch_cache && ut >= 0 && ut < len(sim.any_overwatch_by_u) &&
+			sim.any_overwatch_by_u[ut] && !st.suppress_reactions &&
+			i_hu_in_play(st, unit_slot) {
+			i_sim_try_overwatch_against(st, sim, unit_slot)
+		}
+	}
+}
+
+i_sim_compute_overwatch_cache :: proc(st: ^Init_State, sim: ^View_Sim) {
+	sim.overwatch_ready = true
+	sim.any_overwatch_cache = false
+	nu := len(st.units_def.rows)
+	delete(sim.any_overwatch_by_u)
+	delete(sim.overwatch_range_max)
+	delete(sim.overwatch_range_min)
+	sim.any_overwatch_by_u = make([dynamic]bool, nu)
+	sim.overwatch_range_max = make([dynamic]i32, nu)
+	sim.overwatch_range_min = make([dynamic]i32, nu)
+	for u := 0; u < nu; u += 1 {
+		sim.any_overwatch_by_u[u] = false
+		sim.overwatch_range_max[u] = -1
+		sim.overwatch_range_min[u] = 0x7fffffff
+	}
+	for u1 := 0; u1 < nu; u1 += 1 {
+		urange := i32(i_u_prop_int(st, u1, "range"))
+		if urange <= 0 { continue }
+		urange_min := i32(i_u_prop_int(st, u1, "range-min"))
+		for u2 := 0; u2 < nu; u2 += 1 {
+			zrange := itable_get(st, "zoo-range", u1, u2)
+			if zrange > -1 && cm_fire_hit_chance(st, u1, u2) > 0 {
+				sim.any_overwatch_cache = true
+				sim.any_overwatch_by_u[u2] = true
+				r := min(i32(zrange), urange)
+				if r > sim.overwatch_range_max[u2] { sim.overwatch_range_max[u2] = r }
+				zmin := itable_get(st, "zoo-range-min", u1, u2)
+				rmin := max(i32(zmin), urange_min)
+				if rmin < sim.overwatch_range_min[u2] { sim.overwatch_range_min[u2] = rmin }
+			}
+		}
+	}
+}
+
+i_sim_can_overwatch :: proc(st: ^Init_State, ounit_slot, target_slot: int) -> bool {
+	if ounit_slot < 0 || ounit_slot >= len(st.units) ||
+		target_slot < 0 || target_slot >= len(st.units) { return false }
+	ou := int(st.units[ounit_slot].utype)
+	u := int(st.units[target_slot].utype)
+	range := i_distance(st, st.units[ounit_slot].x, st.units[ounit_slot].y,
+		st.units[target_slot].x, st.units[target_slot].y)
+	if !i_between(i32(i_u_prop_int(st, ou, "range-min")), range,
+		i32(i_u_prop_int(st, ou, "range"))) { return false }
+	if !i_between(itable_get(st, "zoo-range-min", ou, u), range,
+		itable_get(st, "zoo-range", ou, u)) { return false }
+	if cm_fire_hit_chance(st, ou, u) <= 0 { return false }
+	rslt := cm_check_fire_at_action(st, ounit_slot, ounit_slot, target_slot, -1)
+	if rslt == RESULT_OK { return true }
+	if rslt == RESULT_NO_ACP && st.units[target_slot].act_present {
+		if cm_acp_to_fire(st, ou) <=
+			st.units[target_slot].acp + itable_get(st, "acp-for-overwatch", ou, u) {
+			return true
+		}
+	}
+	return false
+}
+
+i_sim_overwatch_stack_preorder :: proc(
+	st: ^Init_State,
+	sim: ^View_Sim,
+	slot: int,
+	target_slot: int,
+	oside: int,
+	counter: ^i32,
+	depth: int,
+) {
+	if depth > 3 || slot < 0 || slot >= len(st.units) { return }
+	u2 := &st.units[slot]
+	if int(u2.side) == oside && i_sim_can_overwatch(st, slot, target_slot) {
+		if u2.act_present {
+			u2.acp += itable_get(st, "acp-for-overwatch", int(u2.utype),
+				int(st.units[target_slot].utype))
+		}
+		_ = cm_do_fire_at_action(st, slot, slot, target_slot, -1)
+		counter^ += 1
+	}
+	occ := int(u2.occupant)
+	for occ >= 0 && occ < len(st.units) {
+		next := int(st.units[occ].nexthere)
+		i_sim_overwatch_stack_preorder(st, sim, occ, target_slot, oside, counter, depth + 1)
+		occ = next
+	}
+}
+
+i_sim_try_overwatch_from_cell :: proc(
+	st: ^Init_State,
+	sim: ^View_Sim,
+	x, y: i32,
+	target_slot: int,
+	oside: int,
+	counter: ^i32,
+) {
+	if !i_inside_area(st, x, y) { return }
+	cur := i_stack_at(st, x, y)
+	for cur >= 0 {
+		next := int(st.units[cur].nexthere)
+		i_sim_overwatch_stack_preorder(st, sim, cur, target_slot, oside, counter, 0)
+		cur = next
+	}
+}
+
+i_sim_overwatch_search :: proc(
+	st: ^Init_State,
+	sim: ^View_Sim,
+	x0, y0, range_in: i32,
+	target_slot: int,
+	oside: int,
+	counter: ^i32,
+	rsltlimit: i32,
+) {
+	range := max(min(range_in, st.area.width), min(range_in, st.area.height))
+	clockwise: i32 = 1 if init_rng_flip_coin(st) else -1
+	dist: i32 = 1
+	for dist <= range {
+		dd := init_rng_random_dir(st)
+		for d := i32(0); d < NUMDIRS; d += 1 {
+			dir := (d + dd) % NUMDIRS
+			x1 := x0 + dist * DIRX[dir]
+			y1 := y0 + dist * DIRY[dir]
+			for i := i32(0); i < dist; i += 1 {
+				dir2 := ((dir + clockwise + 3) % NUMDIRS + NUMDIRS) % NUMDIRS
+				x := x1 + i * DIRX[dir2]
+				y := y1 + i * DIRY[dir2]
+				xw := i_wrapx(st, x)
+				if i_inside_area(st, x, y) {
+					i_sim_try_overwatch_from_cell(st, sim, xw, y, target_slot, oside, counter)
+				}
+				if counter^ >= rsltlimit { return }
+			}
+		}
+		dist += 1
+	}
+}
+
+i_sim_try_overwatch_against :: proc(st: ^Init_State, sim: ^View_Sim, target_slot: int) {
+	if target_slot < 0 || target_slot >= len(st.units) { return }
+	unit := &st.units[target_slot]
+	ut := int(unit.utype)
+	if !sim.overwatch_ready { i_sim_compute_overwatch_cache(st, sim) }
+	counter: i32 = 0
+	for oside := 0; oside < len(st.sides); oside += 1 {
+		if int(unit.side) == oside { continue }
+		if !i_sim_enemy_side(st, int(unit.side), oside) { continue }
+		if i_uv_find(st, oside, target_slot) < 0 { continue }
+		if ut < 0 || ut >= len(sim.overwatch_range_min) { continue }
+		if sim.overwatch_range_min[ut] <= 0 {
+			i_sim_try_overwatch_from_cell(st, sim, unit.x, unit.y, target_slot, oside, &counter)
+		}
+		limit := i_sim_cover_at(sim, st, oside, unit.x, unit.y)
+		i_sim_overwatch_search(st, sim, unit.x, unit.y,
+			sim.overwatch_range_max[ut], target_slot, oside, &counter, limit)
 	}
 }
 

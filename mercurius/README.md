@@ -43,7 +43,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M9 progress-preview window (Esc/close quits, F1 toggles
+The AppImage opens the Mercurius M10 progress-preview window (Esc/close quits, F1 toggles
 details). `--cli` dispatches the bundled headless CLI:
 
 ```sh
@@ -67,11 +67,13 @@ out/mercurius/bin/xconq gdl-parse lib/duel.g
 out/mercurius/bin/xconq gdl-check --lib lib
 out/mercurius/bin/xconq gdl-model --module duel --state
 out/mercurius/bin/xconq run-script --module duel --script FILE [--dump-units]
-out/mercurius/bin/xconq run-script --game mercurius/tests/fixtures/m5_path.g --script FILE [--dump-units]
+out/mercurius/bin/xconq run-script --game mercurius/tests/fixtures/m5_path.g --script FILE [--dump-units] [--side-projection SIDE]
+out/mercurius/bin/xconq state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
+out/mercurius/bin/xconq state-snapshot --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
 out/mercurius/bin/xconq query-action --module duel --actor 1 --action none
-out/mercurius/bin/xconq query-unit --module duel --unit 1
+out/mercurius/bin/xconq query-unit --module duel --unit 1 [--viewer-side SIDE]
 out/mercurius/bin/xconq query-plan --module duel --unit 1
-out/mercurius/bin/xconq query-cell --module duel --x 10 --y 7
+out/mercurius/bin/xconq query-cell --module duel --x 10 --y 7 [--viewer-side SIDE]
 ```
 
 `inventory` accounts for all 808 unique symbols in the historical `kernel/*.def`

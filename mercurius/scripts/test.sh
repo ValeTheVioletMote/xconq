@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0-M9 verification lane: build Odin app, run package tests, inventory golden,
+# M0-M10 verification lane: build Odin app, run package tests, inventory golden,
 # historical oracle init/trace/full-state goldens, and the SDL3 headless/X11
 # platform spike.
 set -euo pipefail
@@ -280,6 +280,78 @@ cmp "$tmp/m9_replay_o1.txt" "$tmp/m9_replay_o2.txt"
   --dump-full > "$tmp/m9_replay_n2.txt"
 cmp "$tmp/m9_replay_n1.txt" "$tmp/m9_replay_n2.txt"
 
+echo "== M10 per-side visibility, fog, view projection, and fog canaries =="
+while IFS= read -r trace_file; do
+  trace=$(basename "$trace_file" .ftrace)
+  "$bin" trace-check "$trace_file" | grep -q 'oracle=[1-9]'
+  "$bin" oracle-trace "$trace_file" > "$tmp/m10_one_oracle.txt"
+  game=$(sed -n 's/^# @game //p' "$trace_file" | head -1)
+  seed=$(sed -n 's/^# @seed //p' "$trace_file" | head -1)
+  sed -n 's/^F|//p' "$trace_file" | sed 's/^[[:space:]]*//' > "$tmp/m10_native_script.txt"
+  "$bin" run-script --game "$game" --seed "$seed" --script "$tmp/m10_native_script.txt" \
+    --dump-full > "$tmp/m10_one_native.txt"
+  if ! python3 mercurius/scripts/compare_full_state.py \
+      "$tmp/m10_one_oracle.txt" "$tmp/m10_one_native.txt" > "$tmp/m10_cmp.txt"; then
+    echo "full-state mismatch for $trace" >&2
+    cat "$tmp/m10_cmp.txt" >&2
+    exit 1
+  fi
+  grep -qx 'MATCH' "$tmp/m10_cmp.txt"
+  grep ' tries ' "$tmp/m10_one_oracle.txt" > "$tmp/m10_oracle_actions.txt" || true
+  grep ' tries ' "$tmp/m10_one_native.txt" > "$tmp/m10_native_actions.txt" || true
+  diff -u "$tmp/m10_oracle_actions.txt" "$tmp/m10_native_actions.txt"
+done < <(LC_ALL=C ls mercurius/tests/traces/m10_*.ftrace)
+
+"$bin" oracle-trace mercurius/tests/traces/m10_weather_fog.ftrace > "$tmp/m10_replay_o1.txt"
+"$bin" oracle-trace mercurius/tests/traces/m10_weather_fog.ftrace > "$tmp/m10_replay_o2.txt"
+cmp "$tmp/m10_replay_o1.txt" "$tmp/m10_replay_o2.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m10_weather_fog.g --seed 12345 \
+  --script <(printf '(1 1 finall)\n') --dump-full > "$tmp/m10_replay_n1.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m10_weather_fog.g --seed 12345 \
+  --script <(printf '(1 1 finall)\n') --dump-full > "$tmp/m10_replay_n2.txt"
+cmp "$tmp/m10_replay_n1.txt" "$tmp/m10_replay_n2.txt"
+
+# Projection fog canaries: hidden enemy state and unseen terrain/material/weather
+# must not leak through snapshots or headless queries.
+"$bin" state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1 > "$tmp/m10_proj1.txt"
+"$bin" state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1 > "$tmp/m10_proj1b.txt"
+cmp "$tmp/m10_proj1.txt" "$tmp/m10_proj1b.txt"
+grep -q 'own-unit id=1 ' "$tmp/m10_proj1.txt"
+grep -q 'uid=2 ' "$tmp/m10_proj1.txt"
+if grep -q 'uid=6 ' "$tmp/m10_proj1.txt"; then
+  echo "hidden enemy leaked into side 1 projection" >&2
+  exit 1
+fi
+"$bin" state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 2 > "$tmp/m10_proj2.txt"
+grep -q 'uid=6 ' "$tmp/m10_proj2.txt"
+grep -q 'own-unit id=6 ' "$tmp/m10_proj2.txt"
+
+"$bin" state-snapshot --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1 > "$tmp/m10_snap1.txt"
+grep -q 'unit 1 scout ' "$tmp/m10_snap1.txt"
+if grep -q 'unit 6 ' "$tmp/m10_snap1.txt"; then
+  echo "hidden enemy leaked into side 1 snapshot" >&2
+  exit 1
+fi
+
+"$bin" query-unit --game mercurius/tests/fixtures/m10_vis_matrix.g --seed 12345 \
+  --viewer-side 1 --unit 1 | grep -q 'hp=10 acp=5'
+"$bin" query-unit --game mercurius/tests/fixtures/m10_vis_matrix.g --seed 12345 \
+  --viewer-side 1 --unit 2 | grep -q 'hp=0 acp=0'
+"$bin" query-unit --game mercurius/tests/fixtures/m10_vis_matrix.g --seed 12345 \
+  --viewer-side 1 --unit 6 | grep -q 'found=false'
+"$bin" query-unit --game mercurius/tests/fixtures/m10_vis_matrix.g --seed 12345 \
+  --viewer-side 2 --unit 6 | grep -q 'hp=10 acp=5'
+"$bin" query-cell --game mercurius/tests/fixtures/m10_vis_matrix.g --seed 12345 \
+  --viewer-side 1 --x 8 --y 8 | grep -q 'visible=false terrain=-1'
+"$bin" query-cell --game mercurius/tests/fixtures/m10_vis_matrix.g --seed 12345 \
+  --viewer-side 1 --x 2 --y 2 | grep -q 'visible=true terrain=0'
+
+"$bin" state-projection --game mercurius/tests/fixtures/m10_weather_fog.g --side 1 > "$tmp/m10_proj_weather.txt"
+grep -q '^material-view 0 ' "$tmp/m10_proj_weather.txt"
+grep -q '^temperature-view ' "$tmp/m10_proj_weather.txt"
+grep -q '^cloud-view ' "$tmp/m10_proj_weather.txt"
+grep -q '^wind-view ' "$tmp/m10_proj_weather.txt"
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -308,4 +380,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M9 verification lane passed"
+echo "OK: Mercurius M0-M10 verification lane passed"

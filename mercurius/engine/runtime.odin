@@ -489,6 +489,10 @@ Query_Unit_Result :: struct {
 	ai_control:        bool,
 	task_count:        int,
 	next_action_kind:  i32,
+	from_view:         bool,
+	view_date:         i32,
+	view_complete:     bool,
+	view_size:         i32,
 }
 
 runtime_query_unit :: proc(rt: ^Runtime, unit_id: i32) -> Query_Unit_Result {
@@ -588,6 +592,8 @@ Query_Cell_Result :: struct {
 	people_side:  i32,
 	has_control:  bool,
 	control_side: i32,
+	from_view:    bool,
+	visible:      bool,
 }
 
 runtime_query_cell :: proc(rt: ^Runtime, x, y: i32) -> Query_Cell_Result {
@@ -633,6 +639,117 @@ runtime_format_units :: proc(rt: ^Runtime) -> string {
 			q.id, q.utype_name, q.side_id, q.x, q.y, q.z, q.hp, q.acp, q.init_acp,
 			q.alive, q.actor_present, q.has_plan, q.plan_type_name, q.task_count,
 			q.asleep, q.reserve, q.delayed, q.waiting_for_tasks)
+	}
+	return strings.clone(strings.to_string(b))
+}
+
+
+runtime_query_unit_for_side :: proc(rt: ^Runtime, viewer_side_id: i32, unit_id: i32) -> Query_Unit_Result {
+	viewer_slot := i_sim_side_slot_by_id(&rt.st, viewer_side_id)
+	if viewer_slot < 0 { return Query_Unit_Result{} }
+	slot := -1
+	for i := len(rt.st.units) - 1; i >= 0; i -= 1 {
+		if rt.st.units[i].used && rt.st.units[i].alive && rt.st.units[i].id == unit_id {
+			slot = i
+			break
+		}
+	}
+	if slot >= 0 && int(rt.st.units[slot].side) == viewer_slot {
+		return runtime_query_unit(rt, unit_id)
+	}
+	p, ok := projection_build(&rt.st, viewer_side_id)
+	if !ok { return Query_Unit_Result{} }
+	defer projection_clear(&p)
+	for e in p.unit_views {
+		if e.uid != unit_id { continue }
+		q := Query_Unit_Result{}
+		q.found = true
+		q.id = e.uid
+		q.utype = e.utype
+		if e.utype >= 0 && int(e.utype) < len(rt.st.units_def.rows) {
+			q.utype_name = rt.st.units_def.rows[e.utype].name
+		}
+		q.side_id = e.siden
+		q.x = e.x; q.y = e.y; q.z = 0
+		q.alive = true
+		q.from_view = true
+		q.view_date = e.date
+		q.view_complete = e.complete != 0
+		q.view_size = e.size
+		return q
+	}
+	return Query_Unit_Result{}
+}
+
+runtime_query_cell_for_side :: proc(rt: ^Runtime, viewer_side_id: i32, x, y: i32) -> Query_Cell_Result {
+	q := Query_Cell_Result{terrain_type = -1, people_side = -1, control_side = -1,
+		from_view = true}
+	if !i_in_area(&rt.st, x, y) { return q }
+	q.in_area = true
+	p, ok := projection_build(&rt.st, viewer_side_id)
+	if !ok { return q }
+	defer projection_clear(&p)
+	w := int(p.geometry.width)
+	h := int(p.geometry.height)
+	idx := int(i_wrapx(&rt.st, x)) + int(y) * w
+	tv: i16 = 0
+	if idx >= 0 && idx < len(p.terrain_view) { tv = p.terrain_view[idx] }
+	if tv <= 0 { return q }
+	q.visible = true
+	q.terrain_type = i32(tv) - 1
+	// Elevation is only revealed where terrain is known.
+	if rt.st.elev_def {
+		idx2 := int(y) * int(rt.st.area.height) + int(i_wrapx(&rt.st, x))
+		_ = idx2
+		// elevation layer uses same cell indexing convention
+		eidx := i_cell_index(&rt.st, x, y)
+		if eidx >= 0 && eidx < len(rt.st.elevations) { q.elevation = i32(rt.st.elevations[eidx]) }
+	}
+	if rt.st.people_def && i_x_inside_area(&rt.st, x, y) {
+		pidx := i_cell_index(&rt.st, x, y)
+		if pidx >= 0 && pidx < len(rt.st.people) {
+			q.has_people = true
+			q.people_side = i32(rt.st.people[pidx])
+		}
+	}
+	if rt.st.control_def && i_x_inside_area(&rt.st, x, y) {
+		cidx := i_cell_index(&rt.st, x, y)
+		if cidx >= 0 && cidx < len(rt.st.control) {
+			q.has_control = true
+			q.control_side = i32(rt.st.control[cidx])
+		}
+	}
+	_ = h
+	return q
+}
+
+runtime_format_units_for_side :: proc(rt: ^Runtime, viewer_side_id: i32) -> string {
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	p, ok := projection_build(&rt.st, viewer_side_id)
+	if !ok { return strings.clone("") }
+	defer projection_clear(&p)
+	// Own units with full detail.
+	for ou in p.own_units {
+		fmt.sbprintf(&b, "unit %d type=%s side=%d x=%d y=%d z=%d hp=%d acp=%d init-acp=%d alive=%v actor=%v plan=%v/%s tasks=%d asleep=%v reserve=%v delayed=%v wait=%v\n",
+			ou.id, rt.st.units_def.rows[ou.utype].name if ou.utype >= 0 && int(ou.utype) < len(rt.st.units_def.rows) else "?",
+			ou.side_id, ou.x, ou.y, ou.z, ou.hp, ou.acp, ou.init_acp,
+			ou.alive, ou.actor_present, ou.plan_type != 0,
+			gdl.PLAN_DEFS[ou.plan_type] if ou.plan_type >= 0 && int(ou.plan_type) < len(gdl.PLAN_DEFS) else "?",
+			ou.task_count, ou.plan_asleep, ou.plan_reserve, ou.plan_delayed, ou.plan_wait)
+	}
+	// Foreign visible units from views only (no private state).
+	own_ids := make(map[i32]bool)
+	defer delete(own_ids)
+	for ou in p.own_units { own_ids[ou.id] = true }
+	for e in p.unit_views {
+		if own_ids[e.uid] { continue }
+		tname := "?"
+		if e.utype >= 0 && int(e.utype) < len(rt.st.units_def.rows) {
+			tname = rt.st.units_def.rows[e.utype].name
+		}
+		fmt.sbprintf(&b, "unit %d type=%s side=%d x=%d y=%d z=0 hp=0 acp=0 init-acp=0 alive=true actor=false plan=false/? tasks=0 asleep=false reserve=false delayed=false wait=false view-date=%d\n",
+			e.uid, tname, e.siden, e.x, e.y, e.date)
 	}
 	return strings.clone(strings.to_string(b))
 }
