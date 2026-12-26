@@ -299,6 +299,12 @@ runtime_side_units_still_acting :: proc(st: ^Init_State, side_slot: int) -> bool
 
 runtime_run_turn :: proc(rt: ^Runtime) -> int {
 	st := &rt.st
+	if st.beforestart {
+		if !i_side_display_has_units(st) { return 0 }
+		st.beforestart = false
+		ph_record_event_n(st, 4, -1, nil)
+		rt.at_turn_start = true
+	}
 	total := 0
 	ai_run_local_ai(st, 1, 20)
 	for pass := 0; pass < 4000; pass += 1 {

@@ -1,0 +1,107 @@
+# Mercurius parity evidence and release-gate review
+
+Date: 2026-12-26
+Branch: `mercurius`
+
+This document records per-capability evidence for the live Odin runtime against
+the untouched historical `remaster`/Xconq `0.2.5` oracle. All oracle trees
+(`kernel/`, `lib/`, `images/`, `doc/`, `test/`) remain unmodified.
+
+## Verification entry points
+
+| Check | Command | Latest result |
+|---|---|---|
+| Portability guard (no OS-excluding Odin code; Windows target retained) | `mercurius/scripts/check-portability.sh` | pass |
+| Generated definition drift | `mercurius/scripts/gen-defs.sh --check` | pass |
+| Odin package tests (leak-checked) | `mercurius/scripts/test.sh` package lane | pass |
+| Historical oracle traces/goldens, M0–M15 lanes | `mercurius/scripts/test.sh` | pass |
+| M16 full corpus playthrough lane | `mercurius/scripts/m16_corpus.py` (via `m16-corpus.sh` or `test.sh`) | 77 modules: init MATCH all, 64 two-turn full-state MATCH, 13 classified oracle-save limitations; 32 `test/*.g`: 23 full-state MATCH, 1 documented reshape-OOB exception, 8 expected init errors |
+| M16 performance/memory/frame budgets | `mercurius/scripts/m16_perf_check.py` | pass (`ww2s-42` 0.54 s / 16.9 MiB; UI avg 7.85–9.16 ms; opal init 1.97 s) |
+| Packaged AppImage launch/headless/UI/network/design smoke + GLIBC floor | `mercurius/scripts/package-appimage.sh` | pass (Linux glibc 2.31 floor; final hash in `out/Xconq-mercurius.AppImage`) |
+
+## Per-capability evidence
+
+| Capability | Evidence |
+|---|---|
+| GDL parsing, module resolution, model/state expansion | M2 parser/model goldens and `gdl-check`/`gdl-model` lane; all shipped `lib/*.g` parse and resolve with zero diagnostics; `gen-defs.sh --check` validates generated definitions. |
+| Historical initialization/synthesis | M3 initialization snapshot parity across all 77 `lib/game.dir` modules (`m16_corpus.py`): every module's `oracle-init` canonical snapshot equals native `state-snapshot`. M16 also verified `test/*.g` initialization. |
+| State model, layers, features, visibility, fog | M3/M10 full-state oracle parity lanes plus M10 projection fog canaries; native hidden-state mutations do not leak through snapshots/queries, and saved/loaded side projections match direct projections. |
+| Movement, transport, occupancy, terrain, ZOC, hazards | M5 oracle traces (`m5_*`) with matching action lines and full-state dumps for applicable fixtures; deterministic replay checks. |
+| Combat, task reactions, capture, model semantics | M6 oracle traces (`m6_*`) action lines and full-state parity; deterministic replay for miss/state effects. |
+| Economy, supply, production, construction, research, turn lifecycle | M7 and M8 oracle full-state lanes across module/fixture traces; deterministic replay. |
+| Plans, doctrines, agreements, events, scorekeepers, setup, victory | M9 oracle full-state traces and notice parity (`m9_*`), plus native lifecycle tests. |
+| Historical AI/mplayer parity and controls | M11 9 differential traces (`m11_*`) matching full AI/state dumps; M16 corpus runs two-turn AI/scripted playthrough for every module and compares full state where the historical oracle save succeeds. |
+| Persistence, replay, legacy `.xcq` interoperability | M12 native save/load/save byte equality, checkpoint continuation, malformed/fuzz/checksum rejection, atomic path containment, oracle save import/export parity traces, and native save/dump parity on loaded states. |
+| Server-authoritative networking | M13 loopback trace parity vs `run-script`, auth/host/side/out-of-turn/rate/size/malformed-frame/reconnect/replay tests, fog side-snapshot denial, no-DISPLAY headless run, and packed AppImage server/client smoke. |
+| Design mode and authoring tools | M14 terrain oracle trace parity, design edit API/map roundtrip/safe-root tests, GDL/IMF inspect/convert goldens and malformed input checks, and packed AppImage design/GDL/IMF smoke. |
+| Native UI, assets, setup ledger, menus/dialogs/input | M15 UI flow golden, setup/game/dialog/isometric PPM golden hashes, leak-checked UI tests for catalog/setup/variants/ww2s-42/asset embedding/hex geometry/input/DPI/IME paths, and packed AppImage UI script/snapshot + X11/Wayland launch smoke. |
+| Full corpus playthrough parity | `m16_corpus.py` runs all 77 modules and all 32 `test/*.g` cases: init snapshots compared to oracle, two-turn scripted playthrough with `--ai`/`--dump-full` compared to oracle full state where oracle save succeeds, two-run native replay byte-identity checked for every case, and historical failure cases explicitly classified. |
+| Performance/memory/frame budgets | `PERF.md` records host environment, measured results, budgets, and profiling/optimization notes; `m16_perf_check.py` enforces them in the test lane. |
+
+## M16 corpus matrix summary
+
+Latest `m16-corpus.sh` output:
+
+```text
+M16 modules: 77 total, init MATCH all, 64 full-state MATCH, 13 known oracle-save limitations
+M16 tests: 32 total, 23 full-state MATCH, 1 documented reshape-OOB exception, 8 expected init errors
+OK: M16 corpus parity lane passed
+```
+
+### Module classification
+
+- **64 modules:** initialization snapshot MATCH and two-turn scripted full-state
+  MATCH vs the historical oracle save, with native replay determinism verified.
+- **13 historical oracle-save limitations** (native initialization snapshot
+  MATCH; native two-turn playthrough succeeds deterministically; full-state
+  comparison is not available because the untouched historical oracle crashes
+  while saving):
+  - `Error: String too long to escape!!`: `battle-test`, `battles`, `conquest`,
+    `kob-maru`, `korea-2006`, `opal`, `opal-heroes`, `valhalla`,
+    `valhalla-beach`, `wrath-khan`.
+  - `terminate called after throwing an instance of 'char const*'`:
+    `anc-near-east`, `cil`, `civ2`.
+  - Artifacts under `out/mercurius/tmp/m16_corpus/modules/<name>/` record the
+    oracle stderr (`oracle_error.txt`), native outputs, and init snapshots.
+
+### `test/*.g` classification
+
+- **23 full-state MATCH:** all non-error tests whose oracle saves work,
+  including `error9`, plus initialization parity for all non-error tests.
+- **8 expected init errors:** `error1`–`error8` fail cleanly with rc=1 and
+  historical-style diagnostics (`no unit types defined`, `no terrain types
+  defined`, `nonpositive cp`, `nonpositive hp`, `no terrain type has been
+  allowed for cells`, `Cannot have more than 2 sides total!`); oracle-init also
+  fails as expected.
+- **1 documented reshape-OOB exception — `test/all.g`:** historical `remaster`
+  applies default `world-size 60x30` after allocating smaller layers, making
+  its layer/view/feature-type save output heap-OOB and nondeterministic. Native
+  resizes safely and deterministically; every non-OOB field matches the oracle
+  check with `--ignore-oracle-reshape-oob`, and the comparator enforces that no
+  unexpected fields differ.
+
+## Residual mismatches, limitations, and manual checks
+
+- **Historical oracle save crashes (13 modules):** cannot obtain a full-state
+  oracle comparison beyond initialization/event availability without editing
+  the historical oracle; native behavior is deterministic and succeeds. This is
+  an oracle limitation, not a native failure, and is explicitly classified in
+  `m16_corpus.py`.
+- **`test/all.g` reshape-OOB:** exact full-state oracle byte parity is
+  impossible because the historical save output depends on nondeterministic
+  out-of-bounds heap reads after resize. Native output is deterministic and
+  all non-OOB fields match.
+- **Physical desktop manual UI sign-off:** headless dummy, real headless
+  Wayland (OpenGL/GLES presentation), and Xvfb X11 software-framebuffer smoke
+  pass; real-desktop IME composition, fractional DPI/visual review, and manual
+  interaction sign-off remain manual release-gate checks (notes in
+  `M15-UI-REVIEW.md`).
+- **Windows packaging:** deferred by explicit earlier user decision; Odin
+  sources avoid OS-excluding constructs and portability guard passes. Native
+  Windows executable/package launch smoke remains an open follow-up.
+- **Internet-facing networking:** loopback server/client with token auth,
+  replay/rate/size guards, fog snapshots, and reconnect passes; TLS termination
+  for internet-facing deployment remains a deployment note.
+- **Memory profile:** `opal` initialization peaks around 469 MiB RSS due to its
+  274 unit types/tables; ordinary modules such as `ww2s-42` stay under 20 MiB.
+  This is recorded in `PERF.md` and accepted for weak-machine budgets.

@@ -668,7 +668,19 @@ run_trace :: proc(
 		}
 		_, ext := os.split_filename(fi.name)
 		if ext == "xcq" {
-			append(&saves, fi.fullpath)
+			// A completed game can also drop the historical score file
+			// (for example `standard.xcq`) into HOME.  Only full game saves
+			// start with a game-module form.
+			peek_data, rerr := os.read_entire_file(fi.fullpath, context.allocator)
+			if rerr != nil {
+				continue
+			}
+			peek := strings.trim_space(string(peek_data))
+			is_save := strings.has_prefix(peek, "(game-module")
+			delete(peek_data)
+			if is_save {
+				append(&saves, fi.fullpath)
+			}
 		}
 	}
 	if len(saves) == 0 {

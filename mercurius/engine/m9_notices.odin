@@ -54,7 +54,7 @@ m9_print_notice_line :: proc(st: ^Init_State, side_slot: int, msg: string) {
 	if side_slot < 0 || side_slot >= len(st.sides) { return }
 	line := fmt.aprintf("To s%d %s: %s", st.sides[side_slot].id,
 		m9_side_name_str(st, side_slot), msg)
-	fmt.println(line)
+	if !st.quiet_notices { fmt.println(line) }
 	append(&st.notices, line)
 }
 
@@ -860,12 +860,12 @@ m9_notify_event :: proc(st: ^Init_State, ev: I_Hist_Event) {
 		if ev.type == 9 {
 			data_slot := m9_side_slot_by_id(st, ev.data[0])
 			ds := m9_side_desig_str(st, data_slot)
-			fmt.printf("%s lost!\n", ds)
+			if !st.quiet_notices { fmt.printf("%s lost!\n", ds) }
 			delete(ds)
 		} else if ev.type == 11 {
 			data_slot := m9_side_slot_by_id(st, ev.data[0])
 			ds := m9_side_desig_str(st, data_slot)
-			fmt.printf("%s won!\n", ds)
+			if !st.quiet_notices { fmt.printf("%s won!\n", ds) }
 			delete(ds)
 		}
 		matched := false

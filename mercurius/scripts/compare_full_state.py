@@ -1222,7 +1222,13 @@ def compare(oracle_path, native_path):
         diffs.append(f"past units: oracle={opast[:8]} native={npast[:8]}")
 
     # Events (oracle writes game-saved at save time; native has no save event).
-    oe = [e for e in parse_oracle_events(oforms) if e[1] != 'game-saved']
+    # Drop only the final oracle game-saved event so source-authored game-saved
+    # events (e.g. test/all.g) still compare.
+    oe = parse_oracle_events(oforms)
+    for i in range(len(oe) - 1, -1, -1):
+        if oe[i][1] == 'game-saved':
+            del oe[i]
+            break
     ne = parse_native_events(nlines)
 
     def evnorm_o(e):
@@ -1317,10 +1323,29 @@ def compare(oracle_path, native_path):
 
 
 def main():
-    if len(sys.argv) != 3:
-        print('usage: compare_full_state.py ORACLE_TRACE NATIVE_DUMP', file=sys.stderr)
+    args = sys.argv[1:]
+    ignore_oob = False
+    if '--ignore-oracle-reshape-oob' in args:
+        ignore_oob = True
+        args = [a for a in args if a != '--ignore-oracle-reshape-oob']
+    if len(args) != 2:
+        print('usage: compare_full_state.py ORACLE_TRACE NATIVE_DUMP [--ignore-oracle-reshape-oob]', file=sys.stderr)
         return 2
-    diffs = compare(sys.argv[1], sys.argv[2])
+    diffs = compare(args[0], args[1])
+    if ignore_oob:
+        # Historical remaster applies the default world-size variant after
+        # area-layer allocation.  test/all.g declares layers shorter than the
+        # reshaped 60x30 world, so the oracle save reads stale heap data in
+        # layers and side view layers (and a dangling feature-type pointer).
+        # Ignore exactly those nondeterministic/OOB categories; all other state
+        # still has to match byte-for-byte after canonicalization.
+        def is_reshape_oob(d):
+            if d.startswith('layer '):
+                return True
+            if d.startswith('features:'):
+                return True
+            return bool(re.match(r'^side [0-9]+ view ', d))
+        diffs = [d for d in diffs if not is_reshape_oob(d)]
     if not diffs:
         print('MATCH')
         return 0

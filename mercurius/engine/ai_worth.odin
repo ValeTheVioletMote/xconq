@@ -959,7 +959,7 @@ ai_explorer_worth :: proc(st: ^Init_State, u: int) -> i32 {
 	return max(0, (ai_uprop(st, u, "ai-seer-worth") * ai_uprop(st, u, "ai-mover-worth")) / 10000)
 }
 
-ai_basic_worth :: proc(st: ^Init_State, u: int) -> i32 {
+ai_basic_worth :: proc(st: ^Init_State, u: int, speed: i32) -> i32 {
 	nu := len(st.units_def.rows)
 	nm := len(st.materials.rows)
 	worth: i32 = ai_uprop(st, u, "hp-max") * 10
@@ -969,7 +969,7 @@ ai_basic_worth :: proc(st: ^Init_State, u: int) -> i32 {
 		}
 		if econ_u_can_carry(st, u, u2) {
 			basefac: i32 = 10 if ai_uprop(st, u, "zz-b") != 0 else 1
-			worth += (1 + i_type_max_speed(st, u)) * i_uu_capacity_x(st, u, u2) *
+			worth += (1 + speed) * i_uu_capacity_x(st, u, u2) *
 				basefac * ai_uprop(st, u2, "zz-bw") / 30
 		}
 	}
@@ -987,11 +987,10 @@ ai_basic_worth :: proc(st: ^Init_State, u: int) -> i32 {
 		bc := itable_get(st, "base-consumption", u, r)
 		if bc > 0 {
 			stor := itable_get(st, "unit-storage-x", u, r)
-			q := i_type_max_speed(st, u) * stor / max(i32(1), bc)
+			q := speed * stor / max(i32(1), bc)
 			if q < rng { rng = q }
 		}
 	}
-	speed := i_type_max_speed(st, u)
 	hp := ai_uprop(st, u, "hp-max")
 	worth += speed * hp
 	denom := max(i32(1), 10 - speed)
@@ -1006,7 +1005,7 @@ ai_basic_worth :: proc(st: ^Init_State, u: int) -> i32 {
 	return worth
 }
 
-ai_offensive_worth :: proc(st: ^Init_State, u: int) -> i32 {
+ai_offensive_worth :: proc(st: ^Init_State, u: int, speed, max_acp: i32) -> i32 {
 	nu := len(st.units_def.rows)
 	nm := len(st.materials.rows)
 	model := ai_g_combat_model(st)
@@ -1047,11 +1046,11 @@ ai_offensive_worth :: proc(st: ^Init_State, u: int) -> i32 {
 			}
 		}
 		if defenders > 0 { totoffvalue /= defenders }
-		return econ_type_max_acp(st, u) * totoffvalue * ai_uprop(st, u, "range") *
-			i_type_max_speed(st, u) / 100
+		return max_acp * totoffvalue * ai_uprop(st, u, "range") *
+			speed / 100
 	} else if model == 1 {
-		worth := econ_type_max_acp(st, u) * ai_uprop(st, u, "attack") *
-			ai_uprop(st, u, "range") * i_type_max_speed(st, u) / 100
+		worth := max_acp * ai_uprop(st, u, "attack") *
+			ai_uprop(st, u, "range") * speed / 100
 		if worth < 0 { worth = 0 }
 		return worth
 	}
@@ -1059,7 +1058,7 @@ ai_offensive_worth :: proc(st: ^Init_State, u: int) -> i32 {
 	return 1
 }
 
-ai_defensive_worth :: proc(st: ^Init_State, u: int) -> i32 {
+ai_defensive_worth :: proc(st: ^Init_State, u: int, max_acp: i32) -> i32 {
 	nu := len(st.units_def.rows)
 	model := ai_g_combat_model(st)
 	if model == 0 {
@@ -1081,16 +1080,16 @@ ai_defensive_worth :: proc(st: ^Init_State, u: int) -> i32 {
 			}
 		}
 		if attackers > 0 { defvalue /= attackers }
-		return econ_type_max_acp(st, u) * defvalue / 10
+		return max_acp * defvalue / 10
 	} else if model == 1 {
-		worth := econ_type_max_acp(st, u) * ai_uprop(st, u, "defend")
+		worth := max_acp * ai_uprop(st, u, "defend")
 		if worth < 0 { worth = 0 }
 		return worth
 	}
 	return 1
 }
 
-ai_colonizing_worth :: proc(st: ^Init_State, u: int) -> i32 {
+ai_colonizing_worth :: proc(st: ^Init_State, u: int, speed, max_acp: i32) -> i32 {
 	if !i_u_mobile(st, u) { return 0 }
 	nu := len(st.units_def.rows)
 	colvalue: i32 = 0
@@ -1100,7 +1099,7 @@ ai_colonizing_worth :: proc(st: ^Init_State, u: int) -> i32 {
 			colvalue += ai_uprop(st, u2, "reach") + 1
 		}
 	}
-	worth := econ_type_max_acp(st, u) * i_type_max_speed(st, u) * colvalue / 10
+	worth := max_acp * speed * colvalue / 10
 	if worth < 0 { worth = 0 }
 	return worth
 }
@@ -1110,14 +1109,14 @@ ai_facility_worth :: proc(st: ^Init_State, u: int) -> i32 {
 	return 0
 }
 
-ai_siege_worth :: proc(st: ^Init_State, u: int) -> i32 {
+ai_siege_worth :: proc(st: ^Init_State, u: int, max_acp: i32) -> i32 {
 	nu := len(st.units_def.rows)
 	siegevalue: i32 = 0
 	for u2 := 0; u2 < nu; u2 += 1 {
 		siegevalue += itable_get(st, "capture-chance", u, u2)
 	}
 	if nu > 0 { siegevalue /= i32(nu) }
-	worth := econ_type_max_acp(st, u) * ai_uprop(st, u, "range") * siegevalue
+	worth := max_acp * ai_uprop(st, u, "range") * siegevalue
 	if worth < 0 { worth = 0 }
 	return worth
 }
@@ -1166,18 +1165,18 @@ ai_basic_fire_worth :: proc(st: ^Init_State, u, e: int) -> i32 {
 	return 0
 }
 
-ai_basic_capture_worth :: proc(st: ^Init_State, u, e: int) -> i32 {
+ai_basic_capture_worth :: proc(st: ^Init_State, u, e: int, max_acp: i32) -> i32 {
 	acp := max(itable_get(st, "acp-to-capture", u, e), itable_get(st, "acp-to-attack", u, e))
 	if acp < 1 { return -9999 }
 	worth1: i32 = 0
 	worth2: i32 = 0
 	cap := itable_get(st, "capture-chance", u, e)
 	if cap > 0 {
-		worth1 = (cap * econ_type_max_acp(st, u)) / acp
+		worth1 = (cap * max_acp) / acp
 	}
 	indep := itable_get(st, "independent-capture-chance", u, e)
 	if indep > 0 {
-		worth2 = (indep * econ_type_max_acp(st, u)) / acp
+		worth2 = (indep * max_acp) / acp
 	}
 	return worth1 if worth1 > worth2 else worth2
 }
@@ -1195,9 +1194,30 @@ ai_init_shared :: proc(st: ^Init_State) {
 	nm := len(st.materials.rows)
 	nuoff := itable_find(st, "ai-base-worth-for") >= 0
 
-	// Recognize base types: base production > 0 and can carry another type.
+	speed := make([]i32, nu); defer delete(speed)
+	max_acp := make([]i32, nu); defer delete(max_acp)
+	mobile := make([]bool, nu); defer delete(mobile)
+	advanced := make([]bool, nu); defer delete(advanced)
+	for u := 0; u < nu; u += 1 {
+		speed[u] = i_type_max_speed(st, u)
+		max_acp[u] = econ_type_max_acp(st, u)
+		mobile[u] = i_u_mobile(st, u)
+		advanced[u] = ai_uprop(st, u, "advanced") != 0
+	}
+
+	can_create := make([]u8, nu * nu); defer delete(can_create)
+	can_carry := make([]u8, nu * nu); defer delete(can_carry)
 	for u1 := 0; u1 < nu; u1 += 1 {
-		ai_uprop_set(st, u1, "zz-b", 0)
+		for u2 := 0; u2 < nu; u2 += 1 {
+			idx := u1 * nu + u2
+			if econ_could_create(st, u1, u2) { can_create[idx] = 1 }
+			if econ_u_can_carry(st, u1, u2) { can_carry[idx] = 1 }
+		}
+	}
+
+	// Recognize base types: base production > 0 and can carry another type.
+	is_base := make([]bool, nu); defer delete(is_base)
+	for u1 := 0; u1 < nu; u1 += 1 {
 		tmp := false
 		for m1 := 0; m1 < nm; m1 += 1 {
 			if itable_get(st, "base-production", u1, m1) > 0 {
@@ -1207,53 +1227,70 @@ ai_init_shared :: proc(st: ^Init_State) {
 		}
 		if tmp {
 			for u2 := 0; u2 < nu; u2 += 1 {
-				if u1 != u2 && econ_u_can_carry(st, u1, u2) {
-					ai_uprop_set(st, u1, "zz-b", 1)
+				if u1 != u2 && can_carry[u1 * nu + u2] != 0 {
+					is_base[u1] = true
 					break
 				}
 			}
 		}
+		ai_uprop_set(st, u1, "zz-b", 1 if is_base[u1] else 0)
 	}
 
+	is_transport := make([]bool, nu); defer delete(is_transport)
+	is_carrier := make([]bool, nu); defer delete(is_carrier)
+	is_base_builder := make([]bool, nu); defer delete(is_base_builder)
+	can_make := make([]bool, nu); defer delete(can_make)
+	can_capture := make([]bool, nu); defer delete(can_capture)
+	is_ground := make([]bool, nu); defer delete(is_ground)
+	is_naval := make([]bool, nu); defer delete(is_naval)
+	is_air := make([]bool, nu); defer delete(is_air)
+	is_colonizer := make([]bool, nu); defer delete(is_colonizer)
+	is_facility := make([]bool, nu); defer delete(is_facility)
+
 	for u1 := 0; u1 < nu; u1 += 1 {
-		ai_uprop_set(st, u1, "zz-transport", 0)
-		ai_uprop_set(st, u1, "zz-c", 0)
-		ai_uprop_set(st, u1, "zz-bb", 0)
-		ai_uprop_set(st, u1, "zz-cm", 0)
-		ai_uprop_set(st, u1, "zz-cc", 0)
-		ai_uprop_set(st, u1, "ground", 0)
-		ai_uprop_set(st, u1, "naval", 0)
-		ai_uprop_set(st, u1, "air", 0)
-		ai_uprop_set(st, u1, "colonizer", 0)
-		ai_uprop_set(st, u1, "facility", 0)
 		for u2 := 0; u2 < nu; u2 += 1 {
-			if ai_uprop(st, u2, "zz-b") != 0 && econ_could_create(st, u1, u2) {
-				ai_uprop_set(st, u1, "zz-bb", 1)
-			}
-			if i_type_max_speed(st, u1) > 0 && econ_u_can_carry(st, u1, u2) {
-				ai_uprop_set(st, u1, "zz-transport", 1)
-			}
-			if econ_could_create(st, u1, u2) {
-				ai_uprop_set(st, u1, "zz-cm", 1)
-				if ai_uprop(st, u2, "advanced") != 0 && i_u_mobile(st, u1) {
-					ai_uprop_set(st, u1, "colonizer", 1)
-				}
+			idx := u1 * nu + u2
+			if is_base[u2] && can_create[idx] != 0 { is_base_builder[u1] = true }
+			if speed[u1] > 0 && can_carry[idx] != 0 { is_transport[u1] = true }
+			if can_create[idx] != 0 {
+				can_make[u1] = true
+				if advanced[u2] && mobile[u1] { is_colonizer[u1] = true }
 			}
 			if itable_get(st, "capture-chance", u1, u2) > 0 ||
 				itable_get(st, "independent-capture-chance", u1, u2) > 0 {
-				ai_uprop_set(st, u1, "zz-cc", 1)
+				can_capture[u1] = true
 			}
 		}
 	}
 
 	for u1 := 0; u1 < nu; u1 += 1 {
-		if ai_uprop(st, u1, "zz-transport") != 0 {
-			ai_uprop_set(st, u1, "zz-c", 1)
+		ai_uprop_set(st, u1, "zz-transport", 1 if is_transport[u1] else 0)
+		ai_uprop_set(st, u1, "zz-c", 1 if is_carrier[u1] else 0)
+		ai_uprop_set(st, u1, "zz-bb", 1 if is_base_builder[u1] else 0)
+		ai_uprop_set(st, u1, "zz-cm", 1 if can_make[u1] else 0)
+		ai_uprop_set(st, u1, "zz-cc", 1 if can_capture[u1] else 0)
+		ai_uprop_set(st, u1, "colonizer", 1 if is_colonizer[u1] else 0)
+		ai_uprop_set(st, u1, "ground", 1 if is_ground[u1] else 0)
+		ai_uprop_set(st, u1, "naval", 1 if is_naval[u1] else 0)
+		ai_uprop_set(st, u1, "air", 1 if is_air[u1] else 0)
+		ai_uprop_set(st, u1, "facility", 1 if is_facility[u1] else 0)
+	}
+
+	// Precompute terrain compatibility for the carrier scan.
+	be_on := make([]u8, nu * nt); defer delete(be_on)
+	for u := 0; u < nu; u += 1 {
+		for t := 0; t < nt; t += 1 {
+			if cm_could_be_on(st, u, t) { be_on[u * nt + t] = 1 }
+		}
+	}
+	for u1 := 0; u1 < nu; u1 += 1 {
+		if is_transport[u1] {
+			is_carrier[u1] = true
 			for u2 := 0; u2 < nu; u2 += 1 {
-				if econ_u_can_carry(st, u1, u2) {
+				if can_carry[u1 * nu + u2] != 0 {
 					for t := 0; t < nt; t += 1 {
-						if cm_could_be_on(st, u1, t) && !cm_could_be_on(st, u2, t) {
-							ai_uprop_set(st, u1, "zz-c", 0)
+						if be_on[u1 * nt + t] != 0 && be_on[u2 * nt + t] == 0 {
+							is_carrier[u1] = false
 						}
 					}
 				}
@@ -1379,34 +1416,38 @@ ai_init_shared :: proc(st: ^Init_State) {
 
 	// Basic, offensive, defensive, colonizer, facility, random, siege worths.
 	for u := 0; u < nu; u += 1 {
-		ai_uprop_set(st, u, "zz-bw", ai_basic_worth(st, u))
-		ai_uprop_set(st, u, "zz-ow", ai_offensive_worth(st, u))
-		ai_uprop_set(st, u, "zz-dw", ai_defensive_worth(st, u))
-		ai_uprop_set(st, u, "zz-cw", ai_colonizing_worth(st, u))
+		ai_uprop_set(st, u, "zz-bw", ai_basic_worth(st, u, speed[u]))
+		ai_uprop_set(st, u, "zz-ow", ai_offensive_worth(st, u, speed[u], max_acp[u]))
+		ai_uprop_set(st, u, "zz-dw", ai_defensive_worth(st, u, max_acp[u]))
+		ai_uprop_set(st, u, "zz-cw", ai_colonizing_worth(st, u, speed[u], max_acp[u]))
 		ai_uprop_set(st, u, "zz-fw", ai_facility_worth(st, u))
 		ai_uprop_set(st, u, "zz-rw", ai_random_worth(st, u))
-		ai_uprop_set(st, u, "zz-sw", ai_siege_worth(st, u))
-		if i_u_mobile(st, u) {
-			ai_uprop_set(st, u, "air", 1)
+		ai_uprop_set(st, u, "zz-sw", ai_siege_worth(st, u, max_acp[u]))
+		if mobile[u] {
+			is_air[u] = true
 			for t := 0; t < nt; t += 1 {
 				if i_t_is_connection(st, t) || i_t_is_border(st, t) || i_t_is_coating(st, t) {
 					continue
 				}
-				if econ_type_can_move_in_terrain(st, u, t) &&
+				if econ_type_can_move_in_terrain_speed(st, u, t, speed[u]) &&
 					econ_type_can_occupy_terrain(st, u, t) &&
 					i_type_survives_in_terrain(st, u, t) {
 					if i_t_liquid(st, t) != 0 {
-						ai_uprop_set(st, u, "naval", 1)
+						is_naval[u] = true
 					} else {
-						ai_uprop_set(st, u, "ground", 1)
+						is_ground[u] = true
 					}
 				} else {
-					ai_uprop_set(st, u, "air", 0)
+					is_air[u] = false
 				}
 			}
 		} else {
-			ai_uprop_set(st, u, "facility", 1)
+			is_facility[u] = true
 		}
+		ai_uprop_set(st, u, "air", 1 if is_air[u] else 0)
+		ai_uprop_set(st, u, "naval", 1 if is_naval[u] else 0)
+		ai_uprop_set(st, u, "ground", 1 if is_ground[u] else 0)
+		ai_uprop_set(st, u, "facility", 1 if is_facility[u] else 0)
 	}
 
 	// Normalize worths.
@@ -1428,25 +1469,66 @@ ai_init_shared :: proc(st: ^Init_State) {
 	norm_max(st, "zz-rw", nu)
 	norm_max(st, "zz-sw", nu)
 
+	// Precompute type-level support predicates and completion multiplicity.
+	nz := make([]u8, nu * nu); defer delete(nz)
+	for u2 := 0; u2 < nu; u2 += 1 {
+		for u3 := 0; u3 < nu; u3 += 1 {
+			n := itable_get(st, "complete-occs-on-completion", u2, u3) / 100
+			n += ai_dice1_roll_min(itable_get(st, "alt-complete-occs-on-completion", u2, u3))
+			if n != 0 { nz[u2 * nu + u3] = 1 }
+		}
+	}
+	row_has_create := make([]bool, nu); defer delete(row_has_create)
+	for u2 := 0; u2 < nu; u2 += 1 {
+		for u3 := 0; u3 < nu; u3 += 1 {
+			if can_create[u2 * nu + u3] != 0 { row_has_create[u2] = true; break }
+		}
+	}
+	could_colonize := make([]bool, nu); defer delete(could_colonize)
+	for u := 0; u < nu; u += 1 {
+		for u2 := 0; u2 < nu; u2 += 1 {
+			if can_create[u * nu + u2] != 0 && row_has_create[u2] {
+				could_colonize[u] = true
+				break
+			}
+		}
+	}
+	could_explore := make([]bool, nu); defer delete(could_explore)
+	could_damage_any := make([]bool, nu); defer delete(could_damage_any)
+	could_capture_any := make([]bool, nu); defer delete(could_capture_any)
+	could_defend_any := make([]bool, nu); defer delete(could_defend_any)
+	for u := 0; u < nu; u += 1 {
+		could_explore[u] = ai_could_explore(st, u)
+		could_damage_any[u] = ai_could_damage_any(st, u)
+		could_capture_any[u] = ai_could_capture_any(st, u)
+		could_defend_any[u] = ai_could_defend_against_any(st, u)
+	}
+	ow_arr := make([]i32, nu); defer delete(ow_arr)
+	sw_arr := make([]i32, nu); defer delete(sw_arr)
+	dw_arr := make([]i32, nu); defer delete(dw_arr)
+	cw_arr := make([]i32, nu); defer delete(cw_arr)
+	base_arr := make([]i32, nu); defer delete(base_arr)
+	explorer_arr := make([]i32, nu); defer delete(explorer_arr)
+	for u := 0; u < nu; u += 1 {
+		ow_arr[u] = ai_uprop(st, u, "zz-ow")
+		sw_arr[u] = ai_uprop(st, u, "zz-sw")
+		dw_arr[u] = ai_uprop(st, u, "zz-dw")
+		cw_arr[u] = ai_uprop(st, u, "zz-cw")
+		base_arr[u] = ai_uprop(st, u, "ai-base-worth")
+		explorer_arr[u] = ai_uprop(st, u, "ai-explorer-worth")
+	}
+
 	// Colonization support worth.
 	cswmax: i32 = 0
 	csw := make([]i32, nu); defer delete(csw)
 	for u := 0; u < nu; u += 1 {
 		tmp: i32 = 0
 		for u2 := 0; u2 < nu; u2 += 1 {
-			if !econ_could_create(st, u, u2) { continue }
-			if ai_could_colonize(st, u2) {
-				cw := ai_uprop(st, u2, "zz-cw")
-				if cw > 0 { tmp += cw }
-			}
+			if can_create[u * nu + u2] == 0 { continue }
+			if could_colonize[u2] && cw_arr[u2] > 0 { tmp += cw_arr[u2] }
 			for u3 := 0; u3 < nu; u3 += 1 {
-				n := itable_get(st, "complete-occs-on-completion", u2, u3) / 100
-				n += ai_dice1_roll_min(itable_get(st, "alt-complete-occs-on-completion", u2, u3))
-				if n == 0 { continue }
-				if ai_could_colonize(st, u3) {
-					cw := ai_uprop(st, u3, "zz-cw")
-					if cw > 0 { tmp += cw }
-				}
+				if nz[u2 * nu + u3] == 0 { continue }
+				if could_colonize[u3] && cw_arr[u3] > 0 { tmp += cw_arr[u3] }
 			}
 		}
 		if tmp > cswmax { cswmax = tmp }
@@ -1461,9 +1543,8 @@ ai_init_shared :: proc(st: ^Init_State) {
 	for u := 0; u < nu; u += 1 {
 		tmp: i32 = 0
 		for u2 := 0; u2 < nu; u2 += 1 {
-			if !econ_could_create(st, u, u2) { continue }
-			aw := ai_uprop(st, u2, "ai-base-worth")
-			if aw > 0 { tmp += aw }
+			if can_create[u * nu + u2] == 0 { continue }
+			if base_arr[u2] > 0 { tmp += base_arr[u2] }
 		}
 		if tmp > cswmax { cswmax = tmp }
 		csw[u] = tmp
@@ -1478,19 +1559,11 @@ ai_init_shared :: proc(st: ^Init_State) {
 	for u := 0; u < nu; u += 1 {
 		tmp: i32 = 0
 		for u2 := 0; u2 < nu; u2 += 1 {
-			if !econ_could_create(st, u, u2) { continue }
-			if ai_could_explore(st, u2) {
-				ew := ai_uprop(st, u2, "ai-explorer-worth")
-				if ew > 0 { tmp += ew }
-			}
+			if can_create[u * nu + u2] == 0 { continue }
+			if could_explore[u2] && explorer_arr[u2] > 0 { tmp += explorer_arr[u2] }
 			for u3 := 0; u3 < nu; u3 += 1 {
-				n := itable_get(st, "complete-occs-on-completion", u2, u3) / 100
-				n += ai_dice1_roll_min(itable_get(st, "alt-complete-occs-on-completion", u2, u3))
-				if n == 0 { continue }
-				if ai_could_explore(st, u3) {
-					ew := ai_uprop(st, u3, "ai-explorer-worth")
-					if ew > 0 { tmp += ew }
-				}
+				if nz[u2 * nu + u3] == 0 { continue }
+				if could_explore[u3] && explorer_arr[u3] > 0 { tmp += explorer_arr[u3] }
 			}
 		}
 		if tmp > eswmax { eswmax = tmp }
@@ -1506,27 +1579,13 @@ ai_init_shared :: proc(st: ^Init_State) {
 	for u := 0; u < nu; u += 1 {
 		tmp: i32 = 0
 		for u2 := 0; u2 < nu; u2 += 1 {
-			if !econ_could_create(st, u, u2) { continue }
-			if ai_could_damage_any(st, u2) {
-				ow := ai_uprop(st, u2, "zz-ow")
-				if ow > 0 { tmp += ow }
-			}
-			if ai_could_capture_any(st, u2) {
-				sw := ai_uprop(st, u2, "zz-sw")
-				if sw > 0 { tmp += sw }
-			}
+			if can_create[u * nu + u2] == 0 { continue }
+			if could_damage_any[u2] && ow_arr[u2] > 0 { tmp += ow_arr[u2] }
+			if could_capture_any[u2] && sw_arr[u2] > 0 { tmp += sw_arr[u2] }
 			for u3 := 0; u3 < nu; u3 += 1 {
-				n := itable_get(st, "complete-occs-on-completion", u2, u3) / 100
-				n += ai_dice1_roll_min(itable_get(st, "alt-complete-occs-on-completion", u2, u3))
-				if n == 0 { continue }
-				if ai_could_damage_any(st, u3) {
-					ow := ai_uprop(st, u3, "zz-ow")
-					if ow > 0 { tmp += ow }
-				}
-				if ai_could_capture_any(st, u3) {
-					sw := ai_uprop(st, u3, "zz-sw")
-					if sw > 0 { tmp += sw }
-				}
+				if nz[u2 * nu + u3] == 0 { continue }
+				if could_damage_any[u3] && ow_arr[u3] > 0 { tmp += ow_arr[u3] }
+				if could_capture_any[u3] && sw_arr[u3] > 0 { tmp += sw_arr[u3] }
 			}
 		}
 		if tmp > oswmax { oswmax = tmp }
@@ -1542,19 +1601,11 @@ ai_init_shared :: proc(st: ^Init_State) {
 	for u := 0; u < nu; u += 1 {
 		tmp: i32 = 0
 		for u2 := 0; u2 < nu; u2 += 1 {
-			if !econ_could_create(st, u, u2) { continue }
-			if ai_could_defend_against_any(st, u2) {
-				dw := ai_uprop(st, u2, "zz-dw")
-				if dw > 0 { tmp += dw }
-			}
+			if can_create[u * nu + u2] == 0 { continue }
+			if could_defend_any[u2] && dw_arr[u2] > 0 { tmp += dw_arr[u2] }
 			for u3 := 0; u3 < nu; u3 += 1 {
-				n := itable_get(st, "complete-occs-on-completion", u2, u3) / 100
-				n += ai_dice1_roll_min(itable_get(st, "alt-complete-occs-on-completion", u2, u3))
-				if n == 0 { continue }
-				if ai_could_defend_against_any(st, u3) {
-					dw := ai_uprop(st, u3, "zz-dw")
-					if dw > 0 { tmp += dw }
-				}
+				if nz[u2 * nu + u3] == 0 { continue }
+				if could_defend_any[u3] && dw_arr[u3] > 0 { tmp += dw_arr[u3] }
 			}
 		}
 		if tmp > dswmax { dswmax = tmp }
@@ -1565,47 +1616,47 @@ ai_init_shared :: proc(st: ^Init_State) {
 	}
 
 	// UU worths and normalize.
-	// Historical engine stores these in zz-basic-hit-worth/capture-worth and
-	// also uses internal uu_zz_bhw/bfw/bcw/btw caches.  We persist the four
-	// raw values in per-game scratch tables below for exact later use.
 	ai_uu_cache_clear(st)
+	uu_tidx := [4]int{itable_find(st, "zz-ai-bhw"), itable_find(st, "zz-ai-bfw"),
+		itable_find(st, "zz-ai-bcw"), itable_find(st, "zz-ai-btw")}
+	uu := make([][4]i32, nu * nu); defer delete(uu)
 	for u := 0; u < nu; u += 1 {
 		for u2 := 0; u2 < nu; u2 += 1 {
-			h := ai_basic_hit_worth(st, u, u2)
-			f := ai_basic_fire_worth(st, u, u2)
-			c := ai_basic_capture_worth(st, u, u2)
-			t := ai_basic_transport_worth(st, u, u2)
-			ai_uu_cache_set(st, u, u2, 0, h)
-			ai_uu_cache_set(st, u, u2, 1, f)
-			ai_uu_cache_set(st, u, u2, 2, c)
-			ai_uu_cache_set(st, u, u2, 3, t)
+			idx := u * nu + u2
+			uu[idx][0] = ai_basic_hit_worth(st, u, u2)
+			uu[idx][1] = ai_basic_fire_worth(st, u, u2)
+			uu[idx][2] = ai_basic_capture_worth(st, u, u2, max_acp[u])
+			uu[idx][3] = ai_basic_transport_worth(st, u, u2)
 		}
 	}
 	for kind := 0; kind < 4; kind += 1 {
 		worthmax: i32 = 0
-		for u := 0; u < nu; u += 1 {
-			for u2 := 0; u2 < nu; u2 += 1 {
-				v := ai_uu_cache_get(st, u, u2, kind)
-				if v > worthmax { worthmax = v }
-			}
+		for idx := 0; idx < nu * nu; idx += 1 {
+			if uu[idx][kind] > worthmax { worthmax = uu[idx][kind] }
 		}
+		for idx := 0; idx < nu * nu; idx += 1 {
+			uu[idx][kind] = ai_norm_pm(uu[idx][kind], worthmax, 10000)
+		}
+	}
+	for kind := 0; kind < 4; kind += 1 {
+		t := &st.tables[uu_tidx[kind]]
+		reserve(&t.values, nu * nu)
+		reserve(&t.vals, nu * nu)
 		for u := 0; u < nu; u += 1 {
 			for u2 := 0; u2 < nu; u2 += 1 {
-				v := ai_uu_cache_get(st, u, u2, kind)
-				ai_uu_cache_set(st, u, u2, kind, ai_norm_pm(v, worthmax, 10000))
+				key := itable_key(u, u2)
+				t.values[key] = i64(uu[u * nu + u2][kind])
+				t.vals[key] = I_Val{}
 			}
 		}
 	}
 	// Capture bhw_max for preferred_build_type.
 	st.ai_bhw_max = 0
-	for u := 0; u < nu; u += 1 {
-		for u2 := 0; u2 < nu; u2 += 1 {
-			v := ai_uu_cache_get(st, u, u2, 0)
-			if v > st.ai_bhw_max { st.ai_bhw_max = v }
-		}
+	for idx := 0; idx < nu * nu; idx += 1 {
+		v := uu[idx][0]
+		if v > st.ai_bhw_max { st.ai_bhw_max = v }
 	}
 }
-
 // ---- Per-game caches for zz-* UU worth tables ----
 // These are stored in dedicated tables to survive dumps/state naturally and
 // avoid adding fields to every call site.
@@ -1613,11 +1664,15 @@ ai_init_shared :: proc(st: ^Init_State) {
 ai_uu_cache_clear :: proc(st: ^Init_State) {
 	for name in ([]string{"zz-ai-bhw", "zz-ai-bfw", "zz-ai-bcw", "zz-ai-btw"}) {
 		if itable_find(st, name) < 0 {
+			owned_name := strings.clone(name)
 			append(&st.tables, I_Table{
-				name = strings.clone(name), c1 = 'U', c2 = 'U',
+				name = owned_name, c1 = 'U', c2 = 'U',
 				valtype = 0, dflt = 0, lo = 0, hi = 32767,
 				has_def = true, values = make(map[u64]i64), vals = make(map[u64]I_Val),
 			})
+			if _, exists := st.table_index[owned_name]; !exists {
+				st.table_index[owned_name] = len(st.tables) - 1
+			}
 		}
 	}
 }

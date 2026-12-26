@@ -481,11 +481,49 @@ Branch: `mercurius`
     dialog, isometric view; classic assets/palette preserved; desktop IME/DPI
     physical checks and Windows package smoke remain M16 release-gate items).
 
-## Next chunk
+- **M16 — Full corpus playthrough parity, performance, and release gate:**
+  - Added `mercurius/scripts/m16_corpus.py` / `m16-corpus.sh` full corpus lane
+    covering all 77 `lib/game.dir` modules and all 32 `test/*.g` cases:
+    every module and non-error test initialization snapshot matches the
+    untouched historical oracle; 64 modules and 23 tests match oracle two-turn
+    scripted full-state saves; native replay is byte-deterministic for every
+    case. Eight `error1`–`error8` tests fail cleanly with historical-style
+    diagnostics (rc=1) and `error9` matches full state.
+  - Classified 13 historical oracle-save limitations explicitly: 10 modules
+    crash in historical save escaping (`battle-test`, `battles`, `conquest`,
+    `kob-maru`, `korea-2006`, `opal`, `opal-heroes`, `valhalla`,
+    `valhalla-beach`, `wrath-khan`) and 3 terminate in the historical C++ path
+    (`anc-near-east`, `cil`, `civ2`); native initialization/playthrough
+    succeeds deterministically. Documented `test/all.g` historical reshape-OOB
+    nondeterminism (oracle applies default world-size 60x30 after smaller
+    allocation); native resizes safely and all non-OOB fields match via bounded
+    comparator.
+  - Added `mercurius/PARITY.md` per-capability evidence and
+    `mercurius/PERF.md` budgets/measurements; added
+    `m16_perf_check.py` guarding weak-machine performance (`ww2s-42` two-turn
+    AI 0.54 s / 16.9 MiB budget ≤5 s / ≤128 MiB; `opal` init 1.97 s budget
+    ≤5 s; UI 960x600 avg 7.85–9.16 ms, p95 8.08–9.68 ms, max 9.14–10.02 ms
+    budget avg ≤33 ms / p95 ≤45 ms / max ≤100 ms; M16 corpus lane 18.6 s).
+  - Optimized initialization hotspots in `ai_init_shared`/economy helpers
+    (`i_type_max_speed`, `econ_type_max_acp`, create/carry/support matrices,
+    dense UU worth cache storage): `opal` >180 s → <2 s and `korea-2006`
+    ~26 s → ~0.6 s while preserving oracle full-state parity.
+  - Integrated M16 corpus/performance checks into `mercurius/scripts/test.sh`
+    (M0–M16 lane) and added packed AppImage headless action (`run-script` move)
+    and large-module (`opal`) deterministic snapshot smoke plus docs shipment.
+    `out/Xconq-mercurius.AppImage` rebuilt and verified on the glibc 2.31
+    floor; `PARITY.md` records remaining manual UI/IME/DPI desktop sign-off,
+    Windows package smoke deferral, and internet-facing TLS deployment notes.
 
-Begin M16 full corpus playthrough parity, performance, and release gate:
-extend traces from initialization to scripted playthroughs across all
-`lib/game.dir` modules and `test/*.g`; close residual mismatches; update
-`PARITY.md` per-capability evidence; record performance/memory/frame budgets on
-weak machines; verify Linux/Windows packages/assets/licenses/launch smoke and
-remaining manual UI/network/platform checks.
+## Release notes and remaining manual checks
+
+- M0–M16 automated verification passes (`mercurius/scripts/test.sh`), M16
+  corpus parity lane passes with classified oracle limitations, performance
+  budgets pass, and Linux AppImage launch/UI/network/design/headless smoke
+  passes on the glibc 2.31 floor (`out/Xconq-mercurius.AppImage`; final
+  size/SHA-256 recorded in packaging output and release metadata).
+- Manual physical-desktop IME/DPI/visual sign-off remains tracked in
+  `mercurius/PARITY.md` and `M15-UI-REVIEW.md`.
+- Windows packaging remains deferred by explicit user decision; portability
+  guard confirms Odin sources retain Windows target and avoid OS-excluding
+  constructs.

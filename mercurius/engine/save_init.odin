@@ -410,6 +410,10 @@ save_init_state_r :: proc(sd: ^Save_Decoder) -> Init_State {
 	n = save_count(sd, 1)
 	st.tables = make([dynamic]I_Table, 0, n)
 	for i := 0; i < n && sd.d.ok; i += 1 { append(&st.tables, save_table_r(sd)) }
+	st.table_index = make(map[string]int)
+	for t, i in st.tables {
+		if _, exists := st.table_index[t.name]; !exists { st.table_index[t.name] = i }
+	}
 	st.area = save_area_r(sd)
 	st.terrain_cells = save_i8_slice_r(sd)
 	st.elev_def = save_bool_r(sd)
@@ -559,6 +563,7 @@ save_init_state_r :: proc(sd: ^Save_Decoder) -> Init_State {
 	st.score_we_have_a_winner = save_bool_r(sd)
 	st.num_sides_originally = int(d_i64(&sd.d))
 	st.endofgame = save_bool_r(sd); st.gameinited = save_bool_r(sd)
+	st.beforestart = !st.gameinited
 	st.suppress_reactions = save_bool_r(sd)
 	if !sd.d.ok {
 		init_state_destroy(&st)

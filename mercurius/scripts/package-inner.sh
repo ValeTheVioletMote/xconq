@@ -55,6 +55,7 @@ cp "$src"/sounds/* "$appdir/usr/share/xconq/sounds/" 2>/dev/null || true
 
 cp "$src/COPYING" "$src/COPYING.txt" "$src/MERCURIUS-PLAN.md" \
   "$src/mercurius/README.md" "$src/mercurius/STATUS.md" \
+  "$src/mercurius/PARITY.md" "$src/mercurius/PERF.md" \
   "$appdir/usr/share/doc/mercurius/"
 
 # Bundle the full non-glibc dynamic library closure recursively. glibc core
@@ -287,6 +288,22 @@ env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 15 \
   "$packed_extract/squashfs-root/AppRun" --cli \
   imf-inspect "$packed_extract/squashfs-root/usr/share/xconq/lib/ancient.imf" \
   | grep -q 'images=92 .* valid=1'
+
+# M16 headless action and large-module determinism smoke from the extracted AppImage.
+printf '(1 1 move 10 8 0)\n(1 1 fin)\n' > /tmp/mercurius-packed-m16.s
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli run-script --module duel \
+  --seed 12345 --script /tmp/mercurius-packed-m16.s \
+  > /tmp/mercurius-packed-m16-action.txt 2>&1
+grep -q 'action-done' /tmp/mercurius-packed-m16-action.txt
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli state-snapshot --module opal \
+  --seed 12345 > /tmp/mercurius-packed-opal-a.snap
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli state-snapshot --module opal \
+  --seed 12345 > /tmp/mercurius-packed-opal-b.snap
+cmp /tmp/mercurius-packed-opal-a.snap /tmp/mercurius-packed-opal-b.snap
+grep -q '^unit 1 ' /tmp/mercurius-packed-opal-a.snap
 rm -rf "$packed_extract"
 
 echo "== Verifying packed AppImage runtime GLIBC floor =="

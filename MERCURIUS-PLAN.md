@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 Branch: `mercurius` (created from `remaster` at `2a6674d`)
-Status: **implementation in progress; M0–M13 complete and verified on branch `mercurius`**
+Status: **M0–M16 complete and verified on branch `mercurius` (Linux package smoke; Windows packaging deferred per explicit decision; physical desktop manual IME/DPI/visual sign-off tracked in `mercurius/PARITY.md`)**
 
 ## 1. Goal and constraints
 
@@ -373,7 +373,7 @@ alive before rules grow sideways.
   unchanged.
 
 ### M16 — Full corpus playthrough parity, performance, and release gate
-- **Status:** `[ ]` **Depends:** M0–M15
+- **Status:** `[x]` **Depends:** M0–M15
 - **Work:** Extend traces from initialization to scripted playthroughs across
   all `lib/game.dir` modules and `test/*.g`; close/review residual mismatches;
   update `PARITY.md` with per-capability evidence; record performance/memory/

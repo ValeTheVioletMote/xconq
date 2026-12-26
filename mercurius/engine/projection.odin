@@ -490,6 +490,7 @@ side_projection_snapshot_from_state :: proc(st: ^Init_State, side_id: i32) -> (s
 
 side_projection_init_snapshot :: proc(lib_root, module: string, side_id: i32, seed: u64) -> (string, string) {
 	st := init_state_new(seed)
+	st.quiet_notices = true
 	defer init_state_destroy(&st)
 	err := init_run(&st, lib_root, module, seed, nil)
 	if err != "" { return "", err }
@@ -500,6 +501,7 @@ side_projection_init_snapshot :: proc(lib_root, module: string, side_id: i32, se
 
 side_projection_game_snapshot :: proc(lib_root, game_path: string, side_id: i32, seed: u64) -> (string, string) {
 	st := init_state_new(seed)
+	st.quiet_notices = true
 	defer init_state_destroy(&st)
 	err := init_run_game_file(&st, lib_root, game_path, seed)
 	if err != "" { return "", err }

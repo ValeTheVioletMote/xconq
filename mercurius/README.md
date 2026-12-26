@@ -44,7 +44,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M15 responsive new-game setup UI (Esc closes
+The AppImage opens the Mercurius M16 responsive new-game setup UI (Esc closes
 dialogs/clears selection or quits; F1 opens help; pass `--module duel` to launch
 a game directly). `--cli` dispatches the bundled headless CLI:
 
@@ -81,13 +81,14 @@ out/mercurius/bin/xconq export-xcq --module duel --out FILE [--load-save FILE] [
 out/mercurius/bin/xconq design-edit (--module M | --game FILE | --load-save FILE) [--script FILE] [--eval FORM] [--import-map FILE] [--export-map FILE] [--save-out FILE] [--save-root DIR] [--dump-full]
 out/mercurius/bin/xconq ui-script [--lib DIR] [--save-root DIR] [--script FILE | --eval LINE]
 out/mercurius/bin/xconq ui-snapshot [--lib DIR] --module NAME --out FILE.ppm [--size WxH] [--start] [--menu ACTION ...]
+out/mercurius/bin/xconq ui-benchmark [--lib DIR] --module NAME [--start] [--frames N]
 out/mercurius/bin/xconq gdl-inspect FILE [--canonical] [--out FILE] [--root DIR]
 out/mercurius/bin/xconq imf-inspect FILE [--canonical] [--out FILE] [--root DIR]
 out/mercurius/bin/xconq imf-convert FILE [--out FILE] [--root DIR]
 out/mercurius/bin/xconq --server --module duel --port N [--bind HOST] [--auth-token T] [--host-token T] [--max-frame N] [--rate-limit N] [--max-clients N] [--max-requests N]
 out/mercurius/bin/xconq client --host HOST --port N [--auth-token T] [--host-token T] [--name NAME] [--side ID] [--resume TOKEN] [--script FILE] [--command LINE] [--snapshot] [--delta-since N --base-snapshot FILE] [--shutdown]
 out/mercurius/bin/xconq state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
-out/mercurius/bin/xconq state-snapshot --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
+out/mercurius/bin/xconq state-snapshot (--module NAME | --game PATH) [--seed N] [--side SIDE]
 out/mercurius/bin/xconq query-action --module duel --actor 1 --action none
 out/mercurius/bin/xconq query-unit --module duel --unit 1 [--viewer-side SIDE]
 out/mercurius/bin/xconq query-plan --module duel --unit 1
@@ -140,7 +141,7 @@ action flows, save/load dialogs, command prompt, and an optional isometric
 billboard view (upright classic sprites; classic top-down remains default).
 `ui-script` drives deterministic headless UI events/actions and `ui-snapshot`
 writes reviewed PPM screenshots; the same UI controller is used by the SDL3
-shell. `mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes.
+shell. `mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes; `mercurius/PARITY.md` records M16 per-capability evidence and `mercurius/PERF.md` records measured weak-machine budgets.
 
 ## Design/authoring API and GDL/IMF tools
 

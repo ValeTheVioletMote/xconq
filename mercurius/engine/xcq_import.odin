@@ -800,6 +800,7 @@ xcq_import_forms :: proc(forms: []I_Val) -> (Init_State, string) {
 	st.view_sim.suppress_see_cell = false
 	st.view_sim.suppress_see_wakeup = false
 	st.gameinited = true
+	st.beforestart = false
 	st.history_started = len(st.hist_events) > 0
 	// Recreate local AI runtime state for AI-controlled sides if the save
 	// carries an mplayer snapshot or AI player type.

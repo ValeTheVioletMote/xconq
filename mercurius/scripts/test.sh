@@ -1,7 +1,7 @@
 #!/bin/bash
-# M0-M15 verification lane: build Odin app, run package tests, inventory golden,
-# historical oracle init/trace/full-state goldens, AI parity lanes, and the SDL3
-# headless/X11 platform spike.
+# M0-M16 verification lane: build Odin app, run package tests, inventory golden,
+# historical oracle init/trace/full-state goldens, AI/corpus parity lanes,
+# performance budgets, and the SDL3 headless/X11 platform spike.
 set -euo pipefail
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -919,6 +919,15 @@ if cmp -s "$tmp/m15_gold_game.ppm" "$tmp/m15_gold_iso.ppm"; then
   exit 1
 fi
 
+echo "== M16 full corpus playthrough parity, determinism, and performance budgets =="
+m16_out="$tmp/m16_corpus_lane.txt"
+"$script_dir/m16-corpus.sh" > "$m16_out"
+cat "$m16_out"
+grep -q 'M16 modules: 77 total, init MATCH all, 64 full-state MATCH, 13 known oracle-save limitations' "$m16_out"
+grep -q 'M16 tests: 32 total, 23 full-state MATCH, 1 documented reshape-OOB exception, 8 expected init errors' "$m16_out"
+grep -q 'OK: M16 corpus parity lane passed' "$m16_out"
+python3 "$script_dir/m16_perf_check.py" --bin "$bin"
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -947,4 +956,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M15 verification lane passed"
+echo "OK: Mercurius M0-M16 verification lane passed"

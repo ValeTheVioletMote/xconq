@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 import "mercurius:engine"
 import "mercurius:gdl"
@@ -45,6 +46,7 @@ usage :: proc() {
 	fmt.println("  xconq query-cell --module NAME --x N --y N [--viewer-side ID] [--seed N]")
 	fmt.println("  xconq ui-script [--lib DIR] [--save-root DIR] [--script FILE | --eval LINE]")
 	fmt.println("  xconq ui-snapshot [--lib DIR] --module NAME --out FILE.ppm [--size WxH] [--start] [--menu ACTION ...]")
+	fmt.println("  xconq ui-benchmark [--lib DIR] --module NAME [--start] [--frames N]")
 }
 
 repo_default :: proc() -> string {
@@ -588,6 +590,7 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 	has_side := false
 	game_path := ""
 	has_game := false
+	seed: u64 = 12345
 	for i := 2; i < len(args); i += 1 {
 		switch args[i] {
 		case "--lib":
@@ -603,6 +606,12 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 			value, ok := next_flag_value(args, &i, args[i])
 			if !ok { return 2 }
 			game_path = value; has_game = true
+		case "--seed":
+			value, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			parsed, parsed_ok := strconv.parse_u64(value)
+			if !parsed_ok { fmt.eprintf("bad --seed value %q\n", value); return 2 }
+			seed = parsed
 		case "--side":
 			value, ok := next_flag_value(args, &i, args[i])
 			if !ok { return 2 }
@@ -614,13 +623,13 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 			return 2
 		}
 	}
-	if !has_module && !has_game {
-		fmt.eprintln("state-snapshot requires --module NAME or --game PATH")
+	if has_module == has_game {
+		fmt.eprintln("state-snapshot requires exactly one of --module NAME or --game PATH")
 		return 2
 	}
 	if has_side {
 		snap, serr: string
-		if has_game { snap, serr = engine.side_projection_game_snapshot(lib_dir, game_path, side_id, 12345) }
+		if has_game { snap, serr = engine.side_projection_game_snapshot(lib_dir, game_path, side_id, seed) }
 		else { snap, serr = engine.side_projection_init_snapshot(lib_dir, module, side_id, 12345) }
 		if serr != "" {
 			fmt.eprintf("state build error: %s\n", serr)
@@ -630,7 +639,13 @@ cmd_state_snapshot :: proc(args: []string) -> int {
 		fmt.print(snap)
 		return 0
 	}
-	state, serr := engine.initialize_module_state(lib_dir, module, 12345, nil)
+	state: engine.Game_State
+	serr: string
+	if has_game {
+		state, serr = engine.initialize_game_state(lib_dir, game_path, seed, nil)
+	} else {
+		state, serr = engine.initialize_module_state(lib_dir, module, seed, nil)
+	}
 	defer engine.state_destroy(&state)
 	if serr != "" {
 		fmt.eprintf("state build error: %s\n", serr)
@@ -3011,6 +3026,69 @@ cmd_ui_snapshot :: proc(args: []string) -> int {
 }
 
 
+cmd_ui_benchmark :: proc(args: []string) -> int {
+	lib_root := default_lib_root()
+	module := ""
+	start := false
+	frames := 30
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			lib_root = v
+		case "--module":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			module = v
+		case "--start": start = true
+		case "--frames":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			n, nok := strconv.parse_int(v)
+			if !nok || n < 1 || n > 10000 { fmt.eprintf("bad --frames value %q\n", v); return 2 }
+			frames = n
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i]); return 2
+		}
+	}
+	if len(module) == 0 { fmt.eprintln("ui-benchmark requires --module NAME"); return 2 }
+	app, aerr := ui.ui_app_new(lib_root, ".")
+	if aerr != "" { fmt.eprintf("UI init error: %s\n", aerr); return 1 }
+	defer ui.ui_app_destroy(&app)
+	sel := ui.setup_select(&app.setup, module)
+	if sel != "" { fmt.eprintf("module select error: %s\n", sel); return 1 }
+	ui.app_reload_preview(&app)
+	if start {
+		if !ui.app_start_game(&app, 12345) { fmt.eprintf("start error: %s\n", app.game.status); return 1 }
+	}
+	fb, ferr := ui.framebuffer_create(960, 600)
+	if ferr != "" { fmt.eprintf("framebuffer error: %s\n", ferr); return 1 }
+	defer ui.framebuffer_destroy(&fb)
+	durations := make([]f64, frames)
+	defer delete(durations)
+	total_ms: f64 = 0
+	max_ms: f64 = 0
+	for i := 0; i < frames; i += 1 {
+		t0 := time.tick_now()
+		ui.ui_app_draw(&app, &fb)
+		ms := f64(time.duration_milliseconds(time.tick_since(t0)))
+		durations[i] = ms
+		total_ms += ms
+		if ms > max_ms { max_ms = ms }
+	}
+	// Deterministic sample sort for a simple 95th percentile budget metric.
+	for i := 1; i < len(durations); i += 1 {
+		j := i
+		for j > 0 && durations[j - 1] > durations[j] {
+			durations[j - 1], durations[j] = durations[j], durations[j - 1]
+			j -= 1
+		}
+	}
+	p95 := durations[(len(durations) * 95 + 99) / 100 - 1] if len(durations) > 0 else 0
+	avg := total_ms / f64(frames)
+	fmt.printf("ui-benchmark module=%s screen=%s frames=%d avg_ms=%.3f p95_ms=%.3f max_ms=%.3f\n",
+		module, app.screen == .Game ? "game" : "setup", frames, avg, p95, max_ms)
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -3077,6 +3155,8 @@ main :: proc() {
 		code = cmd_ui_script(args)
 	case "ui-snapshot":
 		code = cmd_ui_snapshot(args)
+	case "ui-benchmark":
+		code = cmd_ui_benchmark(args)
 	case "help", "--help", "-h":
 		usage()
 		code = 0

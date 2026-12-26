@@ -629,6 +629,7 @@ Init_State :: struct {
 	ai_could_attack_any_first_u: int,
 	ai_game_class: i32,
 	allow_default_ai: bool,
+	table_index: map[string]int,
 	ai_bhw_max: i32,
 	// Runtime cache equivalent to C area.landsea_regions (computed after
 	// map generation and never invalidated by later terrain changes).
@@ -752,6 +753,8 @@ Init_State :: struct {
 	num_sides_originally: int,
 	endofgame: bool,
 	gameinited: bool,
+	beforestart: bool,
+	quiet_notices: bool,
 	suppress_reactions: bool,
 }
 
@@ -980,9 +983,7 @@ init_globals_set_lisp :: proc(st: ^Init_State, name: string, v: I_Val) {
 }
 
 itable_find :: proc(st: ^Init_State, name: string) -> int {
-	for t, i in st.tables {
-		if t.name == name { return i }
-	}
+	if idx, ok := st.table_index[name]; ok { return idx }
 	return -1
 }
 
@@ -990,8 +991,9 @@ itable_ensure_from_defs :: proc(st: ^Init_State, name: string) {
 	if itable_find(st, name) >= 0 { return }
 	for def in gdl.TABLE_DEFS {
 		if def.name == name {
+			owned_name := strings.clone(name)
 			append(&st.tables, I_Table{
-				name = strings.clone(name),
+				name = owned_name,
 				c1 = def.c1,
 				c2 = def.c2,
 				valtype = def.valtype,
@@ -1002,6 +1004,9 @@ itable_ensure_from_defs :: proc(st: ^Init_State, name: string) {
 				values = make(map[u64]i64),
 				vals = make(map[u64]I_Val),
 			})
+			if _, exists := st.table_index[owned_name]; !exists {
+				st.table_index[owned_name] = len(st.tables) - 1
+			}
 			return
 		}
 	}
@@ -2038,6 +2043,7 @@ init_state_destroy :: proc(st: ^Init_State) {
 	}
 	delete(st.globals.lisps)
 	delete(st.globals.ints)
+	delete(st.table_index)
 	for &t in st.tables { init_table_destroy(&t) }
 	delete(st.tables)
 	if len(st.area.image_name) > 0 { delete(st.area.image_name) }
@@ -2151,6 +2157,7 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		rng_state = i64(seed) % 100000,
 		env = make([dynamic]I_Env_Binding),
 		tables = make([dynamic]I_Table),
+		table_index = make(map[string]int),
 		terrain_cells = make([dynamic]i8),
 		elevations = make([dynamic]i16),
 		people = make([dynamic]i8),
@@ -2219,6 +2226,8 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		num_sides_originally = 0,
 		endofgame = false,
 		gameinited = false,
+		beforestart = true,
+		quiet_notices = false,
 		suppress_reactions = false,
 		root_dir = strings.clone(""),
 		loaded_modules = make([dynamic]string),
@@ -3010,9 +3019,117 @@ init_add_properties :: proc(st: ^Init_State, items: []I_Val) {
 	}
 }
 
+i_resize_grid_i8 :: proc(arr: ^[dynamic]i8, old_w, old_h, new_w, new_h: int) {
+	if len(arr^) == 0 { return }
+	new_n := new_w * new_h
+	if new_n < 0 { new_n = 0 }
+	out := make([dynamic]i8, new_n)
+	if old_w > 0 && old_h > 0 && len(arr^) >= old_w * old_h {
+		for y := 0; y < min(old_h, new_h); y += 1 {
+			for x := 0; x < min(old_w, new_w); x += 1 {
+				out[y * new_w + x] = arr^[y * old_w + x]
+			}
+		}
+	}
+	delete(arr^)
+	arr^ = out
+}
+
+i_resize_grid_i16 :: proc(arr: ^[dynamic]i16, old_w, old_h, new_w, new_h: int) {
+	if len(arr^) == 0 { return }
+	new_n := new_w * new_h
+	if new_n < 0 { new_n = 0 }
+	out := make([dynamic]i16, new_n)
+	if old_w > 0 && old_h > 0 && len(arr^) >= old_w * old_h {
+		for y := 0; y < min(old_h, new_h); y += 1 {
+			for x := 0; x < min(old_w, new_w); x += 1 {
+				out[y * new_w + x] = arr^[y * old_w + x]
+			}
+		}
+	}
+	delete(arr^)
+	arr^ = out
+}
+
+i_resize_grid_i32 :: proc(arr: ^[dynamic]i32, old_w, old_h, new_w, new_h: int) {
+	if len(arr^) == 0 { return }
+	new_n := new_w * new_h
+	if new_n < 0 { new_n = 0 }
+	out := make([dynamic]i32, new_n)
+	if old_w > 0 && old_h > 0 && len(arr^) >= old_w * old_h {
+		for y := 0; y < min(old_h, new_h); y += 1 {
+			for x := 0; x < min(old_w, new_w); x += 1 {
+				out[y * new_w + x] = arr^[y * old_w + x]
+			}
+		}
+	}
+	delete(arr^)
+	arr^ = out
+}
+
+i_resize_grid_i64 :: proc(arr: ^[dynamic]i64, old_w, old_h, new_w, new_h: int) {
+	if len(arr^) == 0 { return }
+	new_n := new_w * new_h
+	if new_n < 0 { new_n = 0 }
+	out := make([dynamic]i64, new_n)
+	if old_w > 0 && old_h > 0 && len(arr^) >= old_w * old_h {
+		for y := 0; y < min(old_h, new_h); y += 1 {
+			for x := 0; x < min(old_w, new_w); x += 1 {
+				out[y * new_w + x] = arr^[y * old_w + x]
+			}
+		}
+	}
+	delete(arr^)
+	arr^ = out
+}
+
+i_resize_area_layers :: proc(st: ^Init_State, old_w, old_h, new_w, new_h: int) {
+	if old_w == new_w && old_h == new_h { return }
+	i_resize_grid_i8(&st.terrain_cells, old_w, old_h, new_w, new_h)
+	i_resize_grid_i8(&st.people, old_w, old_h, new_w, new_h)
+	i_resize_grid_i8(&st.control, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.elevations, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.feature_cells, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.temperatures, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.clouds, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.cloud_bottoms, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.cloud_heights, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.winds, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.users, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.tmp1, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.tmp2, old_w, old_h, new_w, new_h)
+	i_resize_grid_i16(&st.tmp3, old_w, old_h, new_w, new_h)
+	i_resize_grid_i32(&st.cell_top, old_w, old_h, new_w, new_h)
+	for &row in st.aux { i_resize_grid_i8(&row, old_w, old_h, new_w, new_h) }
+	for &row in st.material_cells { i_resize_grid_i64(&row, old_w, old_h, new_w, new_h) }
+	for &side in st.sides {
+		i_resize_grid_i16(&side.terrain_view_vals, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.terrain_view_dates, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.tempview, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.tempview_date, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.cloudview, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.cloudbottomview, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.cloudheightview, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.cloudview_date, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.windview, old_w, old_h, new_w, new_h)
+		i_resize_grid_i16(&side.windview_date, old_w, old_h, new_w, new_h)
+		for &row in side.auxterrview { i_resize_grid_i16(&row, old_w, old_h, new_w, new_h) }
+		for &row in side.materialview { i_resize_grid_i16(&row, old_w, old_h, new_w, new_h) }
+		for &row in side.materialview_dates { i_resize_grid_i16(&row, old_w, old_h, new_w, new_h) }
+	}
+	if st.view_sim.active {
+		for &row in st.view_sim.cover { i_resize_grid_i16(&row, old_w, old_h, new_w, new_h) }
+	}
+}
+
 init_set_area_shape :: proc(st: ^Init_State, width, height: i32) -> bool {
 	if width < 3 || height < 3 { return false }
 	if width != st.area.world_circumference && width * 2 < height { return false }
+	old_w := int(max(st.area.width, 0))
+	old_h := int(max(st.area.height, 0))
+	if old_w != int(width) || old_h != int(height) {
+		i_resize_area_layers(st, old_w, old_h, int(width), int(height))
+	}
 	st.area.width = width
 	st.area.height = height
 	st.area.halfwidth = width / 2
@@ -3022,9 +3139,10 @@ init_set_area_shape :: proc(st: ^Init_State, width, height: i32) -> bool {
 	st.area.numcells = width * height
 	if !st.area.xwrap { st.area.numcells = (st.area.numcells * 3) / 4 }
 	n := int(max(width, 0)) * int(max(height, 0))
-	// resize cell_top preserving old? Ferrugo vec.resize(n, None) truncates/extends.
-	resize(&st.cell_top, n)
-	for i := 0; i < n; i += 1 { st.cell_top[i] = 0 }
+	if len(st.cell_top) != n {
+		if len(st.cell_top) == 0 { st.cell_top = make([dynamic]i32) }
+		resize(&st.cell_top, n)
+	}
 	return true
 }
 
@@ -3524,11 +3642,14 @@ init_gen_from_rule :: proc(st: ^Init_State, rule: I_Val, rules: []I_Val, depth: 
 					init_gen_from_rule(st, sub, rules, depth + 1, out)
 				}
 			}
-		} else {
+		} else if rule.list[0].kind == .Text {
 			for sub in rule.list {
 				init_gen_from_rule(st, sub, rules, depth + 1, out)
 			}
 		}
+		// A list whose first element is neither symbol nor string is an
+		// invalid grammar rule in the historical interpreter: warn and
+		// emit nothing.
 	}
 }
 
@@ -4115,6 +4236,11 @@ init_side_fill :: proc(st: ^Init_State, si: int, props: I_Val) {
 			if has_str {
 				if len(st.sides[si].longname) > 0 { delete(st.sides[si].longname) }
 				st.sides[si].longname = strings.clone(strval)
+			}
+		case "short-name":
+			if has_str {
+				if len(st.sides[si].shortname) > 0 { delete(st.sides[si].shortname) }
+				st.sides[si].shortname = strings.clone(strval)
 			}
 		case "noun":
 			if has_str {
@@ -9899,6 +10025,55 @@ init_run_game_file :: proc(st: ^Init_State, lib_root, game_path: string, seed: u
 	return init_run_loaded(st, &res, seed)
 }
 
+i_side_has_units :: proc(st: ^Init_State, si: int) -> bool {
+	if si < 0 || si >= len(st.side_lists) { return false }
+	for s32 in st.side_lists[si] {
+		slot := int(s32)
+		if slot >= 0 && slot < len(st.units) && st.units[slot].used && st.units[slot].alive {
+			return true
+		}
+	}
+	return false
+}
+
+i_side_display_has_units :: proc(st: ^Init_State) -> bool {
+	for si := 0; si < len(st.sides); si += 1 {
+		if sc_side_has_display(st, si) && i_side_has_units(st, si) { return true }
+	}
+	return false
+}
+
+i_validate_game :: proc(st: ^Init_State) -> string {
+	if len(st.units_def.rows) == 0 { return "no unit types defined" }
+	if len(st.terrain.rows) == 0 { return "no terrain types defined" }
+	for u := 0; u < len(st.units_def.rows); u += 1 {
+		if i_u_prop_int(st, u, "available") != 1 {
+			return fmt.aprintf("unit type %d must always be available", u)
+		}
+		if i_u_prop_int(st, u, "cp") < 0 {
+			return fmt.aprintf("unit type %d has nonpositive cp", u)
+		}
+		if i_u_prop_int(st, u, "hp-max") <= 0 {
+			return fmt.aprintf("unit type %d has nonpositive hp", u)
+		}
+		if i_u_prop_int(st, u, "wrecked-type") == i64(u) {
+			return fmt.aprintf("unit type %d wrecks to same type.", u)
+		}
+	}
+	cell_types := 0
+	for t := 0; t < len(st.terrain.rows); t += 1 {
+		if i_t_prop_int(st, t, "subtype") == 0 { cell_types += 1 }
+	}
+	if cell_types == 0 { return "no terrain type has been allowed for cells" }
+	real_sides := 0
+	for sd in st.sides { if sd.id > 0 { real_sides += 1 } }
+	sides_max := int(init_globals_get_int(st, "sides-max"))
+	if real_sides > sides_max {
+		return fmt.aprintf("Cannot have more than %d sides total!", sides_max)
+	}
+	return ""
+}
+
 init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> string {
 	if len(res.diagnostics) > 0 {
 		// still process forms; diagnostics kept by caller if needed
@@ -9913,6 +10088,21 @@ init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> s
 		ival_destroy(&v)
 		fi += 1
 	}
+	if verr := i_validate_game(st); verr != "" { return verr }
+	// Historical set_players_from_options honors -noai by clearing every
+	// player AI type after the module/player forms have been read.
+	if !st.allow_default_ai {
+		for &pl in st.players {
+			if len(pl.aitypename) > 0 { delete(pl.aitypename) }
+			pl.aitypename = strings.clone("")
+		}
+	}
+	// Historical module loading reseeds the generator when random-state >= 0.
+	rs := init_globals_get_int(st, "random-state")
+	if rs >= 0 {
+		val := rs if rs >= 0 else -rs
+		st.rng_state = val % 100000
+	}
 	i_sim_prepare_previews(st)
 	i_patch_object_references(st)
 	i_make_trial_assignments(st)
@@ -9925,20 +10115,26 @@ init_run_loaded :: proc(st: ^Init_State, res: ^Init_Load_Result, seed: u64) -> s
 	ph_history_start(st)
 	ai_init_shared(st)
 	ph_compute_ai_snapshots(st)
-	// run_game(0) test_for_game_start records game-started at turn 0.
-	ph_record_event_n(st, 4, -1, nil)
+	// run_game(0): historically the game only starts if some displayed side
+	// owns at least one unit (test_for_game_start).
 	st.gameinited = true
-	// run_game(0) enters the first turn start before the interactive loop.
-	i_run_turn_start(st)
-	// update_research_display / test_for_game_end happen at the end of turn
-	// start in historical run_game; post-event scorekeepers run at run_game's
-	// return path (e.g. game-started event with when after-event).
-	if !st.endofgame { sc_test_for_game_end(st) }
-	if !st.endofgame {
-		st.ai_need_init_turn = true
-		st.ai_need_planning = true
+	if i_side_display_has_units(st) {
+		st.beforestart = false
+		ph_record_event_n(st, 4, -1, nil)
+		// run_game(0) enters the first turn start before the interactive loop.
+		i_run_turn_start(st)
+		// update_research_display / test_for_game_end happen at the end of turn
+		// start in historical run_game; post-event scorekeepers run at run_game's
+		// return path (e.g. game-started event with when after-event).
+		if !st.endofgame { sc_test_for_game_end(st) }
+		if !st.endofgame {
+			st.ai_need_init_turn = true
+			st.ai_need_planning = true
+		}
+		if st.need_post_event_scores { sc_check_post_event_scores(st) }
+	} else {
+		st.beforestart = true
 	}
-	if st.need_post_event_scores { sc_check_post_event_scores(st) }
 	st.globals.ints["zz-run-serial-number"] = init_globals_get_int(st, "zz-run-serial-number") + 1
 	return ""
 }
@@ -10495,7 +10691,18 @@ init_state_to_game_state :: proc(st: ^Init_State) -> Game_State {
 
 initialize_module_state :: proc(lib_root, module: string, seed: u64, variants: []string) -> (Game_State, string) {
 	st := init_state_new(seed)
+	st.quiet_notices = true
 	err := init_run(&st, lib_root, module, seed, variants)
+	gs := init_state_to_game_state(&st)
+	init_state_destroy(&st)
+	return gs, err
+}
+
+initialize_game_state :: proc(lib_root, game_path: string, seed: u64, variants: []string) -> (Game_State, string) {
+	_ = variants
+	st := init_state_new(seed)
+	st.quiet_notices = true
+	err := init_run_game_file(&st, lib_root, game_path, seed)
 	gs := init_state_to_game_state(&st)
 	init_state_destroy(&st)
 	return gs, err

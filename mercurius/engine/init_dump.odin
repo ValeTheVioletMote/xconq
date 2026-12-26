@@ -58,45 +58,7 @@ dump_ival :: proc(st: ^Init_State, b: ^strings.Builder, v: I_Val) {
 }
 
 dump_hevt_name :: proc(t: i32) -> string {
-	switch t {
-	case 0: return "zz-undefined"
-	case 1: return "zz-log-head"
-	case 2: return "log-started"
-	case 3: return "log-ended"
-	case 4: return "game-started"
-	case 5: return "game-saved"
-	case 6: return "game-restarted"
-	case 7: return "game-ended"
-	case 8: return "side-joined"
-	case 9: return "side-lost"
-	case 10: return "side-withdrew"
-	case 11: return "side-won"
-	case 12: return "unit-created"
-	case 13: return "unit-completed"
-	case 14: return "unit-moved"
-	case 15: return "unit-assaulted"
-	case 16: return "unit-damaged"
-	case 17: return "unit-captured"
-	case 18: return "unit-acquired"
-	case 19: return "unit-revolted"
-	case 20: return "unit-surrendered"
-	case 21: return "unit-killed"
-	case 22: return "unit-wrecked"
-	case 23: return "unit-died-in-accident"
-	case 24: return "unit-wrecked-in-accident"
-	case 25: return "unit-vanished"
-	case 26: return "unit-garrisoned"
-	case 27: return "unit-disbanded"
-	case 28: return "unit-starved"
-	case 29: return "unit-died-from-temperature"
-	case 30: return "unit-died-from-attrition"
-	case 31: return "unit-wrecked-from-attrition"
-	case 32: return "unit-merged"
-	case 33: return "unit-left-world"
-	case 34: return "unit-type-changed"
-	case 35: return "unit-name-changed"
-	}
-	return "unknown"
+	return gdl.hevt_name(t)
 }
 
 dump_side_value_list :: proc(b: ^strings.Builder, name: string, vals: []i32) {
@@ -719,6 +681,7 @@ dump_full_state :: proc(st: ^Init_State) -> string {
 
 init_state_full_dump :: proc(lib_root, module: string, seed: u64, variants: []string) -> (string, string) {
 	st := init_state_new(seed)
+	st.quiet_notices = true
 	defer init_state_destroy(&st)
 	err := init_run(&st, lib_root, module, seed, variants)
 	if err != "" { return "", err }

@@ -260,10 +260,9 @@ econ_type_can_occupy_terrain :: proc(st: ^Init_State, u, t: int) -> bool {
 	return false
 }
 
-econ_type_can_have_enough_mp :: proc(st: ^Init_State, u: int, mp_in: i32) -> bool {
+econ_type_can_have_enough_mp_speed :: proc(st: ^Init_State, u: int, mp_in, speed: i32) -> bool {
 	mp := mp_in - i32(i_u_prop_int(st, u, "free-mp"))
 	if mp < 0 { mp = 0 }
-	speed := i_type_max_speed(st, u)
 	if speed != 0 {
 		acpcost := (mp * 100) / speed
 		acpcost = max(acpcost, i32(i_u_prop_int(st, u, "acp-to-move")))
@@ -273,9 +272,17 @@ econ_type_can_have_enough_mp :: proc(st: ^Init_State, u: int, mp_in: i32) -> boo
 	return false
 }
 
-econ_type_can_move_in_terrain :: proc(st: ^Init_State, u, t: int) -> bool {
+econ_type_can_have_enough_mp :: proc(st: ^Init_State, u: int, mp_in: i32) -> bool {
+	return econ_type_can_have_enough_mp_speed(st, u, mp_in, i_type_max_speed(st, u))
+}
+
+econ_type_can_move_in_terrain_speed :: proc(st: ^Init_State, u, t: int, speed: i32) -> bool {
 	mpcost := itable_get(st, "mp-to-enter-terrain", u, t) + itable_get(st, "mp-to-leave-terrain", u, t)
-	return econ_type_can_have_enough_mp(st, u, mpcost)
+	return econ_type_can_have_enough_mp_speed(st, u, mpcost, speed)
+}
+
+econ_type_can_move_in_terrain :: proc(st: ^Init_State, u, t: int) -> bool {
+	return econ_type_can_move_in_terrain_speed(st, u, t, i_type_max_speed(st, u))
 }
 
 econ_terrain_always_impassable :: proc(st: ^Init_State, u, t: int) -> bool {
