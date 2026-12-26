@@ -715,3 +715,202 @@ m15_app_iso_billboard_and_plan_design_flows :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(app.game.status, "Painted"))
 	}
 }
+
+@(test)
+m15_variants_parse_labels_defaults_and_unified_checkboxes :: proc(t: ^testing.T) {
+	m, err := setup_model_new("lib")
+	testing.expect_value(t, err, "")
+	defer setup_model_destroy(&m)
+
+	find_toggle :: proc(m: ^Setup_Model, key: string) -> (^Setup_Variant_Toggle, bool) {
+		for &tv in m.bool_toggles {
+			if tv.key == key { return &tv, true }
+		}
+		return nil, false
+	}
+	has_label :: proc(m: ^Setup_Model, label: string) -> bool {
+		for &tv in m.bool_toggles { if tv.label == label { return true } }
+		return false
+	}
+
+	testing.expect_value(t, setup_select(&m, "standard"), "")
+	testing.expect(t, has_label(&m, "World Seen"))
+	testing.expect(t, has_label(&m, "See All"))
+	testing.expect(t, has_label(&m, "Sequential Play"))
+	testing.expect(t, has_label(&m, "Mostly Land"))
+	testing.expect(t, has_label(&m, "All Land"))
+	for &tv in m.bool_toggles {
+		testing.expect(t, len(tv.label) > 0)
+		testing.expect(t, tv.key != "world-size", "world-size stays in numeric controls")
+	}
+	world_seen, ws_ok := find_toggle(&m, "world-seen")
+	testing.expect(t, ws_ok && world_seen != nil && !world_seen.value)
+	mostly, mostly_ok := find_toggle(&m, "mostly-land")
+	testing.expect(t, mostly_ok && mostly != nil && !mostly.value)
+
+	// Named custom variant with explicit true default must start checked and
+	// unchecking must remove it from selected_variants.
+	testing.expect_value(t, setup_select(&m, "fred"), "")
+	last, last_ok := find_toggle(&m, "last-side-wins")
+	testing.expect(t, last_ok && last != nil)
+	if last_ok && last != nil {
+		testing.expect_value(t, last.label, "Last Side Wins")
+		testing.expect(t, last.value)
+		testing.expect(t, gdl.slice_contains(m.selected_variants[:], "last-side-wins"))
+		testing.expect(t, setup_set_bool_variant(&m, "last-side-wins", false))
+		testing.expect(t, !last.value)
+		testing.expect(t, !gdl.slice_contains(m.selected_variants[:], "last-side-wins"))
+		setup_toggle_variant(&m, "last-side-wins")
+		testing.expect(t, last.value)
+		testing.expect(t, gdl.slice_contains(m.selected_variants[:], "last-side-wins"))
+	}
+
+	// Named standard-key variant keeps custom display label.
+	testing.expect_value(t, setup_select(&m, "galaxy"), "")
+	galaxy_seen, gs_ok := find_toggle(&m, "world-seen")
+	testing.expect(t, gs_ok && galaxy_seen != nil)
+	if gs_ok && galaxy_seen != nil {
+		testing.expect_value(t, galaxy_seen.label, "Galaxy Seen")
+		testing.expect(t, galaxy_seen.is_named)
+	}
+
+	// System real-time variant is also a labeled checkbox.
+	testing.expect_value(t, setup_select(&m, "panzer"), "")
+	rt_toggle, rt_ok := find_toggle(&m, "real-time")
+	testing.expect(t, rt_ok && rt_toggle != nil)
+	if rt_ok && rt_toggle != nil {
+		testing.expect_value(t, rt_toggle.label, "Real Time")
+	}
+
+	// Previously crashing ww2s-42 remains selectable with labeled toggles.
+	testing.expect_value(t, setup_select(&m, "ww2s-42"), "")
+	testing.expect_value(t, len(m.preview_error), 0)
+	testing.expect(t, has_label(&m, "World Seen"))
+	testing.expect(t, has_label(&m, "See All"))
+	testing.expect(t, has_label(&m, "Sequential Play"))
+}
+
+@(test)
+m15_inline_gdl_imf_assets_and_unit_image_properties :: proc(t: ^testing.T) {
+	lib, err := assets_open("lib")
+	testing.expect_value(t, err, "")
+	if err != "" { return }
+	defer asset_library_destroy(&lib)
+
+	for name in ([?]string{"ko-town", "ko-city", "ko-airbase", "trident-armor", "trident-riflemen"}) {
+		img, meta, aerr := assets_get_image_full(&lib, name)
+		testing.expect_value(t, aerr, "")
+		testing.expect(t, img != nil)
+		if img != nil {
+			testing.expect_value(t, img.width, 32 if name[0] == 'k' else 30)
+			testing.expect_value(t, img.height, 32 if name[0] == 'k' else 30)
+			opaque := 0
+			for i := 3; i < len(img.pixels); i += 4 {
+				if img.pixels[i] != 0 { opaque += 1 }
+			}
+			testing.expect(t, opaque > 20)
+		}
+		_ = meta
+	}
+	// Embedded emblem placement metadata is preserved for unit icons.
+	_, tank_meta, terr := assets_get_image_full(&lib, "tank")
+	testing.expect_value(t, terr, "")
+	testing.expect(t, tank_meta.has_embed_at)
+	testing.expect_value(t, tank_meta.embed_x, 22)
+	testing.expect_value(t, tank_meta.embed_y, 9)
+
+	// Inline mono/color terrain forms from GDL modules resolve as well.
+	for name in ([?]string{"cleared", "felled", "fish", "civ-tundra"}) {
+		img, ae := assets_get_image(&lib, name)
+		testing.expect_value(t, ae, "")
+		testing.expect(t, img != nil && img.width > 0 && img.height > 0)
+	}
+
+	// Engine unit image-name lisp properties feed the sprite list, and the
+	// inline ko-town/ko-city assets resolve for a standard game projection.
+	app, app_err := ui_app_new("lib", ".")
+	testing.expect_value(t, app_err, "")
+	if app_err != "" { return }
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "standard")
+	testing.expect(t, app_start_game(&app, 12345))
+	sprites := engine.runtime_ui_unit_sprites(&app.game.rt, &app.game.proj)
+	defer delete(sprites)
+	found_town := false
+	found_city := false
+	for &sp in sprites {
+		if sp.utype_name == "town" && sp.image_name == "ko-town" { found_town = true }
+		if sp.utype_name == "city" && sp.image_name == "ko-city" { found_city = true }
+		if len(sp.image_name) > 0 {
+			img, se := assets_get_image(&app.assets, sp.image_name)
+			testing.expect(t, se == "" && img != nil, "sprite image must resolve")
+		}
+	}
+	testing.expect(t, found_town)
+	testing.expect(t, found_city)
+}
+
+@(test)
+m15_hex_geometry_center_roundtrip_and_picking :: proc(t: ^testing.T) {
+	hh, hch := map_hex_dims(24)
+	testing.expect_value(t, hh, 26)
+	testing.expect_value(t, hch, 20)
+	// Hex dimensions remain internally consistent across all zoom levels.
+	for size in Map_Zoom_Levels {
+		h2, c2 := map_hex_dims(size)
+		testing.expect(t, h2 >= size)
+		testing.expect(t, c2 < h2 && c2 > 0)
+	}
+	mv := Map_View{tile_size = 24, zoom_idx = 3}
+	lr := Rect{x = 0, y = 0, w = 480, h = 360}
+	cells := [8][2]int{{10, 7}, {10, 8}, {11, 7}, {9, 6}, {15, 12}, {3, 4}, {19, 19}, {0, 0}}
+	for c in cells {
+		map_view_center_on(&mv, lr, f32(c[0]), f32(c[1]), 20)
+		map_view_clamp(&mv, lr, 20, 20, true)
+		px, py := map_view_cell_screen(&mv, lr, c[0], c[1], 20)
+		if px < lr.x { px += 20 * 24 }
+		if px >= lr.x + lr.w { px -= 20 * 24 }
+		x, y, ok := map_view_tile_at(&mv, lr, px, py, 20, 20, true)
+		if !ok {
+			// Cell may be wrapped to another visible copy; center it directly.
+			map_view_center_on(&mv, lr, f32(c[0]), f32(c[1]), 20)
+			sx, sy := map_view_cell_screen(&mv, lr, c[0], c[1], 20)
+			x, y, ok = map_view_tile_at(&mv, lr, sx, sy, 20, 20, true)
+		}
+		testing.expect(t, ok)
+		if ok {
+			testing.expect_value(t, int(x), c[0])
+			testing.expect_value(t, int(y), c[1])
+		}
+	}
+	// Points between cell centers still resolve to the containing hex.
+	map_view_center_on(&mv, lr, 10, 7, 20)
+	sx, sy := map_view_cell_screen(&mv, lr, 10, 7, 20)
+	x, y, ok := map_view_tile_at(&mv, lr, sx + 4, sy, 20, 20, true)
+	testing.expect(t, ok && x == 10 && y == 7)
+	// Classic game renderer draws hex cells and loaded town icons without
+	// falling back to square markers.
+	app, err := ui_app_new("lib", ".")
+	testing.expect_value(t, err, "")
+	if err != "" { return }
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "standard")
+	testing.expect(t, app_start_game(&app, 12345))
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	ui_app_draw(&app, &fb)
+	// Sample center map region: rendered scene must have many non-background
+	// opaque colors from original terrain/unit assets.
+	non_bg := 0
+	for y := 40; y < 560; y += 4 {
+		for x := 4; x < 700; x += 4 {
+			i := (y * fb.width + x) * 4
+			r, g, b := fb.pixels[i], fb.pixels[i + 1], fb.pixels[i + 2]
+			if !(r == 10 && g == 14 && b == 20) && !(r == 0 && g == 0 && b == 0) {
+				non_bg += 1
+			}
+		}
+	}
+	testing.expect(t, non_bg > 200)
+}

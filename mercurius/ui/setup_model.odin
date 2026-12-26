@@ -1,6 +1,7 @@
 package ui
 
 import "core:fmt"
+import "core:strconv"
 import "core:strings"
 
 import "mercurius:engine"
@@ -12,8 +13,10 @@ import "mercurius:gdl"
 // APIs; the UI contains no duplicated game rules.
 
 Setup_Variant_Toggle :: struct {
-	key:   string, // owned
-	value: bool,
+	key:      string, // owned
+	label:    string, // owned display label
+	value:    bool,
+	is_named: bool,
 }
 
 Setup_Player :: struct {
@@ -62,6 +65,7 @@ Setup_Model :: struct {
 
 setup_variant_toggle_destroy :: proc(t: ^Setup_Variant_Toggle) {
 	delete(t.key)
+	delete(t.label)
 	t^ = {}
 }
 
@@ -110,12 +114,27 @@ setup_next_random :: proc(m: ^Setup_Model) -> u64 {
 	return x * 0x2545F4914F6CDD1D
 }
 
+// Every variant except world-size is represented as a checkbox row using its
+// display label (custom and system variants alike).
 setup_is_bool_variant :: proc(v: gdl.Catalog_Variant) -> bool {
-	return !v.is_named && v.kind != "world-size" && v.kind != "real-time"
+	return v.kind != "world-size"
 }
 
 setup_default_bool_variant :: proc(v: gdl.Catalog_Variant) -> bool {
-	return v.default_value == "true" || v.default_value == "1"
+	s := strings.trim_space(v.default_value)
+	if s == "true" || s == "1" { return true }
+	if s == "false" || s == "" || s == "0" || s == "nil" { return false }
+	if len(s) > 0 && s[0] == '(' {
+		// Tuple defaults (for example real-time values) are enabled when any
+		// component is non-zero.
+		for i := 0; i < len(s); i += 1 {
+			c := s[i]
+			if c >= '1' && c <= '9' { return true }
+		}
+		return false
+	}
+	if n, ok := strconv.parse_i64(s); ok { return n != 0 }
+	return false
 }
 
 setup_entry_by_name :: proc(m: ^Setup_Model, name: string) -> ^gdl.Catalog_Entry {
@@ -293,9 +312,18 @@ setup_select :: proc(m: ^Setup_Model, name: string) -> string {
 	if len(entry.preview_path) > 0 { m.preview_path = strings.clone(entry.preview_path) }
 	for &v in entry.variants {
 		if setup_is_bool_variant(v) {
+			label := strings.clone(v.label) if len(v.label) > 0 else strings.clone(v.key)
 			append(&m.bool_toggles, Setup_Variant_Toggle{
-				key = strings.clone(v.key), value = setup_default_bool_variant(v),
+				key = strings.clone(v.key), label = label,
+				value = setup_default_bool_variant(v), is_named = v.is_named,
 			})
+		}
+	}
+	// Named variants enabled by default flow through selected_variants for
+	// metadata expansion; all choices also pass explicit runtime overrides.
+	for &t in m.bool_toggles {
+		if t.is_named && t.value {
+			append(&m.selected_variants, strings.clone(t.key))
 		}
 	}
 	setup_clear_players(m)
@@ -442,7 +470,25 @@ setup_set_query :: proc(m: ^Setup_Model, query: string) {
 	m.query = strings.clone(query)
 }
 
+setup_sync_named_selection :: proc(m: ^Setup_Model, key: string, on: bool) {
+	for &s, i in m.selected_variants {
+		if s == key {
+			if on { return }
+			delete(s)
+			ordered_remove(&m.selected_variants, i)
+			return
+		}
+	}
+	if on { append(&m.selected_variants, strings.clone(key)) }
+}
+
 setup_toggle_variant :: proc(m: ^Setup_Model, key: string) {
+	for &t in m.bool_toggles {
+		if t.key == key {
+			setup_set_bool_variant(m, key, !t.value)
+			return
+		}
+	}
 	for &s, i in m.selected_variants {
 		if s == key {
 			delete(s)
@@ -455,7 +501,11 @@ setup_toggle_variant :: proc(m: ^Setup_Model, key: string) {
 
 setup_set_bool_variant :: proc(m: ^Setup_Model, key: string, value: bool) -> bool {
 	for &t in m.bool_toggles {
-		if t.key == key { t.value = value; return true }
+		if t.key == key {
+			t.value = value
+			if t.is_named { setup_sync_named_selection(m, key, value) }
+			return true
+		}
 	}
 	return false
 }

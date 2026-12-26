@@ -2610,7 +2610,7 @@ ui_script_dump :: proc(s: ^UI_Script_State) {
 		app.setup.category, app.setup.show_unfinished, len(app.setup.players),
 		app.setup.selected_player, app.setup.preview_error,
 		app.setup.map_width, app.setup.map_height, app.setup.map_circumference,
-		app.setup.supports_world_size, len(app.setup.bool_toggles) + len(app.setup.selected_variants),
+		app.setup.supports_world_size, len(app.setup.bool_toggles),
 		status, turn, side, app.game.selected_unit, app.game.proj_valid,
 		projection_units, int(app.dialog), app.menu_open,
 		app.game.mapview.zoom_idx, app.game.mapview.tile_size,
@@ -2672,14 +2672,15 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		key := fields[0]
 		mode := "toggle"
 		if len(fields) > 1 { mode = fields[1] }
-		// Bool toggle?
+		// Unified variant toggle (custom and system variants).
 		was_bool := false
 		for &t in app.setup.bool_toggles {
 			if t.key == key {
 				was_bool = true
-				if mode == "on" || mode == "true" || mode == "1" { t.value = true }
-				else if mode == "off" || mode == "false" || mode == "0" { t.value = false }
-				else { t.value = !t.value }
+				on := !t.value
+				if mode == "on" || mode == "true" || mode == "1" { on = true }
+				else if mode == "off" || mode == "false" || mode == "0" { on = false }
+				ui.setup_set_bool_variant(&app.setup, key, on)
 				break
 			}
 		}

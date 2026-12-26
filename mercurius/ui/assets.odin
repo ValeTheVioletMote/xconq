@@ -17,19 +17,27 @@ ASSET_GIF_CACHE_BYTES      :: 24 * 1024 * 1024
 IMF_Def_Kind :: enum u8 { Embedded, File_Ref }
 
 IMF_Def :: struct {
-	name:     string, // owned
-	width:    int,
-	height:   int,
-	kind:     IMF_Def_Kind,
-	img:      Image, // valid when Embedded
-	file:     string, // owned, valid when File_Ref
-	x, y:     int,
+	name:            string, // owned
+	width:           int,
+	height:          int,
+	kind:            IMF_Def_Kind,
+	img:             Image, // valid when Embedded
+	file:            string, // owned, valid when File_Ref
+	x, y:            int,
+	embed_name:      string, // owned, optional embedded emblem name
+	has_embed_at:    bool,
+	embed_x:         int,
+	embed_y:         int,
+	has_embed_size:  bool,
+	embed_w:         int,
+	embed_h:         int,
 }
 
 imf_def_destroy :: proc(d: ^IMF_Def) {
 	delete(d.name)
 	if d.kind == .Embedded { image_destroy(&d.img) }
 	delete(d.file)
+	delete(d.embed_name)
 	d^ = {}
 }
 
@@ -57,6 +65,8 @@ Asset_Library :: struct {
 	colors:        map[string][3]u8,
 	color_keys:    [dynamic]string,
 	files:         [dynamic]Loaded_IMF,
+	inline_defs:   [dynamic]IMF_Def,
+	inline_loaded: bool,
 	cache:         [dynamic]Image_Cache_Entry,
 	cache_index:   map[string]int,
 	cache_tick:    u64,
@@ -70,11 +80,18 @@ Asset_Library :: struct {
 }
 
 Image_Cache_Entry :: struct {
-	name:  string, // owned
-	img:   Image,
-	tick:  u64,
-	bytes: int,
-	alive: bool,
+	name:           string, // owned
+	img:            Image,
+	tick:           u64,
+	bytes:          int,
+	alive:          bool,
+	embed_name:     string, // owned
+	has_embed_at:   bool,
+	embed_x:        int,
+	embed_y:        int,
+	has_embed_size: bool,
+	embed_w:        int,
+	embed_h:        int,
 }
 
 GIF_Cache_Entry :: struct {
@@ -123,9 +140,12 @@ asset_library_destroy :: proc(a: ^Asset_Library) {
 	delete(a.colors)
 	for i := 0; i < len(a.files); i += 1 { loaded_imf_destroy(&a.files[i]) }
 	delete(a.files)
+	for i := 0; i < len(a.inline_defs); i += 1 { imf_def_destroy(&a.inline_defs[i]) }
+	delete(a.inline_defs)
 	for i := 0; i < len(a.cache); i += 1 {
 		if a.cache[i].alive { image_destroy(&a.cache[i].img) }
 		delete(a.cache[i].name)
+		delete(a.cache[i].embed_name)
 	}
 	delete(a.cache)
 	delete(a.cache_index)
@@ -173,7 +193,9 @@ asset_cache_evict_one :: proc(a: ^Asset_Library) {
 	a.cache_bytes -= e.bytes
 	image_destroy(&e.img)
 	delete(e.name)
+	delete(e.embed_name)
 	e.name = ""
+	e.embed_name = ""
 	e.bytes = 0
 	e.alive = false
 }
@@ -456,6 +478,33 @@ imf_parse_def :: proc(name: string, spec: []gdl.Expr, colors: ^map[string][3]u8)
 				file_name = strings.clone(fn)
 				file_x = x; file_y = y; has_file = true
 			}
+		case "embed":
+			if len(attr) >= 2 {
+				if en, eok := gdl.expr_symbol_or_string(attr[1]); eok {
+					if len(d.embed_name) > 0 { delete(d.embed_name) }
+					d.embed_name = strings.clone(en)
+				}
+			}
+		case "embed-at":
+			if len(attr) >= 3 {
+				ex, exok := gdl.expr_number(attr[1])
+				ey, eyok := gdl.expr_number(attr[2])
+				if exok && eyok && ex >= 0 && ey >= 0 {
+					d.has_embed_at = true
+					d.embed_x = int(ex)
+					d.embed_y = int(ey)
+				}
+			}
+		case "embed-size":
+			if len(attr) >= 3 {
+				ew, ewok := gdl.expr_number(attr[1])
+				eh, ehok := gdl.expr_number(attr[2])
+				if ewok && ehok && ew > 0 && eh > 0 {
+					d.has_embed_size = true
+					d.embed_w = int(ew)
+					d.embed_h = int(eh)
+				}
+			}
 		case "mask", "mono":
 			srows := make([dynamic]string)
 			defer delete(srows)
@@ -642,40 +691,93 @@ asset_gif_transparent_colors :: proc(src: ^Image) -> [dynamic][3]u8 {
 	return out
 }
 
-asset_lookup_image :: proc(a: ^Asset_Library, name: string) -> (^Image, string) {
-	if len(name) == 0 { return nil, "empty asset name" }
-	// Cache hit.
-	if slot, ok := a.cache_index[name]; ok && slot >= 0 && slot < len(a.cache) && a.cache[slot].alive {
-		a.cache_tick += 1
-		a.cache[slot].tick = a.cache_tick
-		return &a.cache[slot].img, ""
+assets_collect_inline_imfs :: proc(a: ^Asset_Library, e: gdl.Expr) {
+	items, ok := gdl.expr_list(e)
+	if !ok || len(items) == 0 { return }
+	if head, hok := gdl.expr_symbol(items[0]); hok && head == "imf" && len(items) >= 3 {
+		if name, nok := gdl.expr_string(items[1]); nok {
+			if spec, sok := gdl.expr_list(items[2]); sok {
+				def, derr := imf_parse_def(name, spec, &a.colors)
+				if derr == "" { append(&a.inline_defs, def) }
+			}
+		}
+		return
 	}
-	row_i, found := asset_find_index(a, name)
-	if !found { return nil, "asset not indexed" }
-	file := a.index[row_i].file
-	fi, ferr := asset_load_imf_file(a, file)
-	if ferr != "" { return nil, ferr }
+	for it in items { assets_collect_inline_imfs(a, it) }
+}
+
+// Inline `(imf ...)` forms embedded in GDL modules are part of the historical
+// asset namespace (for example stdunit's ko-town/ko-city and terrain/unit
+// definitions). Scan deterministically on first unresolved lookup.
+assets_ensure_inline_loaded :: proc(a: ^Asset_Library) {
+	if a.inline_loaded { return }
+	a.inline_loaded = true
+	infos, err := os.read_all_directory_by_path(a.lib_root, context.allocator)
+	if err != nil { return }
+	defer os.file_info_slice_delete(infos, context.allocator)
+	names := make([dynamic]string)
+	defer delete(names)
+	for fi in infos {
+		if fi.type != .Regular { continue }
+		_, ext := os.split_filename(fi.name)
+		if ext != "g" { continue }
+		append(&names, fi.name)
+	}
+	// Deterministic insertion sort of file names.
+	for i := 1; i < len(names); i += 1 {
+		j := i
+		for j > 0 && names[j] < names[j - 1] {
+			names[j], names[j - 1] = names[j - 1], names[j]
+			j -= 1
+		}
+	}
+	for name in names {
+		path := fmt.tprintf("%s/%s", a.lib_root, name)
+		data, rerr := os.read_entire_file(path, context.allocator)
+		if rerr != nil { continue }
+		has_imf := strings.contains(string(data), "(imf")
+		delete(data)
+		if !has_imf { continue }
+		parsed := gdl.parse_file(path)
+		for e in parsed.exprs {
+			assets_collect_inline_imfs(a, e)
+		}
+		gdl.parsed_source_destroy(&parsed)
+	}
+}
+
+asset_pick_def_index :: proc(defs: []IMF_Def, name: string) -> (int, bool) {
 	best := -1
 	best_score: i64 = -1
-	for &d, di in a.files[fi].defs {
+	for &d, di in defs {
 		if d.name != name { continue }
-		// Prefer square and larger definitions like historical imf lookup.
 		score := i64(d.width) * i64(d.height)
 		if d.width == d.height { score += 10_000_000 }
 		if score > best_score { best_score = score; best = di }
 	}
-	if best < 0 { return nil, "asset definition missing" }
-	def := &a.files[fi].defs[best]
-	img: Image
+	return best, best >= 0
+}
+
+Asset_Image_Meta :: struct {
+	embed_name:     string, // borrowed from cache entry
+	has_embed_at:   bool,
+	embed_x:        int,
+	embed_y:        int,
+	has_embed_size: bool,
+	embed_w:        int,
+	embed_h:        int,
+}
+
+asset_def_image :: proc(a: ^Asset_Library, def: ^IMF_Def) -> (img: Image, meta: Asset_Image_Meta, err: string) {
 	if def.kind == .Embedded {
 		cp, ierr := image_crop(&def.img, 0, 0, def.width, def.height)
-		if ierr != "" { return nil, ierr }
+		if ierr != "" { return {}, {}, ierr }
 		img = cp
 	} else {
 		src, gerr := asset_load_gif_source(a, def.file)
-		if gerr != "" { return nil, gerr }
+		if gerr != "" { return {}, {}, gerr }
 		cropped, cerr := image_crop(src, def.x, def.y, def.width, def.height)
-		if cerr != "" { return nil, cerr }
+		if cerr != "" { return {}, {}, cerr }
 		trans := asset_gif_transparent_colors(src)
 		if len(trans) > 0 {
 			for i := 0; i + 3 < len(cropped.pixels); i += 4 {
@@ -688,6 +790,59 @@ asset_lookup_image :: proc(a: ^Asset_Library, name: string) -> (^Image, string) 
 		}
 		delete(trans)
 		img = cropped
+	}
+	meta = Asset_Image_Meta{
+		embed_name = def.embed_name,
+		has_embed_at = def.has_embed_at, embed_x = def.embed_x, embed_y = def.embed_y,
+		has_embed_size = def.has_embed_size, embed_w = def.embed_w, embed_h = def.embed_h,
+	}
+	return img, meta, ""
+}
+
+asset_lookup_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Asset_Image_Meta, string) {
+	if len(name) == 0 { return nil, {}, "empty asset name" }
+	// Cache hit.
+	if slot, ok := a.cache_index[name]; ok && slot >= 0 && slot < len(a.cache) && a.cache[slot].alive {
+		a.cache_tick += 1
+		a.cache[slot].tick = a.cache_tick
+		e := &a.cache[slot]
+		return &e.img, Asset_Image_Meta{
+			embed_name = e.embed_name,
+			has_embed_at = e.has_embed_at, embed_x = e.embed_x, embed_y = e.embed_y,
+			has_embed_size = e.has_embed_size, embed_w = e.embed_w, embed_h = e.embed_h,
+		}, ""
+	}
+	img: Image
+	meta: Asset_Image_Meta
+	found := false
+	row_i, indexed := asset_find_index(a, name)
+	if indexed {
+		file := a.index[row_i].file
+		fi, ferr := asset_load_imf_file(a, file)
+		if ferr == "" {
+			best, bok := asset_pick_def_index(a.files[fi].defs[:], name)
+			if bok {
+				def := &a.files[fi].defs[best]
+				img, meta, ferr = asset_def_image(a, def)
+				if ferr == "" { found = true }
+			}
+		}
+		if !found && ferr != "" {
+			// Fall through to inline definitions which may supply the family.
+		}
+	}
+	if !found {
+		assets_ensure_inline_loaded(a)
+		best, bok := asset_pick_def_index(a.inline_defs[:], name)
+		if !bok {
+			if indexed { return nil, {}, "asset definition missing" }
+			return nil, {}, "asset not indexed"
+		}
+		def := &a.inline_defs[best]
+		ierr: string
+		img, meta, ierr = asset_def_image(a, def)
+		if ierr != "" { return nil, {}, ierr }
+		found = true
 	}
 	bytes := len(img.pixels)
 	for {
@@ -703,25 +858,46 @@ asset_lookup_image :: proc(a: ^Asset_Library, name: string) -> (^Image, string) 
 		if !e.alive { slot = i; break }
 	}
 	a.cache_tick += 1
+	embed_name := strings.clone(meta.embed_name)
 	if slot < 0 {
 		slot = len(a.cache)
 		append(&a.cache, Image_Cache_Entry{
 			name = strings.clone(name), img = img, tick = a.cache_tick,
 			bytes = bytes, alive = true,
+			embed_name = embed_name,
+			has_embed_at = meta.has_embed_at, embed_x = meta.embed_x, embed_y = meta.embed_y,
+			has_embed_size = meta.has_embed_size, embed_w = meta.embed_w, embed_h = meta.embed_h,
 		})
 	} else {
-		a.cache[slot] = Image_Cache_Entry{
+		old := &a.cache[slot]
+		if old.alive { image_destroy(&old.img) }
+		delete(old.name)
+		delete(old.embed_name)
+		old^ = Image_Cache_Entry{
 			name = strings.clone(name), img = img, tick = a.cache_tick,
 			bytes = bytes, alive = true,
+			embed_name = embed_name,
+			has_embed_at = meta.has_embed_at, embed_x = meta.embed_x, embed_y = meta.embed_y,
+			has_embed_size = meta.has_embed_size, embed_w = meta.embed_w, embed_h = meta.embed_h,
 		}
 	}
 	a.cache_bytes += bytes
 	a.cache_index[a.cache[slot].name] = slot
-	return &a.cache[slot].img, ""
+	e := &a.cache[slot]
+	return &e.img, Asset_Image_Meta{
+		embed_name = e.embed_name,
+		has_embed_at = e.has_embed_at, embed_x = e.embed_x, embed_y = e.embed_y,
+		has_embed_size = e.has_embed_size, embed_w = e.embed_w, embed_h = e.embed_h,
+	}, ""
+}
+
+assets_get_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Asset_Image_Meta, string) {
+	return asset_lookup_image_full(a, name)
 }
 
 assets_get_image :: proc(a: ^Asset_Library, name: string) -> (^Image, string) {
-	return asset_lookup_image(a, name)
+	img, _, err := asset_lookup_image_full(a, name)
+	return img, err
 }
 
 assets_color :: proc(a: ^Asset_Library, name: string) -> ([3]u8, bool) {

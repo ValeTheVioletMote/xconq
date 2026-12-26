@@ -307,6 +307,9 @@ parse_variant_metas :: proc(variants_list: []Expr, out: ^[dynamic]Variant_Meta) 
 		if !is_list || len(vitems) == 0 {
 			continue
 		}
+		// Historical syntax: ("Display Label" key [help] [default] cases...)
+		// or (system-key [help] [default] cases...).  A list value is a
+		// default only for world-size/real-time; otherwise lists are cases.
 		if label, is_string := expr_string(vitems[0]); is_string {
 			if len(vitems) < 2 {
 				continue
@@ -317,26 +320,26 @@ parse_variant_metas :: proc(variants_list: []Expr, out: ^[dynamic]Variant_Meta) 
 			}
 			desc := ""
 			idx := 2
-			if len(vitems) > 2 {
-				if d, dok := expr_string(vitems[2]); dok {
+			if idx < len(vitems) {
+				if d, dok := expr_string(vitems[idx]); dok {
 					desc = strings.clone(d)
-					idx = 3
+					idx += 1
 				}
 			}
-			if desc == "" {
+			if len(desc) == 0 {
+				delete(desc)
 				desc = variant_help(key)
-			} else {
-				delete(variant_help(key))
 			}
 			default_value := ""
-			for ci := idx; ci < len(vitems); ci += 1 {
-				citems, cok := expr_list(vitems[ci])
-				if cok && len(citems) > 0 {
-					if ch, hok := expr_symbol(citems[0]); hok && ch == "true" {
-						default_value = strings.clone("false")
-						break
-					}
+			if idx < len(vitems) {
+				_, is_cons := expr_list(vitems[idx])
+				if !is_cons || key == "world-size" || key == "real-time" {
+					default_value = format_expr(vitems[idx])
+					idx += 1
 				}
+			}
+			if len(default_value) == 0 && key != "world-size" && key != "real-time" {
+				default_value = strings.clone("false")
 			}
 			append(out, Variant_Meta{
 				key = strings.clone(key),
@@ -347,16 +350,35 @@ parse_variant_metas :: proc(variants_list: []Expr, out: ^[dynamic]Variant_Meta) 
 				is_named = true,
 			})
 		} else if kind, is_symbol := expr_symbol(vitems[0]); is_symbol {
-			def := ""
-			if len(vitems) > 1 {
-				def = format_expr(vitems[1])
+			desc := ""
+			idx := 1
+			if idx < len(vitems) {
+				if d, dok := expr_string(vitems[idx]); dok {
+					desc = strings.clone(d)
+					idx += 1
+				}
+			}
+			if len(desc) == 0 {
+				delete(desc)
+				desc = variant_help(kind)
+			}
+			default_value := ""
+			if idx < len(vitems) {
+				_, is_cons := expr_list(vitems[idx])
+				if !is_cons || kind == "world-size" || kind == "real-time" {
+					default_value = format_expr(vitems[idx])
+					idx += 1
+				}
+			}
+			if len(default_value) == 0 && kind != "world-size" && kind != "real-time" {
+				default_value = strings.clone("false")
 			}
 			append(out, Variant_Meta{
 				key = strings.clone(kind),
 				label = variant_display_name(kind),
-				description = variant_help(kind),
+				description = desc,
 				kind = strings.clone(kind),
-				default_value = def,
+				default_value = default_value,
 				is_named = false,
 			})
 		}

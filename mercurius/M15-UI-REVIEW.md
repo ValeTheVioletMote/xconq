@@ -8,8 +8,8 @@ Branch: `mercurius`
 - Setup screen at 960x600 and responsive 640x480:
   `out/mercurius/tmp/m15_gold_setup.ppm`,
   `out/mercurius/tmp/m15_gold_setup_640.ppm`.
-- Classic top-down duel game screen after select/move with grid and coordinates:
-  `out/mercurius/tmp/m15_gold_game.ppm`.
+- Classic top-down hex-grid duel game screen after select/move with grid and
+  coordinates: `out/mercurius/tmp/m15_gold_game.ppm`.
 - Scores data dialog: `out/mercurius/tmp/m15_gold_scores.ppm`.
 - Optional isometric billboard view: `out/mercurius/tmp/m15_gold_iso.ppm`.
 - Golden hashes: `mercurius/tests/golden/m15_ui_snapshots.sha256`.
@@ -20,8 +20,13 @@ Branch: `mercurius`
 ## Visual checklist
 
 - Classic dark blue-grey/amber palette and original IMF/GIF terrain, unit,
-  flag and preview assets are used; all unknown/malformed assets fall back
-  safely without blacking out the map.
+  flag and preview assets are used, including inline GDL `(imf ...)`
+  definitions (for example stdunit `ko-town`/`ko-city`/`ko-airbase` and module
+  terrain families). Unit sprites use historical `embed-at`/`embed-size`/
+  `embed` metadata to composite side emblem flags (for example `s1`/`s2`) in
+  the same upper-right/embedded positions as classic Xconq; sprites already
+  embedding the matching emblem are not double-marked. Unknown/malformed assets
+  still fall back safely without blacking out the map.
 - Setup search, category selector, GDL genre group headers over historical
   base-module -> submodule ordering (base entry first, children indented),
   unfinished toggle, clipped preview, variants and map-size controls (value
@@ -30,16 +35,27 @@ Branch: `mercurius`
   library with per-panel scroll arrows, random Add Side,
   remove/exchange/role/advantage controls and Start Game fit within the canvas
   at 960x600 and 640x480; preview content is clipped to its panel. Selecting a
-  module in the left list preserves that list's scroll position.
+  module in the left list preserves that list's scroll position. Every
+  non-world-size variant (custom named and system variants alike, including
+  real-time) is rendered as a checkbox with its display label (for example
+  `World Seen`, `Mostly Land`, `Last Side Wins`, `Galaxy Seen`, `Real Time`);
+  world-size stays in the adjacent numeric controls. Defaults parse from the
+  historical optional default atom (including `true` defaults) and toggling
+  syncs runtime variant overrides/`selected_variants`; `ww2s-42` and the
+  library corpus select without symbol-map ownership crashes.
 - The CPU framebuffer texture uses pixel-art/nearest scaling in the SDL shell
   so bitmap text stays crisp instead of being blurred by linear filtering at
   fractional DPI/window scales.
-- Game screen shows menu bar, clipped map viewport, fog/visibility, selection
-  outline, side/selected-unit/actions/sides/notices panels, and status/footer.
+- Game screen shows menu bar, clipped map viewport using historical pointy-top
+  hex cells (width/height/chord spacing from the kernel cell tables) with
+  hex-shaped terrain/overlay clipping, hex outline grid, hex feature boundaries,
+  hex selection outline, and matching hex center/picking/pan/zoom/clamp math;
+  fog/visibility, side/selected-unit/actions/sides/notices panels, and
+  status/footer follow classic layout.
 - Dialogs dim the scene and keep controls inside their panel.
 - Isometric mode uses diamond terrain tiles and upright (unskewed) billboard
-  unit sprites; classic top-down remains the default and its snapshots are
-  unchanged.
+  unit sprites; classic top-down hex remains the default and the classic/iso
+  snapshot distinction is verified.
 
 ## Interaction/input checklist
 

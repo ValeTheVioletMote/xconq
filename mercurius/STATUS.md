@@ -425,16 +425,29 @@ Branch: `mercurius`
     complete module side/player list with flag icons and flags, scrollable
     two-column side/faction library, side identity select list, random Add
     Side, clipped classic preview, and configured runtime start. Left-list
-    selection preserves the module scroll position. The SDL shell presents the
+    selection preserves the module scroll position. All non-world-size variants
+    (custom named and system alike) render as labeled checkboxes using parsed
+    historical display labels/defaults, with toggles synced to runtime
+    overrides and `selected_variants`; world-size remains in the adjacent
+    numeric controls. Fixed symbol-map borrowed-key frees when selecting
+    `ww2s-42` and related modules. The SDL shell presents the
     framebuffer with pixel-art/nearest texture scaling to keep text crisp at
     fractional DPI/window scales.
-  - Added playable game screen with classic top-down terrain/unit rendering
-    from original assets, fog/visibility projection, grid/coordinates/power/
+  - Added playable game screen with classic top-down hex-grid terrain/unit
+    rendering from original assets (historical pointy-top hex cell geometry,
+    scanline hex clipping, hex outline grid/selection/feature boundaries, and
+    matching hex center/picking/pan/zoom/clamp/click mapping), fog/visibility
+    projection, grid/coordinates/power/
     coverage/elevations/lighting/people/control/temperature/winds/clouds/unit/
     feature/meridian/AI overlays, unit selection/movement/attack targeting,
     legal action list, plan/design controls, side/score/research/notice panels,
     classic menus/shortcuts, help/about/scores/research/find/save/open/chat/
     command dialogs, safe-path save/load, and status/notification presentation.
+    Asset loading also includes inline GDL `(imf ...)` definitions from library
+    modules (for example stdunit `ko-town`/`ko-city`/`ko-airbase`, ancient-days
+    terrain forms), historical unit `image-name` lisp properties feed unit
+    sprites, and IMF `embed`/`embed-at`/`embed-size` metadata composites side
+    emblem flags onto unit icons without double-marking shared emblems.
     Added optional isometric billboard presentation (upright classic sprites,
     classic top-down default) with pan/zoom/click mapping.
   - Added logical input/window mapping (`ui/input.odin`) with letterbox DPI
@@ -444,8 +457,11 @@ Branch: `mercurius`
   - Added deterministic headless UI driver commands `ui-script`/`ui-snapshot`,
     reviewed golden UI flow output and setup/game/dialog/isometric PPM hashes,
     leak-checked UI/engine tests covering catalog/setup ledger, random Add Side,
-    variants/world overrides, configured side roles, asset decoding/cache,
-    clipping/responsive layouts, input/DPI edge cases, mouse hot regions/menu/
+    variant labels/defaults/unified checkbox behavior, ww2s-42 selection,
+    inline IMF asset resolution, unit image-name properties/embedded emblem
+    metadata, hex geometry/picking/render roundtrips, configured side roles,
+    asset decoding/cache, clipping/responsive layouts, input/DPI edge cases,
+    mouse hot regions/menu/
     dialog clicks, action/move/save/load flows, plan/design flows, and
     isometric/classic rendering distinction.
   - Updated AppImage packaging/smoke for setup and game UI launch from the

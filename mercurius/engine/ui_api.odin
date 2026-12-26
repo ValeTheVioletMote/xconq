@@ -55,6 +55,19 @@ UI_Unit_Sprite :: struct {
 
 ui_unit_image_name :: proc(st: ^Init_State, utype: i32) -> string {
 	if utype < 0 || int(utype) >= len(st.units_def.rows) { return "" }
+	// Historical unit image-name is a lisp property (string or list of
+	// alternative image names), not a plain string table entry.
+	if idx, ok := st.units_def.lisp_index["image-name"]; ok &&
+	   int(utype) < len(st.units_def.lisps[idx].values) {
+		lv := &st.units_def.lisps[idx].values[int(utype)]
+		if lv.kind == .List {
+			for &it in lv.list {
+				if s, sok := ival_as_text(it); sok && len(s) > 0 { return s }
+			}
+		} else if s, sok := ival_as_text(lv^); sok && len(s) > 0 {
+			return s
+		}
+	}
 	name := i_u_prop_str(st, int(utype), "image-name")
 	if len(name) > 0 { return name }
 	name = i_u_prop_str(st, int(utype), "short-name")
@@ -272,6 +285,16 @@ runtime_ui_unit_at_cell :: proc(rt: ^Runtime, p: ^Side_Projection, x, y: i32) ->
 	return -1
 }
 
+
+runtime_ui_side_emblem :: proc(rt: ^Runtime, side_id: i32) -> string {
+	for &s in rt.st.sides {
+		if s.id == side_id {
+			if len(s.emblemname) > 0 { return s.emblemname }
+			break
+		}
+	}
+	return ""
+}
 
 runtime_ui_set_plan :: proc(rt: ^Runtime, unit_id, plan_kind: i32) -> string {
 	if plan_kind < 0 || int(plan_kind) >= len(gdl.PLAN_DEFS) { return "invalid plan type" }

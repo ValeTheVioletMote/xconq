@@ -42,39 +42,86 @@ map_view_default :: proc() -> Map_View {
 	return Map_View{tile_size = 24, zoom_idx = 3, origin_x = 0, origin_y = 0}
 }
 
-map_view_center_on :: proc(v: ^Map_View, rect: Rect, cx, cy: f32) {
-	v.origin_x = cx * f32(v.tile_size) - f32(rect.w) * 0.5 + f32(v.tile_size) * 0.5
-	v.origin_y = cy * f32(v.tile_size) - f32(rect.h) * 0.5 + f32(v.tile_size) * 0.5
+map_floor_i :: proc(f: f32) -> int {
+	i := int(f)
+	if f < 0 && f32(i) != f { i -= 1 }
+	return i
 }
 
-map_view_clamp :: proc(v: ^Map_View, rect: Rect, world_w, world_h: int) {
-	max_x := f32(world_w * v.tile_size) - f32(rect.w)
-	max_y := f32(world_h * v.tile_size) - f32(rect.h)
-	if max_x < 0 { max_x = 0 }
-	if max_y < 0 { max_y = 0 }
-	// Allow a small margin so maps smaller than the viewport remain centered.
-	if f32(world_w * v.tile_size) <= f32(rect.w) {
-		v.origin_x = (f32(world_w * v.tile_size) - f32(rect.w)) * 0.5
-	} else if v.origin_x < 0 { v.origin_x = 0 }
-	else if v.origin_x > max_x { v.origin_x = max_x }
-	if f32(world_h * v.tile_size) <= f32(rect.h) {
-		v.origin_y = (f32(world_h * v.tile_size) - f32(rect.h)) * 0.5
-	} else if v.origin_y < 0 { v.origin_y = 0 }
-	else if v.origin_y > max_y { v.origin_y = max_y }
+map_ceil_i :: proc(f: f32) -> int {
+	i := int(f)
+	if f > 0 && f32(i) != f { i += 1 }
+	return i
+}
+
+// Historical overhead hex proportions derived from the kernel cell tables.
+map_hex_dims :: proc(tile: int) -> (hh, hch: int) {
+	if tile <= 0 { return 1, 1 }
+	hh = (tile * 13 + 6) / 12
+	if hh < tile { hh = tile }
+	hch = (hh * 3) / 4 + hh / 72 + hh / 144 + 1
+	if hch >= hh { hch = max(1, hh - 1) }
+	return
+}
+
+map_hex_total_height :: proc(world_h: int, tile: int) -> int {
+	hh, hch := map_hex_dims(tile)
+	if world_h <= 0 { return hh }
+	return (world_h - 1) * hch + hh
+}
+
+map_view_center_on :: proc(v: ^Map_View, rect: Rect, cx, cy: f32, world_h: int) {
+	hw := f32(v.tile_size)
+	hh, hch := map_hex_dims(v.tile_size)
+	sx := cx * hw + cy * (hw * 0.5) + hw * 0.5
+	sy := (f32(world_h - 1) - cy) * f32(hch) + f32(hh) * 0.5
+	v.origin_x = sx - f32(rect.w) * 0.5
+	v.origin_y = sy - f32(rect.h) * 0.5
+}
+
+map_view_clamp :: proc(v: ^Map_View, rect: Rect, world_w, world_h: int, xwrap: bool) {
+	hw := f32(v.tile_size)
+	hh, hch := map_hex_dims(v.tile_size)
+	world_px_w: f32
+	if xwrap {
+		// Cylindrical worlds repeat horizontally with period width*hw.
+		world_px_w = f32(world_w) * hw
+	} else {
+		world_px_w = f32(world_w) * hw + f32(max(world_h - 1, 0)) * hw * 0.5
+	}
+	world_px_h := f32(max(world_h - 1, 0)) * f32(hch) + f32(hh)
+	if world_px_w <= f32(rect.w) {
+		v.origin_x = (world_px_w - f32(rect.w)) * 0.5
+	} else if v.origin_x < 0 {
+		v.origin_x = 0
+	} else if v.origin_x > world_px_w - f32(rect.w) {
+		v.origin_x = world_px_w - f32(rect.w)
+	}
+	if world_px_h <= f32(rect.h) {
+		v.origin_y = (world_px_h - f32(rect.h)) * 0.5
+	} else if v.origin_y < 0 {
+		v.origin_y = 0
+	} else if v.origin_y > world_px_h - f32(rect.h) {
+		v.origin_y = world_px_h - f32(rect.h)
+	}
 }
 
 map_view_zoom :: proc(v: ^Map_View, rect: Rect, delta: int) {
 	old := v.tile_size
 	ni := clamp(v.zoom_idx + delta, 0, len(Map_Zoom_Levels) - 1)
 	if ni == v.zoom_idx { return }
+	old_hh, old_hch := map_hex_dims(old)
 	// Preserve viewport center while zooming.
 	cx := v.origin_x + f32(rect.w) * 0.5
 	cy := v.origin_y + f32(rect.h) * 0.5
 	v.zoom_idx = ni
 	v.tile_size = Map_Zoom_Levels[ni]
-	scale := f32(v.tile_size) / f32(old)
-	v.origin_x = cx * scale - f32(rect.w) * 0.5
-	v.origin_y = cy * scale - f32(rect.h) * 0.5
+	new_hh, new_hch := map_hex_dims(v.tile_size)
+	scale_x := f32(v.tile_size) / f32(old)
+	scale_y := f32(new_hch) / f32(max(old_hch, 1))
+	_ = old_hh; _ = new_hh
+	v.origin_x = cx * scale_x - f32(rect.w) * 0.5
+	v.origin_y = cy * scale_y - f32(rect.h) * 0.5
 }
 
 map_view_pan :: proc(v: ^Map_View, dx, dy: int) {
@@ -82,15 +129,86 @@ map_view_pan :: proc(v: ^Map_View, dx, dy: int) {
 	v.origin_y += f32(dy)
 }
 
-map_view_tile_at :: proc(v: ^Map_View, rect: Rect, px, py: int) -> (x, y: i32, ok: bool) {
-	if !rect_contains(rect, px, py) { return 0, 0, false }
+map_hex_point_inside :: proc(dx, dy, hw, hh, hch: f32) -> bool {
+	if dx < 0 || dx >= hw || dy < 0 || dy >= hh { return false }
+	slant := f32(max(hh - f32(hch), 0))
+	if slant <= 0 { return true }
+	half := hw * 0.5
+	halfw := half
+	if dy < slant {
+		halfw = half * (dy / slant)
+	} else if dy > f32(hch) {
+		halfw = half * ((hh - dy) / slant)
+	}
+	return dx >= half - halfw && dx < half + halfw
+}
+
+map_view_tile_at :: proc(
+	v: ^Map_View,
+	rect: Rect,
+	px, py: int,
+	world_w, world_h: int,
+	xwrap: bool,
+) -> (x, y: i32, ok: bool) {
+	if !rect_contains(rect, px, py) || world_w <= 0 || world_h <= 0 { return 0, 0, false }
 	wx := f32(px - rect.x) + v.origin_x
 	wy := f32(py - rect.y) + v.origin_y
-	ts := f32(v.tile_size)
-	if ts <= 0 { return 0, 0, false }
-	x = i32(int(wx / ts) if wx >= 0 else int(wx / ts) - 1)
-	y = i32(int(wy / ts) if wy >= 0 else int(wy / ts) - 1)
-	return x, y, true
+	hw := f32(v.tile_size)
+	if hw <= 0 { return 0, 0, false }
+	hh, hch_i := map_hex_dims(v.tile_size)
+	hch := f32(hch_i)
+	// y maps from row_from_top r = world_h-1-y
+	approx_y := ((f32(world_h - 1) * hch + f32(hh) * 0.5) - wy) / hch
+	yg := map_floor_i(approx_y + 0.5)
+	approx_x := (wx - f32(yg) * hw * 0.5 - hw * 0.5) / hw
+	xg := map_floor_i(approx_x + 0.5)
+	best_dist: f32 = 1e30
+	best_x := 0
+	best_y := 0
+	have_best := false
+	for oy := -3; oy <= 3; oy += 1 {
+		cy_i := yg + oy
+		if cy_i < 0 || cy_i >= world_h { continue }
+		for ox := -4; ox <= 4; ox += 1 {
+			cx_i := xg + ox
+			if !xwrap && (cx_i < 0 || cx_i >= world_w) { continue }
+			sx := f32(cx_i) * hw + f32(cy_i) * hw * 0.5
+			sy := f32(world_h - 1 - cy_i) * hch
+			if map_hex_point_inside(wx - sx, wy - sy, hw, f32(hh), hch) {
+				rx := cx_i
+				if xwrap {
+					rx = ((cx_i % world_w) + world_w) % world_w
+				}
+				return i32(rx), i32(cy_i), true
+			}
+			// Track nearest center for boundary/outside fallback.
+			dx := wx - (sx + hw * 0.5)
+			dy := wy - (sy + f32(hh) * 0.5)
+			d2 := dx * dx + dy * dy
+			if d2 < best_dist {
+				best_dist = d2
+				best_x = cx_i
+				best_y = cy_i
+				have_best = true
+			}
+		}
+	}
+	if have_best {
+		rx := best_x
+		if xwrap { rx = ((rx % world_w) + world_w) % world_w }
+		if rx >= 0 && rx < world_w && best_y >= 0 && best_y < world_h {
+			return i32(rx), i32(best_y), true
+		}
+	}
+	return 0, 0, false
+}
+
+map_view_cell_screen :: proc(v: ^Map_View, rect: Rect, tx, ty, world_h: int) -> (int, int) {
+	hw := f32(v.tile_size)
+	hh, hch := map_hex_dims(v.tile_size)
+	sx := f32(tx) * hw + f32(ty) * hw * 0.5 + hw * 0.5
+	sy := f32(world_h - 1 - ty) * f32(hch) + f32(hh) * 0.5
+	return rect.x + int(sx - v.origin_x), rect.y + int(sy - v.origin_y)
 }
 
 map_terrain_fallback_color :: proc(name: string) -> [3]u8 {
@@ -198,6 +316,79 @@ canvas_fill_diamond :: proc(c: ^Canvas, cx, cy, half_w, half_h: int, r, g, b, a:
 			}
 		}
 	}
+}
+
+canvas_hex_span :: proc(sx, sy, hw, hh, hch, oy: int) -> (x0, x1: int, ok: bool) {
+	if oy < 0 || oy >= hh { return 0, 0, false }
+	slant := hh - hch
+	if slant <= 0 { return sx, sx + hw, true }
+	ymid := f32(oy) + 0.5
+	half := f32(hw) * 0.5
+	halfw := half
+	if ymid < f32(slant) {
+		halfw = half * (ymid / f32(slant))
+	} else if ymid > f32(hch) {
+		halfw = half * ((f32(hh) - ymid) / f32(slant))
+	}
+	left := f32(sx) + half - halfw
+	right := f32(sx) + half + halfw
+	// Pixel centers inside [left,right).
+	x0 = map_ceil_i(left - 0.5)
+	x1 = map_ceil_i(right - 0.5)
+	if x1 <= x0 { return 0, 0, false }
+	return x0, x1, true
+}
+
+canvas_fill_hex :: proc(c: ^Canvas, sx, sy, hw, hh, hch: int, r, g, b, a: u8) {
+	for oy := 0; oy < hh; oy += 1 {
+		py := sy + oy
+		if py < c.clip.y || py >= c.clip.y + c.clip.h { continue }
+		x0, x1, ok := canvas_hex_span(sx, sy, hw, hh, hch, oy)
+		if !ok { continue }
+		if x0 < c.clip.x { x0 = c.clip.x }
+		if x1 > c.clip.x + c.clip.w { x1 = c.clip.x + c.clip.w }
+		for px := x0; px < x1; px += 1 {
+			if a == 255 {
+				framebuffer_set_pixel(c.fb, px, py, r, g, b, 255)
+			} else {
+				canvas_blend_pixel(c, px, py, r, g, b, a)
+			}
+		}
+	}
+}
+
+canvas_draw_image_hex :: proc(c: ^Canvas, img: ^Image, sx, sy, hw, hh, hch: int) {
+	if img == nil || img.width <= 0 || img.height <= 0 || hw <= 0 || hh <= 0 { return }
+	for oy := 0; oy < hh; oy += 1 {
+		py := sy + oy
+		if py < c.clip.y || py >= c.clip.y + c.clip.h { continue }
+		x0, x1, ok := canvas_hex_span(sx, sy, hw, hh, hch, oy)
+		if !ok { continue }
+		if x0 < c.clip.x { x0 = c.clip.x }
+		if x1 > c.clip.x + c.clip.w { x1 = c.clip.x + c.clip.w }
+		sy_img := (i64(oy) * i64(img.height)) / i64(hh)
+		for px := x0; px < x1; px += 1 {
+			u := px - sx
+			sx_img := (i64(u) * i64(img.width)) / i64(hw)
+			si := (int(sy_img) * img.width + int(sx_img)) * 4
+			if si + 3 >= len(img.pixels) { continue }
+			alpha := img.pixels[si + 3]
+			if alpha == 0 { continue }
+			canvas_blend_pixel(c, px, py, img.pixels[si], img.pixels[si + 1], img.pixels[si + 2], alpha)
+		}
+	}
+}
+
+canvas_stroke_hex :: proc(c: ^Canvas, sx, sy, hw, hh, hch: int, thick: int, r, g, b, a: u8) {
+	slant := hh - hch
+	cx := sx + hw / 2
+	// Vertices: top, upper-right, lower-right, bottom, lower-left, upper-left.
+	map_draw_arrow(c, cx, sy, sx + hw, sy + slant, thick, {r, g, b}, a)
+	map_draw_arrow(c, sx + hw, sy + slant, sx + hw, sy + hch, max(thick, 1), {r, g, b}, a)
+	map_draw_arrow(c, sx + hw, sy + hch, cx, sy + hh, thick, {r, g, b}, a)
+	map_draw_arrow(c, cx, sy + hh, sx, sy + hch, thick, {r, g, b}, a)
+	map_draw_arrow(c, sx, sy + hch, sx, sy + slant, max(thick, 1), {r, g, b}, a)
+	map_draw_arrow(c, sx, sy + slant, cx, sy, thick, {r, g, b}, a)
 }
 
 canvas_draw_image_iso_tile :: proc(c: ^Canvas, img: ^Image, cx, cy, half_w, half_h: int) {
@@ -408,38 +599,124 @@ render_map_to_canvas :: proc(
 		render_map_iso_to_canvas(app, c, map_rect)
 		return
 	}
-	tile := v.tile_size
-	if tile <= 0 { return }
+	hw := v.tile_size
+	if hw <= 0 { return }
+	hh, hch := map_hex_dims(hw)
 	world_w := int(p.geometry.width)
 	world_h := int(p.geometry.height)
+	if world_w <= 0 || world_h <= 0 { return }
+	xwrap := st.area.xwrap
 
 	old_clip := canvas_push_clip(c, map_rect)
-	// Background.
 	theme_fill(c, map_rect, Theme_Color{10, 14, 20, 255})
-
-	// Determine visible cell range.
-	x0 := max(0, int(v.origin_x / f32(tile)) - 1)
-	y0 := max(0, int(v.origin_y / f32(tile)) - 1)
-	x1 := min(world_w, int((v.origin_x + f32(map_rect.w)) / f32(tile)) + 2)
-	y1 := min(world_h, int((v.origin_y + f32(map_rect.h)) / f32(tile)) + 2)
 
 	features := engine.runtime_ui_feature_list(&g.rt)
 	defer delete(features)
 
-	for yy := y0; yy < y1; yy += 1 {
-		for xx := x0; xx < x1; xx += 1 {
-			tx := map_rect.x + int(f32(xx * tile) - v.origin_x)
-			ty := map_rect.y + int(f32(yy * tile) - v.origin_y)
+	// Visible row range (y increases upward historically, r from top).
+	r0 := map_floor_i((v.origin_y - f32(hh)) / f32(hch)) - 1
+	r1 := map_ceil_i((v.origin_y + f32(map_rect.h)) / f32(hch)) + 1
+	if r0 < 0 { r0 = 0 }
+	if r1 > world_h - 1 { r1 = world_h - 1 }
+
+	draw_cell_overlays :: proc(
+		c: ^Canvas, app: ^UI_App, p: ^engine.Side_Projection, opt: ^Map_Options,
+		tx, ty, sx, sy, hw, hh, hch: int, info: engine.UI_Cell_Info, xx, yy: int,
+	) {
+		_ = tx; _ = ty
+		if opt.coverage {
+			if info.covered { canvas_fill_hex(c, sx, sy, hw, hh, hch, 90, 150, 235, 28) }
+			else { canvas_fill_hex(c, sx, sy, hw, hh, hch, 20, 30, 60, 60) }
+		}
+		if opt.elevations {
+			el := max(info.elevation, 0)
+			level := clamp(f32(el) / 3000.0, 0.0, 1.0)
+			rr := u8(40 + int(160 * level))
+			gg := u8(170 - int(60 * level))
+			bb := u8(190 - int(110 * level))
+			canvas_fill_hex(c, sx, sy, hw, hh, hch, rr, gg, bb, 110)
+		}
+		if opt.lighting {
+			dx := f32(xx) - f32(p.geometry.sunx)
+			dy := f32(yy) - f32(p.geometry.suny)
+			dist := abs(dx) + abs(dy)
+			if dist > f32(max(p.geometry.halfwidth, p.geometry.halfheight)) {
+				canvas_fill_hex(c, sx, sy, hw, hh, hch, 10, 20, 64, 115)
+			} else {
+				canvas_fill_hex(c, sx, sy, hw, hh, hch, 255, 240, 170, 18)
+			}
+		}
+		if opt.people && info.has_people {
+			canvas_fill_hex(c, sx, sy, hw, hh, hch, 245, 220, 70, 75)
+			if hw >= 8 {
+				d := max(hw / 8, 1)
+				canvas_fill_rect(c, sx + hw / 2 - d, sy + hh / 2 - d, d * 2, d * 2, 90, 50, 20, 210)
+			}
+		}
+		if opt.control && info.has_control {
+			cc := map_side_color(info.control_side)
+			canvas_fill_hex(c, sx, sy, hw, hh, hch, cc[0], cc[1], cc[2], 90)
+		}
+		if opt.temperature {
+			t := clamp(f32(info.temperature) / 100.0 + 0.5, 0.0, 1.0)
+			rr := u8(30 + int(210 * t))
+			gg := u8(100 + int(80 * (1.0 - abs(t * 2.0 - 1.0))))
+			bb := u8(220 - int(170 * t))
+			canvas_fill_hex(c, sx, sy, hw, hh, hch, rr, gg, bb, 85)
+		}
+		if opt.clouds && info.clouds > 0 {
+			alpha := u8(min(60 + info.clouds * 12, 150))
+			canvas_fill_hex(c, sx, sy, hw, hh, hch, 242, 247, 255, alpha)
+		}
+		if opt.winds && info.wind != 0 && hw >= 8 {
+			dir := ((xx + yy + int(info.wind)) % 6 + 6) % 6
+			dd := [6][2]int{{1, 0}, {1, 1}, {0, 1}, {-1, 0}, {-1, -1}, {0, -1}}
+			m := max(hw / 5, 1)
+			cx := sx + hw / 2
+			cy := sy + hh / 2
+			ex := cx + dd[dir][0] * m
+			ey := cy + dd[dir][1] * m
+			alpha := u8(clamp(100 + abs(info.wind) * 25, 100, 230))
+			map_draw_arrow(c, cx, cy, ex, ey, max(hw / 14, 1), [3]u8{225, 240, 255}, alpha)
+		}
+		if opt.power {
+			hp_sum: i32 = 0
+			for &ou in p.own_units {
+				if ou.alive && ou.x == i32(xx) && ou.y == i32(yy) { hp_sum += ou.hp }
+			}
+			if hp_sum > 0 {
+				a := u8(clamp(80 + hp_sum * 6, 80, 210))
+				canvas_fill_hex(c, sx, sy, hw, hh, hch, 255, 185, 35, a)
+			}
+		}
+	}
+
+	for r := r0; r <= r1; r += 1 {
+		yy := world_h - 1 - r
+		sy := map_rect.y + int(f32(r * hch) - v.origin_y)
+		if sy >= map_rect.y + map_rect.h || sy + hh <= map_rect.y { continue }
+		x_lo := map_floor_i((v.origin_x - f32(yy) * f32(hw) * 0.5) / f32(hw)) - 2
+		x_hi := map_ceil_i((v.origin_x + f32(map_rect.w) - f32(yy) * f32(hw) * 0.5) / f32(hw)) + 2
+		if !xwrap {
+			if x_lo < 0 { x_lo = 0 }
+			if x_hi > world_w - 1 { x_hi = world_w - 1 }
+		}
+		if x_lo > x_hi { continue }
+		for xx_raw := x_lo; xx_raw <= x_hi; xx_raw += 1 {
+			xx := xx_raw
+			if xwrap { xx = ((xx_raw % world_w) + world_w) % world_w }
+			if xx < 0 || xx >= world_w { continue }
+			sx := map_rect.x + int(f32(xx_raw * hw) + f32(yy) * f32(hw) * 0.5 - v.origin_x)
+			if sx >= map_rect.x + map_rect.w || sx + hw <= map_rect.x { continue }
 			info := engine.runtime_ui_cell_info(&g.rt, p, i32(xx), i32(yy))
 			if !info.in_area {
-				canvas_fill_rect(c, tx, ty, tile, tile, 10, 14, 20, 255)
+				canvas_fill_hex(c, sx, sy, hw, hh, hch, 10, 14, 20, 255)
 				continue
 			}
 			if !info.visible {
-				// Fog / unseen terrain.
-				canvas_fill_rect(c, tx, ty, tile, tile, 17, 23, 34, 255)
-				if tile >= 16 {
-					canvas_fill_rect(c, tx + tile / 2, ty + tile / 2, 1, 1, 40, 52, 70, 255)
+				canvas_fill_hex(c, sx, sy, hw, hh, hch, 17, 23, 34, 255)
+				if hw >= 16 {
+					canvas_fill_rect(c, sx + hw / 2, sy + hh / 2, 1, 1, 40, 52, 70, 255)
 				}
 				continue
 			}
@@ -456,181 +733,182 @@ render_map_to_canvas :: proc(
 			}
 			if img != nil {
 				if img.width == 1 && img.height == 1 {
-					r, gg, b, _, ok := image_pixel(img, 0, 0)
-					if ok { canvas_fill_rect(c, tx, ty, tile, tile, r, gg, b, 255) }
+					rr, gg, bb, _, okp := image_pixel(img, 0, 0)
+					if okp { canvas_fill_hex(c, sx, sy, hw, hh, hch, rr, gg, bb, 255) }
 				} else {
-					canvas_draw_image_scaled(c, img, tx, ty, tile, tile)
+					canvas_draw_image_hex(c, img, sx, sy, hw, hh, hch)
 				}
 			} else {
 				fb := map_terrain_fallback_color(terr)
-				canvas_fill_rect(c, tx, ty, tile, tile, fb[0], fb[1], fb[2], 255)
+				canvas_fill_hex(c, sx, sy, hw, hh, hch, fb[0], fb[1], fb[2], 255)
 			}
-			// Overlays clipped to tile rect.
-			old := canvas_push_clip(c, Rect{x = tx, y = ty, w = tile, h = tile})
-			if opt.coverage {
-				if info.covered { canvas_fill_rect(c, tx, ty, tile, tile, 90, 150, 235, 28) }
-				else { canvas_fill_rect(c, tx, ty, tile, tile, 20, 30, 60, 60) }
-			}
-			if opt.elevations {
-				el := max(info.elevation, 0)
-				level := clamp(f32(el) / 3000.0, 0.0, 1.0)
-				rr := u8(40 + int(160 * level))
-				gg := u8(170 - int(60 * level))
-				bb := u8(190 - int(110 * level))
-				canvas_fill_rect(c, tx, ty, tile, tile, rr, gg, bb, 110)
-				interval := max(opt.contour_interval, 1)
-				if info.elevation > 0 && (info.elevation / interval) % 2 == 0 {
-					canvas_fill_rect(c, tx, ty, tile, 1, 30, 30, 30, 100)
-				}
-			}
-			if opt.lighting {
-				// Sun-centered daylight/night approximation using projected geometry.
-				dx := f32(xx) - f32(p.geometry.sunx)
-				dy := f32(yy) - f32(p.geometry.suny)
-				dist := abs(dx) + abs(dy)
-				if dist > f32(max(p.geometry.halfwidth, p.geometry.halfheight)) {
-					canvas_fill_rect(c, tx, ty, tile, tile, 10, 20, 64, 115)
-				} else {
-					canvas_fill_rect(c, tx, ty, tile, tile, 255, 240, 170, 18)
-				}
-			}
-			if opt.people && info.has_people {
-				canvas_fill_rect(c, tx, ty, tile, tile, 245, 220, 70, 75)
-				if tile >= 8 {
-					d := max(tile / 8, 1)
-					canvas_fill_rect(c, tx + tile / 2 - d, ty + tile / 2 - d, d * 2, d * 2, 90, 50, 20, 210)
-				}
-			}
-			if opt.control && info.has_control {
-				cc := map_side_color(info.control_side)
-				canvas_fill_rect(c, tx, ty, tile, tile, cc[0], cc[1], cc[2], 90)
-			}
-			if opt.temperature {
-				t := clamp(f32(info.temperature) / 100.0 + 0.5, 0.0, 1.0)
-				rr := u8(30 + int(210 * t))
-				gg := u8(100 + int(80 * (1.0 - abs(t * 2.0 - 1.0))))
-				bb := u8(220 - int(170 * t))
-				canvas_fill_rect(c, tx, ty, tile, tile, rr, gg, bb, 85)
-			}
-			if opt.clouds && info.clouds > 0 {
-				alpha := u8(min(60 + info.clouds * 12, 150))
-				canvas_fill_rect(c, tx, ty, tile, tile, 242, 247, 255, alpha)
-			}
-			if opt.winds && info.wind != 0 && tile >= 8 {
-				// Presentation arrow: direction derived from cell+wind sample;
-				// wind strength modulates alpha/thickness.
-				dir := ((xx + yy + int(info.wind)) % 6 + 6) % 6
-				// 6 hex directions.
-				dd := [6][2]int{{1, 0}, {1, 1}, {0, 1}, {-1, 0}, {-1, -1}, {0, -1}}
-				m := max(tile / 5, 1)
-				cx := tx + tile / 2
-				cy := ty + tile / 2
-				ex := cx + dd[dir][0] * m
-				ey := cy + dd[dir][1] * m
-				alpha := u8(clamp(100 + abs(info.wind) * 25, 100, 230))
-				map_draw_arrow(c, cx, cy, ex, ey, max(tile / 14, 1), [3]u8{225, 240, 255}, alpha)
-			}
-			if opt.power {
-				// Sum own unit HP in this cell from projection.
-				hp_sum: i32 = 0
-				for &ou in p.own_units {
-					if ou.alive && ou.x == i32(xx) && ou.y == i32(yy) { hp_sum += ou.hp }
-				}
-				if hp_sum > 0 {
-					a := u8(clamp(80 + hp_sum * 6, 80, 210))
-					canvas_fill_rect(c, tx, ty, tile, tile, 255, 185, 35, a)
-				}
-			}
-			canvas_pop_clip(c, old)
+			draw_cell_overlays(c, app, p, opt, xx, yy, sx, sy, hw, hh, hch, info, xx, yy)
 
 			if opt.grid {
-				ol := [4]u8{190, 200, 214, 70}
-				canvas_fill_rect(c, tx, ty, tile, 1, ol[0], ol[1], ol[2], ol[3])
-				canvas_fill_rect(c, tx, ty, 1, tile, ol[0], ol[1], ol[2], ol[3])
+				canvas_stroke_hex(c, sx, sy, hw, hh, hch, 1, 190, 200, 214, 70)
 			}
-			if opt.coordinates && tile >= 16 && (tile >= 32 || (xx % 5 == 0 && yy % 5 == 0)) {
+			if opt.coordinates && hw >= 16 && (hw >= 32 || (xx % 5 == 0 && yy % 5 == 0)) {
 				label := fmt.tprintf("%d,%d", xx, yy)
-				theme_text_clipped(c, Rect{x = tx, y = ty, w = tile, h = tile}, tx + 1, ty + 1, label, Theme_Color{230, 235, 240, 140}, 1.0)
+				theme_text_clipped(c, Rect{x = sx, y = sy + hh / 2 - 4, w = hw, h = 12}, sx + 3, sy + hh / 2 - 4,
+					label, Theme_Color{230, 235, 240, 140}, 1.0)
 			}
 			if opt.meridians && opt.meridian_interval > 0 {
-				interval := int(opt.meridian_interval)
-				if interval < 1 { interval = 1 }
+				interval := max(int(opt.meridian_interval), 1)
 				if xx % interval == 0 {
-					canvas_fill_rect(c, tx, ty, 1, tile, 240, 215, 120, 90)
+					map_draw_arrow(c, sx + hw / 2, sy + 2, sx + hw / 2, sy + hh - 2, 1, {240, 215, 120}, 90)
+				}
+			}
+			if opt.feature_boundaries {
+				// Compare against three forward neighbors sharing the right,
+				// upper-right, and lower-right hex edges.
+				nx := xx + 1
+				if xwrap { nx = ((nx % world_w) + world_w) % world_w }
+				ri := engine.runtime_ui_cell_info(&g.rt, p, i32(nx), i32(yy))
+				if ri.in_area && ri.visible && ri.terrain_type != info.terrain_type {
+					// shared right vertical edge (p1-p2)
+					map_draw_arrow(c, sx + hw, sy + hh - hch, sx + hw, sy + hch, 1, {28, 18, 10}, 220)
+				}
+				if yy + 1 < world_h {
+					ui := engine.runtime_ui_cell_info(&g.rt, p, i32(xx), i32(yy + 1))
+					if ui.in_area && ui.visible && ui.terrain_type != info.terrain_type {
+						// shared upper-right slanted edge (p0-p1)
+						map_draw_arrow(c, sx + hw / 2, sy, sx + hw, sy + hh - hch, 1, {28, 18, 10}, 220)
+					}
+				}
+				if yy - 1 >= 0 {
+					nx2 := xx + 1
+					if xwrap { nx2 = ((nx2 % world_w) + world_w) % world_w }
+					di := engine.runtime_ui_cell_info(&g.rt, p, i32(nx2), i32(yy - 1))
+					if di.in_area && di.visible && di.terrain_type != info.terrain_type {
+						// shared lower-right slanted edge (p2-p3)
+						map_draw_arrow(c, sx + hw, sy + hch, sx + hw / 2, sy + hh, 1, {28, 18, 10}, 220)
+					}
 				}
 			}
 		}
 	}
 
-	// Feature boundaries and names.
-	if opt.feature_boundaries {
-		for yy := y0; yy < y1; yy += 1 {
-			for xx := x0; xx < x1; xx += 1 {
-				info := engine.runtime_ui_cell_info(&g.rt, p, i32(xx), i32(yy))
-				if !info.visible { continue }
-				tx := map_rect.x + int(f32(xx * tile) - v.origin_x)
-				ty := map_rect.y + int(f32(yy * tile) - v.origin_y)
-				if xx + 1 < world_w {
-					ri := engine.runtime_ui_cell_info(&g.rt, p, i32(xx + 1), i32(yy))
-					if ri.visible && ri.terrain_type != info.terrain_type {
-						canvas_fill_rect(c, tx + tile - 1, ty, 1, tile, 28, 18, 10, 220)
-					}
-				}
-				if yy + 1 < world_h {
-					bi := engine.runtime_ui_cell_info(&g.rt, p, i32(xx), i32(yy + 1))
-					if bi.visible && bi.terrain_type != info.terrain_type {
-						canvas_fill_rect(c, tx, ty + tile - 1, tile, 1, 28, 18, 10, 220)
-					}
-				}
-			}
-		}
-	}
 	if opt.feature_names {
 		for &f in features {
 			if f.x < 0 || f.y < 0 { continue }
-			tx := map_rect.x + int(f32(int(f.x) * tile) - v.origin_x)
-			ty := map_rect.y + int(f32(int(f.y) * tile) - v.origin_y)
+			sxw := f32(f.x) * f32(hw) + f32(f.y) * f32(hw) * 0.5
+			syw := f32(world_h - 1 - int(f.y)) * f32(hch)
+			tx := map_rect.x + int(sxw - v.origin_x)
+			ty := map_rect.y + int(syw - v.origin_y)
 			if rect_contains(map_rect, tx, ty) && len(f.name) > 0 {
 				theme_text_clipped(c, map_rect, tx, ty + 1, f.name, Theme_Color{248, 232, 158, 210}, 1.0)
 			}
 		}
 	}
 
-	// Unit sprites.
+	// Unit sprites, drawn with classic embedded emblem overlays.
 	sprites := engine.runtime_ui_unit_sprites(&g.rt, p)
 	defer delete(sprites)
+	period := f32(world_w * hw)
 	for &sp in sprites {
 		if sp.x < 0 || sp.y < 0 || int(sp.x) >= world_w || int(sp.y) >= world_h { continue }
-		if sp.x < i32(x0 - 1) || sp.x > i32(x1 + 1) || sp.y < i32(y0 - 1) || sp.y > i32(y1 + 1) { continue }
-		tx := map_rect.x + int(f32(int(sp.x) * tile) - v.origin_x)
-		ty := map_rect.y + int(f32(int(sp.y) * tile) - v.origin_y)
-		img: ^Image = nil
-		if len(sp.image_name) > 0 { img, _ = assets_get_image(&app.assets, sp.image_name) }
-		if img == nil && len(sp.utype_name) > 0 { img, _ = assets_get_image(&app.assets, sp.utype_name) }
-		if img != nil && tile >= 12 {
-			canvas_draw_image_scaled(c, img, tx, ty, tile, tile)
+		base_sx := f32(int(sp.x) * hw) + f32(int(sp.y)) * f32(hw) * 0.5
+		k_lo := 0
+		k_hi := 0
+		if xwrap {
+			k_lo = map_floor_i((v.origin_x - f32(hw) - base_sx) / period)
+			k_hi = map_ceil_i((v.origin_x + f32(map_rect.w) + f32(hw) - base_sx) / period)
 		} else {
-			// Small zoom / missing asset fallback: side-colored marker.
-			col := map_side_color(sp.side_id)
-			inset := max(tile / 4, 1)
-			side := max(tile - inset * 2, 2)
-			canvas_fill_rect(c, tx + inset, ty + inset, side, side, col[0], col[1], col[2], 255)
+			screen_x := base_sx
+			if screen_x + f32(hw) < v.origin_x || screen_x > v.origin_x + f32(map_rect.w) { continue }
 		}
-		if sp.is_own && tile >= 16 {
-			// Subtle green completion marker on own units.
-			canvas_fill_rect(c, tx + 1, ty + tile - 2, tile - 2, 1, 108, 214, 142, 160)
-		}
-		if opt.ai_info {
-			sidx := engine.init_side_index_by_id(st, sp.side_id)
-			if sidx >= 0 && engine.sc_side_has_ai(st, sidx) {
-				canvas_fill_rect(c, tx, ty, tile, 2, 255, 225, 40, 230)
+		for kk := k_lo; kk <= k_hi; kk += 1 {
+			copy_sx := base_sx + f32(kk) * period
+			sx := map_rect.x + int(copy_sx - v.origin_x)
+			sy := map_rect.y + int(f32(world_h - 1 - int(sp.y)) * f32(hch) - v.origin_y)
+			if sx >= map_rect.x + map_rect.w || sx + hw <= map_rect.x ||
+			   sy >= map_rect.y + map_rect.h || sy + hh <= map_rect.y { continue }
+			usize := hw
+			ux := sx + (hw - usize) / 2
+			uy := sy + (hh - usize) / 2
+			img: ^Image = nil
+			meta: Asset_Image_Meta
+			if len(sp.image_name) > 0 {
+				img, meta, _ = assets_get_image_full(&app.assets, sp.image_name)
 			}
-		}
-		if opt.unit_names && tile >= 16 && len(sp.utype_name) > 0 {
-			theme_text_clipped(c, map_rect, tx + 1, ty + tile - 9, sp.utype_name, Theme_Color{235, 240, 248, 230}, 1.0)
-		}
-		if sp.is_own && sp.uid == g.selected_unit {
-			canvas_stroke_rect(c, tx, ty, tile, tile, 2, 235, 205, 70, 255)
+			if img == nil && len(sp.utype_name) > 0 {
+				img, meta, _ = assets_get_image_full(&app.assets, sp.utype_name)
+			}
+			if img != nil && hw >= 12 {
+				img_w := img.width
+				img_h := img.height
+				if img_w == 1 && img_h == 1 {
+					r0p, g0p, b0p, _, okp := image_pixel(img, 0, 0)
+					if okp { canvas_fill_hex(c, sx, sy, hw, hh, hch, r0p, g0p, b0p, 255) }
+				} else {
+					canvas_draw_image_scaled(c, img, ux, uy, usize, usize)
+				}
+				// Draw side emblem at historical embed location unless the unit
+				// sprite already embeds the matching emblem.
+				emblem := engine.runtime_ui_side_emblem(&g.rt, sp.side_id)
+				if len(emblem) > 0 && emblem != "none" {
+					if meta.embed_name == emblem { /* already embedded */ }
+					else {
+						eimg, _ := assets_get_image(&app.assets, emblem)
+						if eimg == nil {
+							alt := fmt.tprintf("s%d", sp.side_id)
+							eimg, _ = assets_get_image(&app.assets, alt)
+						}
+						if eimg != nil && img_w > 0 && img_h > 0 {
+							ew: int
+							eh: int
+							if meta.has_embed_size {
+								ew = max(1, (meta.embed_w * usize) / img_w)
+								eh = max(1, (meta.embed_h * usize) / img_h)
+							} else if eimg.width == 1 && eimg.height == 1 {
+								ew = min(usize, max(8, usize / 4))
+								eh = min(usize, max(6, usize / 5))
+							} else {
+								ew = min(usize, max(8, usize / 4))
+								eh = max(1, (ew * eimg.height) / max(eimg.width, 1))
+								if eh > usize { eh = usize; ew = max(1, (eh * eimg.width) / max(eimg.height, 1)) }
+							}
+							ex := ux + usize - ew
+							ey := uy
+							if meta.has_embed_at {
+								ex = ux + (meta.embed_x * usize) / img_w
+								ey = uy + (meta.embed_y * usize) / img_h
+							}
+							if ex + ew > ux + usize { ex = ux + usize - ew }
+							if ey + eh > uy + usize { ey = uy + usize - eh }
+							if ex < ux { ex = ux }
+							if ey < uy { ey = uy }
+							if eimg.width == 1 && eimg.height == 1 {
+								rp, gp, bp, _, okp := image_pixel(eimg, 0, 0)
+								if okp { canvas_fill_rect(c, ex, ey, ew, eh, rp, gp, bp, 255) }
+							} else {
+								canvas_draw_image_scaled(c, eimg, ex, ey, ew, eh)
+							}
+						}
+					}
+				}
+			} else {
+				// Missing asset fallback: side-colored hex marker.
+				col := map_side_color(sp.side_id)
+				inset := max(hw / 4, 1)
+				side := max(hw - inset * 2, 2)
+				canvas_fill_rect(c, sx + inset, sy + inset, side, side, col[0], col[1], col[2], 255)
+			}
+			if sp.is_own && hw >= 16 {
+				canvas_fill_rect(c, sx + 1, sy + hh - 2, hw - 2, 1, 108, 214, 142, 160)
+			}
+			if opt.ai_info {
+				sidx := engine.init_side_index_by_id(st, sp.side_id)
+				if sidx >= 0 && engine.sc_side_has_ai(st, sidx) {
+					canvas_fill_rect(c, sx, sy, hw, max(hh / 12, 2), 255, 225, 40, 230)
+				}
+			}
+			if opt.unit_names && hw >= 16 && len(sp.utype_name) > 0 {
+				theme_text_clipped(c, map_rect, sx + 1, sy + hh - 9, sp.utype_name, Theme_Color{235, 240, 248, 230}, 1.0)
+			}
+			if sp.is_own && sp.uid == g.selected_unit {
+				canvas_stroke_hex(c, sx, sy, hw, hh, hch, 2, 235, 205, 70, 255)
+			}
 		}
 	}
 

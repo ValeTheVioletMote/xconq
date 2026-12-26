@@ -285,10 +285,16 @@ ui_app_click_cell :: proc(app: ^UI_App, tx, ty: i32) {
 	if app.game.options.isometric {
 		px, py = map_iso_cell_center(lr, &app.game.mapview, int(tx), int(ty), int(app.game.rt.st.area.height))
 	} else {
-		tile := f32(app.game.mapview.tile_size)
-		if tile <= 0 { return }
-		px = lr.x + int(f32(tx) * tile - app.game.mapview.origin_x + tile * 0.5)
-		py = lr.y + int(f32(ty) * tile - app.game.mapview.origin_y + tile * 0.5)
+		ww := int(app.game.rt.st.area.width)
+		wh := int(app.game.rt.st.area.height)
+		hw := app.game.mapview.tile_size
+		if hw <= 0 { return }
+		px, py = map_view_cell_screen(&app.game.mapview, lr, int(tx), int(ty), wh)
+		if app.game.rt.st.area.xwrap && ww > 0 {
+			period := ww * hw
+			for px < lr.x && period > 0 { px += period }
+			for px >= lr.x + lr.w && period > 0 { px -= period }
+		}
 	}
 	app_game_map_click(app, px, py)
 }

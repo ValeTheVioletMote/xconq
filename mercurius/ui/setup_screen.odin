@@ -397,39 +397,30 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	if entry != nil {
 		world_reserved := 17 if m.supports_world_size else 0
 		variant_bottom := lay.variants.y + lay.variants.h - 2 - world_reserved
-		// Bool variant checkboxes in rows.
+		// Unified checkbox rows (custom and system variants) with display
+		// names; use multiple columns when the panel is wide enough.
+		cols := 1
+		if lay.variants.w >= 560 { cols = 3 }
+		else if lay.variants.w >= 360 { cols = 2 }
+		col_w := max(20, lay.variants.w / cols)
+		row_h := 13
+		rows_avail := max(1, (variant_bottom - vy) / row_h)
 		for &t, ti in m.bool_toggles {
-			row := Rect{x = lay.variants.x, y = vy, w = lay.variants.w, h = 13}
-			if vy + 13 > variant_bottom { break }
+			row_i := ti / cols
+			col_i := ti % cols
+			if row_i >= rows_avail { break }
+			row := Rect{
+				x = lay.variants.x + col_i * col_w,
+				y = vy + row_i * row_h,
+				w = col_w - 2, h = row_h,
+			}
 			hot := rect_contains(row, app.hover_x, app.hover_y)
 			if hot { theme_fill(c, row, T_HOVER) }
-			label := fmt.tprintf("[%s] %s", t.value ? "x" : " ", t.key)
+			label := fmt.tprintf("[%s] %s", t.value ? "x" : " ", t.label)
 			theme_text_clipped(c, row, row.x + 2, row.y + 2, label, T_TEXT, 1.0)
 			app_list_add_hot(app, row, .SetupVariant, ti, 0, t.key)
-			vy += 13
-			vx = lay.variants.x
-			_ = vx
 		}
-		// Named variants as toggle buttons next to/after bool list.
-		named_x := lay.variants.x
-		named_y := vy
-		named_i := 0
-		for &v in entry.variants {
-			if setup_is_bool_variant(v) { continue }
-			bw := min(text_width(v.key, 1.0) + 12, lay.variants.w)
-			if named_x + bw > lay.variants.x + lay.variants.w {
-				named_x = lay.variants.x
-				named_y += 15
-			}
-			if named_y + 14 > variant_bottom { break }
-			br := Rect{x = named_x, y = named_y, w = bw, h = 14}
-			sel := gdl.slice_contains(m.selected_variants[:], v.key)
-			theme_button(c, br, v.key, rect_contains(br, app.hover_x, app.hover_y), sel, false)
-			// Hot index encodes named variant offset (see app_setup_hot_click).
-			app_list_add_hot(app, br, .SetupVariant, len(m.bool_toggles) + named_i, 0, v.key)
-			named_x += bw + 3
-			named_i += 1
-		}
+		_ = vx
 		// World-size controls: compact per-field controls adjacent to editable
 		// values, with fine +/-1 and coarse +/-10 steps.
 		if m.supports_world_size {

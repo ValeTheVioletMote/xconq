@@ -279,7 +279,7 @@ app_map_center_on :: proc(app: ^UI_App, lr: Rect, cx, cy: f32) {
 	if g.options.isometric {
 		map_view_center_on_iso(&g.mapview, lr, cx, cy, ww, wh)
 	} else {
-		map_view_center_on(&g.mapview, lr, cx, cy)
+		map_view_center_on(&g.mapview, lr, cx, cy, wh)
 	}
 }
 
@@ -291,7 +291,7 @@ app_map_clamp :: proc(app: ^UI_App, lr: Rect) {
 	if g.options.isometric {
 		map_view_clamp_iso(&g.mapview, lr, ww, wh)
 	} else {
-		map_view_clamp(&g.mapview, lr, ww, wh)
+		map_view_clamp(&g.mapview, lr, ww, wh, g.rt.st.area.xwrap)
 	}
 }
 
@@ -302,7 +302,8 @@ app_map_tile_at :: proc(app: ^UI_App, lr: Rect, px, py: int) -> (i32, i32, bool)
 	if g.options.isometric {
 		return map_view_tile_at_iso(&g.mapview, lr, px, py, wh)
 	}
-	return map_view_tile_at(&g.mapview, lr, px, py)
+	ww := int(g.rt.st.area.width)
+	return map_view_tile_at(&g.mapview, lr, px, py, ww, wh, g.rt.st.area.xwrap)
 }
 
 app_game_reset_view :: proc(app: ^UI_App, map_rect: Rect) {
@@ -924,7 +925,7 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 			dy := ev.y - app.drag_last_y
 			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
 			map_view_pan(&app.game.mapview, dx, dy)
-			map_view_clamp(&app.game.mapview, lr, int(app.game.rt.st.area.width), int(app.game.rt.st.area.height))
+			app_map_clamp(app, lr)
 			app.drag_last_x = ev.x
 			app.drag_last_y = ev.y
 			app.dirty = true
@@ -1072,22 +1073,6 @@ app_setup_hot_click :: proc(app: ^UI_App, hot: Hot_Region) {
 			t := &app.setup.bool_toggles[hot.a]
 			setup_set_bool_variant(&app.setup, t.key, !t.value)
 			app.dirty = true
-		} else {
-			// Named variant index starts after bool toggles.
-			entry := setup_entry_by_name(&app.setup, app.setup.selected)
-			if entry != nil {
-				named_i := hot.a - len(app.setup.bool_toggles)
-				ni := 0
-				for &v in entry.variants {
-					if setup_is_bool_variant(v) { continue }
-					if ni == named_i {
-						setup_toggle_variant(&app.setup, v.key)
-						app.dirty = true
-						return
-					}
-					ni += 1
-				}
-			}
 		}
 	case .SetupWorldWidthDown: app_setup_adjust_world(app, 0, -1)
 	case .SetupWorldWidthUp: app_setup_adjust_world(app, 0, 1)

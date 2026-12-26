@@ -237,10 +237,11 @@ setup_module_ui_meta :: proc(lib_root, module: string, selected_variants: []stri
 				if len(items) >= 3 {
 					if name, nok := gdl.expr_symbol_or_string(items[1]); nok {
 						if n, numok := gdl.expr_number(items[2]); numok {
-							old_key, has := symbols[name]
-							_ = old_key
-							_ = has
-							symbols[name] = i32(n)
+							if _, has := symbols[name]; has {
+								symbols[name] = i32(n)
+							} else {
+								symbols[strings.clone(name)] = i32(n)
+							}
 						}
 					}
 				}
