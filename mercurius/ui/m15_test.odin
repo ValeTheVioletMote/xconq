@@ -354,9 +354,11 @@ m15_app_setup_layout_responsive_and_preview_clip :: proc(t: ^testing.T) {
 		w := sz[0]; h := sz[1]
 		lay := setup_layout(w, h)
 		// All rects must stay inside the canvas.
-		rects := [13]Rect{lay.header, lay.footer, lay.left, lay.right, lay.search,
+		rects := [17]Rect{lay.header, lay.footer, lay.left, lay.right, lay.search,
 			lay.list, lay.preview, lay.caption, lay.info, lay.variants,
-			lay.players, lay.library, lay.start}
+			lay.players, lay.library, lay.start,
+			lay.players_scroll_up, lay.players_scroll_down,
+			lay.library_scroll_up, lay.library_scroll_down}
 		for r in rects {
 			testing.expect(t, r.x >= 0 && r.y >= 0)
 			testing.expect(t, r.x + r.w <= w && r.y + r.h <= h)
@@ -417,6 +419,68 @@ m15_app_setup_click_module_categories_and_start :: proc(t: ^testing.T) {
 	testing.expect(t, len(app.game.proj.own_units) > 0)
 	// Turn should be at least 1.
 	testing.expect(t, engine.init_globals_get_int(&app.game.rt.st, "turn") >= 1)
+}
+
+@(test)
+m15_setup_library_scroll_columns_world_edit_and_scroll_preserved :: proc(t: ^testing.T) {
+	app, err := ui_app_new("lib", "out/mercurius/tmp")
+	testing.expect_value(t, err, "")
+	defer ui_app_destroy(&app)
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+
+	// Multi-column faction list with real scrolling (time has 29 side-library entries).
+	app_setup_select_module(&app, "time")
+	ui_app_draw(&app, &fb)
+	lay := setup_layout(960, 600)
+	grid := setup_library_grid(lay.library, len(app.setup.side_library))
+	testing.expect_value(t, grid.cols, 2)
+	testing.expect(t, grid.max_scroll > 0)
+	xset := make(map[int]bool)
+	defer delete(xset)
+	for h in app.hots {
+		if h.kind == .SetupLibraryEntry { xset[h.rect.x] = true }
+	}
+	testing.expect(t, len(xset) >= 2)
+	_ = app_handle_event(&app, ui_event_wheel(lay.library.x + 4, grid.inner.y + 4, -1))
+	testing.expect(t, app.library_scroll > 0)
+	before := app.library_scroll
+	app_setup_hot_click(&app, Hot_Region{kind = .SetupLibraryScrollUp})
+	testing.expect(t, app.library_scroll < before)
+	for _ in 0..<64 { app_setup_hot_click(&app, Hot_Region{kind = .SetupLibraryScrollUp}) }
+	testing.expect_value(t, app.library_scroll, 0)
+	for _ in 0..<1000 { app_setup_hot_click(&app, Hot_Region{kind = .SetupLibraryScrollDown}) }
+	testing.expect(t, app.library_scroll <= grid.max_scroll)
+
+	// Map size fields are directly editable (select-all type-to-replace),
+	// clamped, and adjacent fine/coarse steps work without many clicks.
+	app_setup_select_module(&app, "standard")
+	testing.expect(t, app.setup.supports_world_size)
+	app_setup_hot_click(&app, Hot_Region{kind = .SetupWorldValue, a = 0})
+	testing.expect_value(t, app.text_focus, .SetupWorldWidth)
+	testing.expect(t, app.text_select_all)
+	_ = app_handle_event(&app, ui_event_text("200"))
+	_ = app_handle_event(&app, ui_event_key_down(.Enter))
+	testing.expect_value(t, app.setup.map_width, i32(200))
+	testing.expect_value(t, app.text_focus, .None)
+	app_setup_hot_click(&app, Hot_Region{kind = .SetupWorldValue, a = 1})
+	_ = app_handle_event(&app, ui_event_text("99999"))
+	_ = app_handle_event(&app, ui_event_key_down(.Enter))
+	testing.expect_value(t, app.setup.map_height, i32(2000))
+	app_setup_hot_click(&app, Hot_Region{kind = .SetupWorldValue, a = 2})
+	_ = app_handle_event(&app, ui_event_text("7"))
+	_ = app_handle_event(&app, ui_event_key_down(.Enter))
+	testing.expect_value(t, app.setup.map_circumference, i32(7))
+	app_setup_hot_click(&app, Hot_Region{kind = .SetupWorldStep, a = 0, b = -10})
+	testing.expect_value(t, app.setup.map_width, i32(190))
+	app_setup_hot_click(&app, Hot_Region{kind = .SetupWorldWidthDown})
+	testing.expect_value(t, app.setup.map_width, i32(189))
+
+	// Selecting a module in the left list must not reset its scroll position.
+	app.setup_list_scroll = 4
+	app_setup_select_module(&app, "duel")
+	testing.expect_value(t, app.setup_list_scroll, 4)
 }
 
 @(test)

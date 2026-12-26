@@ -30,6 +30,9 @@ UI_Dialog :: enum u8 {
 Text_Focus :: enum u8 {
 	None,
 	SetupSearch,
+	SetupWorldWidth,
+	SetupWorldHeight,
+	SetupWorldCircumference,
 	DialogInput,
 }
 
@@ -49,6 +52,8 @@ Hot_Kind :: enum u8 {
 	SetupWorldHeightUp,
 	SetupWorldCircDown,
 	SetupWorldCircUp,
+	SetupWorldValue,
+	SetupWorldStep,
 	SetupStart,
 	SetupPlayerRow,
 	SetupRole,
@@ -59,6 +64,10 @@ Hot_Kind :: enum u8 {
 	SetupAdvUp,
 	SetupAdvDown,
 	SetupLibraryEntry,
+	SetupPlayerScrollUp,
+	SetupPlayerScrollDown,
+	SetupLibraryScrollUp,
+	SetupLibraryScrollDown,
 	SetupScrollUp,
 	SetupScrollDown,
 	GameMap,
@@ -140,12 +149,14 @@ UI_App :: struct {
 	text_focus:      Text_Focus,
 	text_buf:        [512]u8,
 	text_len:        int,
+	text_select_all: bool,
 	icons:           [dynamic]Icon_Cache_Entry,
 	preview_key:     string, // owned
 	preview_img:     Image,
 	preview_valid:   bool,
 	setup_list_scroll: int,
 	player_scroll:   int,
+	library_scroll:  int,
 	notice_scroll:   int,
 	// deterministic event counters for smoke/tests
 	events_handled:  int,

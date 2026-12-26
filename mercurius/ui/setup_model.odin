@@ -122,6 +122,37 @@ setup_entry_by_name :: proc(m: ^Setup_Model, name: string) -> ^gdl.Catalog_Entry
 	return gdl.catalog_find(&m.catalog, name)
 }
 
+setup_world_clamp :: proc(field: int, value: i32) -> i32 {
+	switch field {
+	case 0, 1: return clamp(value, 3, 2000)
+	case 2: return clamp(value, 1, 4000)
+	}
+	return value
+}
+
+setup_world_get :: proc(m: ^Setup_Model, field: int) -> i32 {
+	switch field {
+	case 0: return m.map_width
+	case 1: return m.map_height
+	case 2: return m.map_circumference
+	}
+	return 0
+}
+
+setup_world_set :: proc(m: ^Setup_Model, field: int, value: i32) {
+	v := setup_world_clamp(field, value)
+	switch field {
+	case 0: m.map_width = v
+	case 1: m.map_height = v
+	case 2: m.map_circumference = v
+	}
+}
+
+setup_world_add :: proc(m: ^Setup_Model, field: int, delta: i32) {
+	if field < 0 || field > 2 { return }
+	setup_world_set(m, field, setup_world_get(m, field) + delta)
+}
+
 Setup_Row_Kind :: enum u8 {
 	Genre,
 	Module,

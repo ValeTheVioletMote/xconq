@@ -420,11 +420,14 @@ Branch: `mercurius`
     `preview/main.odin`): responsive setup/new-game ledger with selectable GDL
     genre categories, genre group headers layered over historical
     base-module -> submodule ordering (base module first, child modules
-    indented), unfinished-game toggle, variants and world-size controls,
-    complete module side/player list with flag icons and flags, side identity
-    select list, random Add Side, clipped classic preview, and configured
-    runtime start. The SDL shell presents the framebuffer with pixel-art/
-    nearest texture scaling to keep text crisp at fractional DPI/window scales.
+    indented), unfinished-game toggle, variants and map-size controls with
+    directly editable numeric values adjacent to fine/coarse step buttons,
+    complete module side/player list with flag icons and flags, scrollable
+    two-column side/faction library, side identity select list, random Add
+    Side, clipped classic preview, and configured runtime start. Left-list
+    selection preserves the module scroll position. The SDL shell presents the
+    framebuffer with pixel-art/nearest texture scaling to keep text crisp at
+    fractional DPI/window scales.
   - Added playable game screen with classic top-down terrain/unit rendering
     from original assets, fog/visibility projection, grid/coordinates/power/
     coverage/elevations/lighting/people/control/temperature/winds/clouds/unit/

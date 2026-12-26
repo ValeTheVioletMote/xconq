@@ -24,10 +24,13 @@ Branch: `mercurius`
   safely without blacking out the map.
 - Setup search, category selector, GDL genre group headers over historical
   base-module -> submodule ordering (base entry first, children indented),
-  unfinished toggle, clipped preview, variants/world-size controls, complete
-  side/player rows with flags, side-identity list, random Add Side,
+  unfinished toggle, clipped preview, variants and map-size controls (value
+  fields directly editable and adjacent to fine +/-1 and coarse +/-10 buttons),
+  complete side/player rows with flags, scrollable multi-column faction/side
+  library with per-panel scroll arrows, random Add Side,
   remove/exchange/role/advantage controls and Start Game fit within the canvas
-  at 960x600 and 640x480; preview content is clipped to its panel.
+  at 960x600 and 640x480; preview content is clipped to its panel. Selecting a
+  module in the left list preserves that list's scroll position.
 - The CPU framebuffer texture uses pixel-art/nearest scaling in the SDL shell
   so bitmap text stays crisp instead of being blurred by linear filtering at
   fractional DPI/window scales.

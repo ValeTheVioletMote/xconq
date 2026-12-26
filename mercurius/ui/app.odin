@@ -39,6 +39,7 @@ ui_app_new :: proc(lib_root: string, save_root := ".") -> (app: UI_App, err: str
 	app.dirty = true
 	app.setup_list_scroll = 0
 	app.player_scroll = 0
+	app.library_scroll = 0
 	app_reload_preview(&app)
 	return app, ""
 }
@@ -126,7 +127,38 @@ app_text_string :: proc(app: ^UI_App) -> string {
 	return string(app.text_buf[:app.text_len])
 }
 
+setup_world_focus_for_field :: proc(field: int) -> Text_Focus {
+	switch field {
+	case 0: return .SetupWorldWidth
+	case 1: return .SetupWorldHeight
+	case 2: return .SetupWorldCircumference
+	}
+	return .None
+}
+
+setup_world_field_for_focus :: proc(focus: Text_Focus) -> int {
+	#partial switch focus {
+	case .SetupWorldWidth: return 0
+	case .SetupWorldHeight: return 1
+	case .SetupWorldCircumference: return 2
+	}
+	return -1
+}
+
 app_text_append :: proc(app: ^UI_App, s: string) {
+	if setup_world_field_for_focus(app.text_focus) >= 0 {
+		if app.text_select_all {
+			app.text_len = 0
+			app.text_select_all = false
+		}
+		for i := 0; i < len(s) && app.text_len < 5; i += 1 {
+			c := s[i]
+			if c < '0' || c > '9' { continue }
+			app.text_buf[app.text_len] = c
+			app.text_len += 1
+		}
+		return
+	}
 	for i := 0; i < len(s) && app.text_len < len(app.text_buf) - 1; i += 1 {
 		c := s[i]
 		if c < 0x20 || c == 0x7f { continue }
@@ -138,8 +170,25 @@ app_text_append :: proc(app: ^UI_App, s: string) {
 	}
 }
 
+app_setup_world_commit_focus :: proc(app: ^UI_App) {
+	field := setup_world_field_for_focus(app.text_focus)
+	if field < 0 { return }
+	if app.setup.supports_world_size {
+		if value, ok := strconv.parse_int(app_text_string(app)); ok {
+			setup_world_set(&app.setup, field, i32(value))
+		}
+	}
+	app_clear_text_focus(app)
+	app.dirty = true
+}
+
 app_text_backspace :: proc(app: ^UI_App) {
 	if app.text_len <= 0 { return }
+	if app.text_select_all {
+		app.text_len = 0
+		app.text_select_all = false
+		return
+	}
 	app.text_len -= 1
 	for app.text_len > 0 && (app.text_buf[app.text_len] & 0xC0) == 0x80 {
 		app.text_len -= 1
@@ -157,10 +206,12 @@ app_text_delete :: proc(app: ^UI_App) {
 app_focus_text :: proc(app: ^UI_App, focus: Text_Focus, initial: string) {
 	app.text_focus = focus
 	app_set_text(app, initial)
+	app.text_select_all = setup_world_field_for_focus(focus) >= 0
 }
 
 app_clear_text_focus :: proc(app: ^UI_App) {
 	app.text_focus = .None
+	app.text_select_all = false
 }
 
 app_free_dialog_strings :: proc(app: ^UI_App) {
@@ -711,6 +762,22 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 		if ev.key == .F1 { app_open_dialog(app, .Help, "Quick Help", "Esc closes dialogs.", "", ""); return true }
 		return false
 	}
+	// Setup world-size numeric field editing.
+	if setup_world_field_for_focus(app.text_focus) >= 0 {
+		#partial switch ev.key {
+		case .Enter, .Tab:
+			app_setup_world_commit_focus(app); return true
+		case .Escape:
+			app_clear_text_focus(app); app.dirty = true; return true
+		case .Backspace:
+			app_text_backspace(app); app.dirty = true; return true
+		case .Delete:
+			app_text_delete(app); app.dirty = true; return true
+		case .A:
+			if ev.ctrl { app.text_len = 0; app.text_select_all = false; app.dirty = true; return true }
+		}
+		return true
+	}
 	// Setup search text focus.
 	if app.text_focus == .SetupSearch {
 		if ev.key == .Escape || ev.key == .Enter {
@@ -821,7 +888,29 @@ app_setup_move_selection :: proc(app: ^UI_App, delta: int) {
 	name := app.setup.catalog.entries[entries[next]].name
 	_ = setup_select(&app.setup, name)
 	app_reload_preview(app)
+	app_setup_ensure_selected_visible(app)
 	app.dirty = true
+}
+
+app_setup_ensure_selected_visible :: proc(app: ^UI_App) {
+	lay := setup_layout(app.canvas_w, app.canvas_h)
+	rows := setup_rows_build(&app.setup)
+	defer setup_rows_destroy(&rows)
+	visible_rows := max(1, lay.list.h / 17)
+	sel_row := -1
+	for row, i in rows.rows {
+		if row.kind == .Module && app.setup.catalog.entries[row.entry_index].name == app.setup.selected {
+			sel_row = i
+			break
+		}
+	}
+	if sel_row < 0 { return }
+	if sel_row < app.setup_list_scroll {
+		app.setup_list_scroll = sel_row
+	} else if sel_row >= app.setup_list_scroll + visible_rows {
+		app.setup_list_scroll = sel_row - visible_rows + 1
+	}
+	if app.setup_list_scroll < 0 { app.setup_list_scroll = 0 }
 }
 
 app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
@@ -867,16 +956,22 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 		return false
 	case .Mouse_Wheel:
 		if app.screen == .Setup {
-			// Scroll module list when pointer is over it; otherwise cycle category.
 			lay := setup_layout(app.canvas_w, app.canvas_h)
 			if rect_contains(lay.list, ev.x, ev.y) {
-				app.setup_list_scroll = max(0, app.setup_list_scroll - ev.wheel_y * 3)
+				rows := setup_rows_build(&app.setup)
+				defer setup_rows_destroy(&rows)
+				visible_rows := max(1, lay.list.h / 17)
+				max_scroll := max(0, len(rows.rows) - visible_rows)
+				app.setup_list_scroll = clamp(app.setup_list_scroll - ev.wheel_y * 3, 0, max_scroll)
 				app.dirty = true
 				return true
 			}
 			if rect_contains(lay.players, ev.x, ev.y) {
-				app.player_scroll = max(0, app.player_scroll - ev.wheel_y * 2)
-				app.dirty = true
+				setup_scroll_players(app, -ev.wheel_y * 2)
+				return true
+			}
+			if rect_contains(lay.library, ev.x, ev.y) {
+				setup_scroll_library(app, -ev.wheel_y * 2)
 				return true
 			}
 		} else if app.screen == .Game && app.game.has_rt && app.menu_open < 0 && app.dialog == .None {
@@ -927,8 +1022,10 @@ app_setup_select_module :: proc(app: ^UI_App, name: string) {
 		app.dirty = true
 		return
 	}
-	app.setup_list_scroll = 0
+	// Preserve the module list scroll position when clicking an item; the
+	// side/faction lists are rebuilt for the new module.
 	app.player_scroll = 0
+	app.library_scroll = 0
 	app_reload_preview(app)
 	app.dirty = true
 }
@@ -954,15 +1051,14 @@ app_setup_toggle_unfinished :: proc(app: ^UI_App) {
 
 app_setup_adjust_world :: proc(app: ^UI_App, field: int, delta: i32) {
 	if !app.setup.supports_world_size { return }
-	switch field {
-	case 0: app.setup.map_width = clamp(app.setup.map_width + delta, 3, 2000)
-	case 1: app.setup.map_height = clamp(app.setup.map_height + delta, 3, 2000)
-	case 2: app.setup.map_circumference = clamp(app.setup.map_circumference + delta, 1, 4000)
-	}
+	setup_world_add(&app.setup, field, delta)
 	app.dirty = true
 }
 
 app_setup_hot_click :: proc(app: ^UI_App, hot: Hot_Region) {
+	if setup_world_field_for_focus(app.text_focus) >= 0 {
+		app_setup_world_commit_focus(app)
+	}
 	#partial switch hot.kind {
 	case .SetupCategoryPrev: app_setup_toggle_category(app, -1)
 	case .SetupCategoryNext: app_setup_toggle_category(app, 1)
@@ -997,8 +1093,21 @@ app_setup_hot_click :: proc(app: ^UI_App, hot: Hot_Region) {
 	case .SetupWorldWidthUp: app_setup_adjust_world(app, 0, 1)
 	case .SetupWorldHeightDown: app_setup_adjust_world(app, 1, -1)
 	case .SetupWorldHeightUp: app_setup_adjust_world(app, 1, 1)
-	case .SetupWorldCircDown: app_setup_adjust_world(app, 2, -10)
-	case .SetupWorldCircUp: app_setup_adjust_world(app, 2, 10)
+	case .SetupWorldCircDown: app_setup_adjust_world(app, 2, -1)
+	case .SetupWorldCircUp: app_setup_adjust_world(app, 2, 1)
+	case .SetupWorldValue:
+		field := clamp(hot.a, 0, 2)
+		if app.setup.supports_world_size {
+			app_focus_text(app, setup_world_focus_for_field(field),
+				fmt.tprintf("%d", setup_world_get(&app.setup, field)))
+			app.dirty = true
+		}
+	case .SetupWorldStep:
+		field := clamp(hot.a, 0, 2)
+		if app.setup.supports_world_size {
+			setup_world_add(&app.setup, field, i32(hot.b))
+			app.dirty = true
+		}
 	case .SetupStart:
 		_ = app_start_game(app)
 	case .SetupPlayerRow:
@@ -1026,10 +1135,30 @@ app_setup_hot_click :: proc(app: ^UI_App, hot: Hot_Region) {
 		setup_adjust_advantage(&app.setup, 1); app.dirty = true
 	case .SetupLibraryEntry:
 		setup_select_library_entry(&app.setup, hot.a); app.dirty = true
+	case .SetupPlayerScrollUp:
+		setup_scroll_players(app, -1)
+	case .SetupPlayerScrollDown:
+		setup_scroll_players(app, 1)
+	case .SetupLibraryScrollUp:
+		setup_scroll_library(app, -1)
+	case .SetupLibraryScrollDown:
+		setup_scroll_library(app, 1)
 	case .SetupScrollUp:
-		app.setup_list_scroll = max(0, app.setup_list_scroll - 8); app.dirty = true
+		rows := setup_rows_build(&app.setup)
+		defer setup_rows_destroy(&rows)
+		lay := setup_layout(app.canvas_w, app.canvas_h)
+		visible_rows := max(1, lay.list.h / 17)
+		max_scroll := max(0, len(rows.rows) - visible_rows)
+		app.setup_list_scroll = clamp(app.setup_list_scroll - 8, 0, max_scroll)
+		app.dirty = true
 	case .SetupScrollDown:
-		app.setup_list_scroll += 8; app.dirty = true
+		rows := setup_rows_build(&app.setup)
+		defer setup_rows_destroy(&rows)
+		lay := setup_layout(app.canvas_w, app.canvas_h)
+		visible_rows := max(1, lay.list.h / 17)
+		max_scroll := max(0, len(rows.rows) - visible_rows)
+		app.setup_list_scroll = clamp(app.setup_list_scroll + 8, 0, max_scroll)
+		app.dirty = true
 	}
 }
 
@@ -1081,8 +1210,11 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 		case .SetupCategory, .SetupCategoryPrev, .SetupCategoryNext, .SetupUnfinished,
 		     .SetupModule, .SetupVariant, .SetupWorldWidthDown, .SetupWorldWidthUp,
 		     .SetupWorldHeightDown, .SetupWorldHeightUp, .SetupWorldCircDown, .SetupWorldCircUp,
+		     .SetupWorldValue, .SetupWorldStep,
 		     .SetupStart, .SetupPlayerRow, .SetupRole, .SetupExchange, .SetupRandomName,
 		     .SetupAddSide, .SetupRemoveSide, .SetupAdvDown, .SetupAdvUp, .SetupLibraryEntry,
+		     .SetupPlayerScrollUp, .SetupPlayerScrollDown,
+		     .SetupLibraryScrollUp, .SetupLibraryScrollDown,
 		     .SetupScrollUp, .SetupScrollDown:
 			app_setup_hot_click(app, h)
 			return true
@@ -1119,7 +1251,10 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 	}
 	// Menu close on any other click.
 	if app.menu_open >= 0 { app.menu_open = -1; app.dirty = true; return true }
-	// Clicking empty setup area clears search focus.
+	// Clicking empty setup area commits world-field edits and clears search focus.
+	if app.screen == .Setup && setup_world_field_for_focus(app.text_focus) >= 0 {
+		app_setup_world_commit_focus(app)
+	}
 	if app.screen == .Setup && app.text_focus == .SetupSearch {
 		app_clear_text_focus(app)
 	}

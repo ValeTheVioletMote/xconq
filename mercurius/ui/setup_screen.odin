@@ -29,8 +29,23 @@ Setup_Layout :: struct {
 	players:         Rect,
 	library:         Rect,
 	player_buttons:  Rect,
+	players_scroll_up:   Rect,
+	players_scroll_down: Rect,
+	library_scroll_up:   Rect,
+	library_scroll_down: Rect,
 	start:           Rect,
 	narrow:          bool,
+}
+
+Setup_Library_Grid :: struct {
+	inner:        Rect,
+	cols:         int,
+	cell_w:       int,
+	gap:          int,
+	row_h:        int,
+	rows_visible: int,
+	total_rows:   int,
+	max_scroll:   int,
 }
 
 setup_fit_rect :: proc(outer: Rect, x, y, w, h, inset: int) -> Rect {
@@ -79,7 +94,7 @@ setup_layout :: proc(w, h: int) -> Setup_Layout {
 	rsx := lay.right.x + 6
 	rsw := max(10, lay.right.w - 12)
 	ry := lay.right.y + 6
-	prev_h := clamp(lay.right.h * 26 / 100, 70, 150)
+	prev_h := clamp(lay.right.h * 22 / 100, 50, 120)
 	lay.preview = Rect{x = rsx, y = ry, w = rsw, h = prev_h}
 	ry += prev_h + 3
 	lay.caption = Rect{x = rsx, y = ry, w = rsw, h = 13}
@@ -87,11 +102,11 @@ setup_layout :: proc(w, h: int) -> Setup_Layout {
 	info_h := clamp(lay.right.h * 10 / 100, 30, 48)
 	lay.info = Rect{x = rsx, y = ry, w = rsw, h = info_h}
 	ry += info_h + 3
-	var_h := clamp(lay.right.h * 17 / 100, 40, 78)
+	var_h := clamp(lay.right.h * 21 / 100, 50, 108)
 	lay.variants = Rect{x = rsx, y = ry, w = rsw, h = var_h}
 	ry += var_h + 4
 	lay.start = Rect{x = rsx + rsw - 106, y = lay.right.y + lay.right.h - 28, w = 106, h = 22}
-	bottom_y := ry
+	bottom_y := min(ry, lay.start.y - 20)
 	avail_h := max(20, lay.start.y - 6 - bottom_y)
 	if rsw >= 420 {
 		pw := (rsw - 6) * 56 / 100
@@ -103,8 +118,68 @@ setup_layout :: proc(w, h: int) -> Setup_Layout {
 		lay.library = Rect{x = rsx, y = bottom_y + half + 2, w = rsw, h = max(20, avail_h - half - 2)}
 	}
 	lay.player_buttons = Rect{x = lay.players.x, y = lay.players.y + lay.players.h - 20, w = lay.players.w, h = 20}
+	lay.players_scroll_up = Rect{x = lay.players.x + max(0, lay.players.w - 28), y = lay.players.y, w = 12, h = 11}
+	lay.players_scroll_down = Rect{x = lay.players.x + max(0, lay.players.w - 14), y = lay.players.y, w = 12, h = 11}
+	lay.library_scroll_up = Rect{x = lay.library.x + max(0, lay.library.w - 28), y = lay.library.y, w = 12, h = 11}
+	lay.library_scroll_down = Rect{x = lay.library.x + max(0, lay.library.w - 14), y = lay.library.y, w = 12, h = 11}
 	_ = setup_fit_rect
 	return lay
+}
+
+setup_players_visible :: proc(lay: Setup_Layout) -> (visible_rows: int, row_h: int) {
+	row_h = 18
+	inner_h := max(1, lay.player_buttons.y - (lay.players.y + 12))
+	visible_rows = max(1, inner_h / row_h)
+	return
+}
+
+setup_library_grid :: proc(panel: Rect, count: int) -> Setup_Library_Grid {
+	grid: Setup_Library_Grid
+	grid.inner = Rect{x = panel.x, y = panel.y + 12, w = max(1, panel.w), h = max(1, panel.h - 14)}
+	grid.cols = 2 if grid.inner.w >= 180 else 1
+	grid.gap = 4
+	grid.cell_w = max(20, (grid.inner.w - grid.gap * (grid.cols - 1)) / grid.cols)
+	grid.row_h = 18
+	grid.rows_visible = max(1, grid.inner.h / grid.row_h)
+	grid.total_rows = (count + grid.cols - 1) / grid.cols
+	grid.max_scroll = max(0, grid.total_rows - grid.rows_visible)
+	return grid
+}
+
+setup_scroll_players :: proc(app: ^UI_App, delta: int) {
+	lay := setup_layout(app.canvas_w, app.canvas_h)
+	visible, _ := setup_players_visible(lay)
+	max_scroll := max(0, len(app.setup.players) - visible)
+	app.player_scroll = clamp(app.player_scroll + delta, 0, max_scroll)
+	app.dirty = true
+}
+
+setup_scroll_library :: proc(app: ^UI_App, delta: int) {
+	lay := setup_layout(app.canvas_w, app.canvas_h)
+	grid := setup_library_grid(lay.library, len(app.setup.side_library))
+	app.library_scroll = clamp(app.library_scroll + delta, 0, grid.max_scroll)
+	app.dirty = true
+}
+
+setup_draw_library_cell :: proc(app: ^UI_App, c: ^Canvas, cell: Rect, idx: int, clipped: Rect) {
+	if idx < 0 || idx >= len(app.setup.side_library) { return }
+	if cell.y + cell.h <= clipped.y || cell.y >= clipped.y + clipped.h { return }
+	e := &app.setup.side_library[idx]
+	name := e.name
+	emblem := setup_library_emblem_name(e, idx)
+	hot := rect_contains(cell, app.hover_x, app.hover_y)
+	if hot { theme_fill(c, cell, T_HOVER) }
+	icon := app_get_icon(app, emblem)
+	ix := cell.x + 2
+	if icon != nil {
+		canvas_draw_image_scaled(c, icon, ix, cell.y + 1, 14, 14)
+	} else {
+		canvas_fill_rect(c, ix, cell.y + 1, 14, 14, 60, 74, 96, 255)
+		col := map_side_color(i32(idx + 1))
+		canvas_fill_rect(c, ix + 3, cell.y + 4, 8, 8, col[0], col[1], col[2], 255)
+	}
+	theme_text_clipped(c, cell, cell.x + 20, cell.y + 4, name, T_TEXT, 1.0)
+	app_list_add_hot(app, rect_intersect(cell, clipped), .SetupLibraryEntry, idx, 0, name)
 }
 
 setup_clamp_scroll :: proc(app: ^UI_App, visible_rows: int) {
@@ -320,10 +395,12 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	vy := lay.variants.y + 13
 	vx := lay.variants.x
 	if entry != nil {
+		world_reserved := 17 if m.supports_world_size else 0
+		variant_bottom := lay.variants.y + lay.variants.h - 2 - world_reserved
 		// Bool variant checkboxes in rows.
 		for &t, ti in m.bool_toggles {
 			row := Rect{x = lay.variants.x, y = vy, w = lay.variants.w, h = 13}
-			if vy + 13 > lay.variants.y + lay.variants.h - 2 { break }
+			if vy + 13 > variant_bottom { break }
 			hot := rect_contains(row, app.hover_x, app.hover_y)
 			if hot { theme_fill(c, row, T_HOVER) }
 			label := fmt.tprintf("[%s] %s", t.value ? "x" : " ", t.key)
@@ -344,7 +421,7 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 				named_x = lay.variants.x
 				named_y += 15
 			}
-			if named_y + 14 > lay.variants.y + lay.variants.h - 2 { break }
+			if named_y + 14 > variant_bottom { break }
 			br := Rect{x = named_x, y = named_y, w = bw, h = 14}
 			sel := gdl.slice_contains(m.selected_variants[:], v.key)
 			theme_button(c, br, v.key, rect_contains(br, app.hover_x, app.hover_y), sel, false)
@@ -353,60 +430,118 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			named_x += bw + 3
 			named_i += 1
 		}
-		// World-size controls.
+		// World-size controls: compact per-field controls adjacent to editable
+		// values, with fine +/-1 and coarse +/-10 steps.
 		if m.supports_world_size {
 			wy := lay.variants.y + lay.variants.h - 17
 			if wy > lay.variants.y + 14 {
-				theme_text_clipped(c, lay.variants, lay.variants.x, wy + 4,
-					fmt.tprintf("World %dx%d circ %d", m.map_width, m.map_height, m.map_circumference), T_ACCENT, 1.0)
-				// Compact +/- controls for width/height/circumference on a row.
-				bx := lay.variants.x + max(120, lay.variants.w - 156)
-				fields := [3]struct{label: string, field: int, dec: Hot_Kind, inc: Hot_Kind}{
-					{"W", 0, .SetupWorldWidthDown, .SetupWorldWidthUp},
-					{"H", 1, .SetupWorldHeightDown, .SetupWorldHeightUp},
-					{"C", 2, .SetupWorldCircDown, .SetupWorldCircUp},
+				labels := [3]string{"W", "H", "C"}
+				if lay.variants.w >= 560 {
+					labels = [3]string{"Width", "Height", "Circ"}
 				}
+				fields := [3]struct{label: string, field: int, dec: Hot_Kind, inc: Hot_Kind}{
+					{labels[0], 0, .SetupWorldWidthDown, .SetupWorldWidthUp},
+					{labels[1], 1, .SetupWorldHeightDown, .SetupWorldHeightUp},
+					{labels[2], 2, .SetupWorldCircDown, .SetupWorldCircUp},
+				}
+				bx := lay.variants.x
 				for f in fields {
-					r1 := Rect{x = bx, y = wy + 1, w = 13, h = 14}
-					r2 := Rect{x = bx + 24, y = wy + 1, w = 13, h = 14}
-					theme_button(c, r1, "-", rect_contains(r1, app.hover_x, app.hover_y), false, false)
-					theme_button(c, r2, "+", rect_contains(r2, app.hover_x, app.hover_y), false, false)
-					app_list_add_hot(app, r1, f.dec, f.field, 0, f.label)
-					app_list_add_hot(app, r2, f.inc, f.field, 0, f.label)
-					bx += 40
+					lw := text_width(f.label, 1.0)
+					theme_text_clipped(c, Rect{x = bx, y = wy, w = lw + 3, h = 16}, bx + 1, wy + 5, f.label, T_ACCENT, 1.0)
+					bx += lw + 4
+					coarse_dec := Rect{x = bx, y = wy + 1, w = 26, h = 14}
+					theme_button(c, coarse_dec, "-10", rect_contains(coarse_dec, app.hover_x, app.hover_y), false, false)
+					app_list_add_hot(app, coarse_dec, .SetupWorldStep, f.field, -10, f.label)
+					bx += 27
+					fine_dec := Rect{x = bx, y = wy + 1, w = 14, h = 14}
+					theme_button(c, fine_dec, "-", rect_contains(fine_dec, app.hover_x, app.hover_y), false, false)
+					app_list_add_hot(app, fine_dec, f.dec, f.field, 0, f.label)
+					bx += 15
+					value_rect := Rect{x = bx, y = wy + 1, w = 36, h = 14}
+					focus := setup_world_focus_for_field(f.field)
+					if app.text_focus == focus {
+						theme_fill(c, value_rect, Theme_Color{15, 21, 32, 255})
+						canvas_stroke_rect(c, value_rect.x, value_rect.y, value_rect.w, value_rect.h, 1,
+							T_ACCENT[0], T_ACCENT[1], T_ACCENT[2], 255)
+						txt := app_text_string(app)
+						if app.text_select_all && len(txt) > 0 {
+							sel_w := min(text_width(txt, 1.0) + 4, value_rect.w - 4)
+							canvas_fill_rect(c, value_rect.x + 2, value_rect.y + 2, sel_w, value_rect.h - 4,
+								T_SELECT[0], T_SELECT[1], T_SELECT[2], 255)
+						}
+						theme_text_clipped(c, value_rect, value_rect.x + 4, value_rect.y + 4, txt, T_TEXT, 1.0)
+						cursor_x := min(value_rect.x + 5 + text_width(txt, 1.0), value_rect.x + value_rect.w - 2)
+						canvas_fill_rect(c, cursor_x, value_rect.y + 3, 1, value_rect.h - 6, T_ACCENT[0], T_ACCENT[1], T_ACCENT[2], 255)
+					} else {
+						theme_button(c, value_rect, fmt.tprintf("%d", setup_world_get(m, f.field)),
+							rect_contains(value_rect, app.hover_x, app.hover_y), false, false)
+					}
+					app_list_add_hot(app, value_rect, .SetupWorldValue, f.field, 0, f.label)
+					bx += 37
+					fine_inc := Rect{x = bx, y = wy + 1, w = 14, h = 14}
+					theme_button(c, fine_inc, "+", rect_contains(fine_inc, app.hover_x, app.hover_y), false, false)
+					app_list_add_hot(app, fine_inc, f.inc, f.field, 0, f.label)
+					bx += 15
+					coarse_inc := Rect{x = bx, y = wy + 1, w = 26, h = 14}
+					theme_button(c, coarse_inc, "+10", rect_contains(coarse_inc, app.hover_x, app.hover_y), false, false)
+					app_list_add_hot(app, coarse_inc, .SetupWorldStep, f.field, 10, f.label)
+					bx += 33
 				}
 			}
 		}
 	}
 
 	// Player / side list panel.
-	theme_text_clipped(c, lay.players, lay.players.x, lay.players.y, "SIDES / PLAYERS", T_ACCENT, 1.05)
 	old_pl := canvas_push_clip(c, lay.players)
 	theme_fill(c, lay.players, Theme_Color{14, 20, 30, 255})
-	player_row_h := 18
-	visible := max(1, (lay.player_buttons.y - lay.players.y - 12) / player_row_h)
-	if app.player_scroll > max(0, len(m.players) - visible) { app.player_scroll = max(0, len(m.players) - visible) }
+	visible, player_row_h := setup_players_visible(lay)
+	max_player_scroll := max(0, len(m.players) - visible)
+	app.player_scroll = clamp(app.player_scroll, 0, max_player_scroll)
+	theme_text_clipped(c, Rect{x = lay.players.x, y = lay.players.y, w = max(10, lay.players.w - 30), h = 12},
+		lay.players.x, lay.players.y, "SIDES / PLAYERS", T_ACCENT, 1.05)
+	players_up := app.player_scroll > 0
+	players_down := app.player_scroll < max_player_scroll
+	theme_button(c, lay.players_scroll_up, "^", rect_contains(lay.players_scroll_up, app.hover_x, app.hover_y), false, !players_up)
+	theme_button(c, lay.players_scroll_down, "v", rect_contains(lay.players_scroll_down, app.hover_x, app.hover_y), false, !players_down)
+	app_list_add_hot(app, lay.players_scroll_up, .SetupPlayerScrollUp, 0, 0, "players up")
+	app_list_add_hot(app, lay.players_scroll_down, .SetupPlayerScrollDown, 0, 0, "players down")
+	player_list_clip := Rect{x = lay.players.x, y = lay.players.y + 12, w = lay.players.w, h = max(1, lay.player_buttons.y - (lay.players.y + 12))}
+	old_pl_list := canvas_push_clip(c, player_list_clip)
 	for i := 0; i < visible; i += 1 {
 		pi := app.player_scroll + i
 		if pi >= len(m.players) { break }
-		setup_draw_player_row(app, c, Rect{x = lay.players.x, y = lay.players.y + 12, w = lay.players.w, h = lay.players.h - 12}, pi, lay.players, i * player_row_h, false)
+		setup_draw_player_row(app, c, Rect{x = lay.players.x, y = lay.players.y + 12, w = lay.players.w, h = lay.players.h - 12}, pi, player_list_clip, i * player_row_h, false)
 	}
+	canvas_pop_clip(c, old_pl_list)
 	canvas_pop_clip(c, old_pl)
 
-	// Side identity library (all module sides with flags).
-	theme_text_clipped(c, lay.library, lay.library.x, lay.library.y, "SELECT SIDE / FLAGS", T_ACCENT, 1.05)
+	// Side identity library: scrollable multi-column grid of all module sides.
 	old_lib := canvas_push_clip(c, lay.library)
 	theme_fill(c, lay.library, Theme_Color{14, 20, 30, 255})
-	lib_visible := max(1, (lay.library.h - 12) / player_row_h)
-	for i := 0; i < lib_visible; i += 1 {
-		li := i
-		if li >= len(m.side_library) { break }
-		setup_draw_player_row(app, c, Rect{x = lay.library.x, y = lay.library.y + 12, w = lay.library.w, h = lay.library.h - 12}, li, lay.library, i * player_row_h, true)
+	grid := setup_library_grid(lay.library, len(m.side_library))
+	app.library_scroll = clamp(app.library_scroll, 0, grid.max_scroll)
+	theme_text_clipped(c, Rect{x = lay.library.x, y = lay.library.y, w = max(10, lay.library.w - 30), h = 12},
+		lay.library.x, lay.library.y, "SELECT SIDE / FLAGS", T_ACCENT, 1.05)
+	lib_up := app.library_scroll > 0
+	lib_down := app.library_scroll < grid.max_scroll
+	theme_button(c, lay.library_scroll_up, "^", rect_contains(lay.library_scroll_up, app.hover_x, app.hover_y), false, !lib_up)
+	theme_button(c, lay.library_scroll_down, "v", rect_contains(lay.library_scroll_down, app.hover_x, app.hover_y), false, !lib_down)
+	app_list_add_hot(app, lay.library_scroll_up, .SetupLibraryScrollUp, 0, 0, "library up")
+	app_list_add_hot(app, lay.library_scroll_down, .SetupLibraryScrollDown, 0, 0, "library down")
+	old_lib_list := canvas_push_clip(c, grid.inner)
+	for row_i := 0; row_i < grid.rows_visible; row_i += 1 {
+		for col := 0; col < grid.cols; col += 1 {
+			li := (app.library_scroll + row_i) * grid.cols + col
+			if li >= len(m.side_library) { break }
+			cell := Rect{
+				x = grid.inner.x + col * (grid.cell_w + grid.gap),
+				y = grid.inner.y + row_i * grid.row_h,
+				w = grid.cell_w, h = grid.row_h - 1,
+			}
+			setup_draw_library_cell(app, c, cell, li, grid.inner)
+		}
 	}
-	if len(m.side_library) > lib_visible {
-		theme_text_clipped(c, lay.library, lay.library.x + 2, lay.library.y + lay.library.h - 11,
-			fmt.tprintf("... %d more", len(m.side_library) - lib_visible), T_TEXT_DIM, 1.0)
-	}
+	canvas_pop_clip(c, old_lib_list)
 	canvas_pop_clip(c, old_lib)
 
 	// Player action buttons.
