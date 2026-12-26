@@ -33,7 +33,8 @@ under ignored `out/`:
 ```sh
 mercurius/scripts/build-oracle.sh     # copy historical tree to out, build skelconq
 mercurius/scripts/build.sh            # build CLI + SDL3 spike + preview GUI
-mercurius/scripts/test.sh             # portability, Odin tests, goldens, oracle, SDL3
+mercurius/scripts/test.sh             # portability, Odin tests, goldens, oracle, SDL3, P5 matrix
+mercurius/scripts/playable-matrix.sh  # P5 structured playable matrix + audio/fog smoke
 mercurius/scripts/gen-defs.sh            # regenerate/check generated kernel defs
 mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ```
@@ -44,7 +45,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M16 responsive new-game setup UI (Esc closes
+The AppImage opens the Mercurius responsive new-game setup UI (Esc closes
 dialogs/clears selection or quits; F1 opens help; pass `--module duel` to launch
 a game directly). `--cli` dispatches the bundled headless CLI:
 
@@ -82,6 +83,7 @@ out/mercurius/bin/xconq design-edit (--module M | --game FILE | --load-save FILE
 out/mercurius/bin/xconq ui-script [--lib DIR] [--save-root DIR] [--script FILE | --eval LINE]
 out/mercurius/bin/xconq ui-snapshot [--lib DIR] --module NAME --out FILE.ppm [--size WxH] [--start] [--menu ACTION ...]
 out/mercurius/bin/xconq ui-benchmark [--lib DIR] --module NAME [--start] [--frames N]
+out/mercurius/bin/xconq audio-probe [--sounds DIR] [--cue NAME] [--volume N]
 out/mercurius/bin/xconq gdl-inspect FILE [--canonical] [--out FILE] [--root DIR]
 out/mercurius/bin/xconq imf-inspect FILE [--canonical] [--out FILE] [--root DIR]
 out/mercurius/bin/xconq imf-convert FILE [--out FILE] [--root DIR]
@@ -129,6 +131,35 @@ concatenated-token quirks. Historical oracle reload additionally refreshes some
 view dates, default players, and log-start/restart events; native `.xcq`
 export/reimport is exact.
 
+## Playing from the UI (no command prompt required)
+
+Players can launch the UI, choose a module/category/scenario/variant, configure
+sides and AI roles (mplayer/ai/none-CPU/human), and start. Select own units by
+clicking the map or with Tab/Shift+Tab; the action panel lists legal actions
+from the engine, and parameterized actions (produce/extract/transfer/toolup/
+repair/build/change-type/change-side/terrain/research/plans/tasks/standing
+orders/agreements/doctrine) open structured pickers or target mode instead of a
+raw command field. Click a highlighted target cell/unit or press Escape to
+cancel. End Turn resolves turns (and AI turns incrementally with a busy state
+and deterministic resume); F ends turn, A arms attack mode, G toggles grid, C
+toggles coordinates, +/-/0 zoom, F1 opens help. Victory/defeat raises a
+game-over dialog with return-to-setup/new-game.
+
+The File menu provides a safe save-root file browser (save overwrite
+confirmation; failed loads preserve the running game), Preferences (AI pacing,
+autosave, audio on/off, volume, window scale, notice verbosity), Design Mode
+(full palette: terrain/border/connection/coating/people/control/feature/
+elevation/temperature/material/clouds/winds/view/place-unit/teleport, unit
+edits, confirmed world resize, map import/export, undo), Find Unit by
+id/name/type with centering, and the Network menu (Host/Join host prompts,
+tokens/session resume persistence, lobby side/AI assignment, start/shutdown,
+reconnect/disconnect, network chat). A hover cell tooltip shows terrain/owner
+and visible unit details. Classic `sounds/*.aif` assets are decoded on demand
+for optional cue playback (AIFF and AIFC MACE 3:1) and honour mute/volume;
+headless paths do not initialize SDL audio. Manual physical-desktop IME/DPI/
+visual review, Windows package smoke, and TLS edge deployment remain tracked
+release notes.
+
 ## Native UI, assets, and snapshots
 
 The native UI runs on the CPU RGBA framebuffer with an SDL3 presentation/input
@@ -141,7 +172,11 @@ action flows, save/load dialogs, command prompt, and an optional isometric
 billboard view (upright classic sprites; classic top-down remains default).
 `ui-script` drives deterministic headless UI events/actions and `ui-snapshot`
 writes reviewed PPM screenshots; the same UI controller is used by the SDL3
-shell. `mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes; `mercurius/PARITY.md` records M16 per-capability evidence and `mercurius/PERF.md` records measured weak-machine budgets.
+shell. `mercurius/tests/ui/m17_playable_matrix.ui` plus
+`mercurius/scripts/playable-matrix.sh` replay the P5 playable matrix headlessly.
+`mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes;
+`mercurius/PARITY.md` records per-capability evidence and `mercurius/PERF.md`
+records measured weak-machine budgets.
 
 ## Design/authoring API and GDL/IMF tools
 

@@ -2,8 +2,10 @@
 
 Date: 2026-12-26
 Branch: `mercurius`
-Status: in progress — P0/P1 structured-interaction slice landed; M0–M16 remain
-the verified historical-parity baseline.
+Status: complete — P0–P5 playable-game roadmap implemented and verified by the
+M0–M17 + P5 lanes; M0–M16 remain the verified historical-parity baseline.
+Manual physical-desktop sign-off, Windows packaging smoke, and internet-facing
+TLS deployment remain explicitly tracked release notes.
 
 ## Progress log
 
@@ -55,15 +57,77 @@ the verified historical-parity baseline.
     browser/preferences persistence, and setup AI roles; full M0–M17 lane and
     golden snapshots are green.
 
-### Remaining P0/P1 work
+- **P1 follow-ups completed in the P2/P3 slices:** incremental/paced AI turn
+  stepping with busy UI/resume, parameter pickers for materials/types/terrain/
+  directions/sides/units/numbers, selected-unit supply/tooling/cargo/vision
+  details, notice verbosity controls, game-over/new-game handoff, and safe
+  save-root file browser all landed.
 
-- Incremental/paced AI turn stepping with busy UI and deterministic resume.
-- Full parameter pickers/dialogs (materials, unit types, advances, sides,
-  directions, numbers) and stack/cargo/transport details panel.
-- Richer selected-unit details (supply/tooling/occupants/cargo/vision) and
-  readable categorized notice/log controls.
-- Endgame/new-game/restart handoff polish and save-load browser beyond the
-  structured core loop.
+- **P2 structured orders/economy/plans/tasks/standing orders/agreements/doctrine
+  slice complete (2026-12-26):**
+  - Added `mercurius/engine/ui_commands_api.odin` wrapping unit orders,
+    plans/tasks acquisition/release, side AI/trust/submit/draw/resign controls,
+    standing orders, agreements, cell tooltip, and unit search through
+    authoritative engine APIs.
+  - UI order menu, Plan/Task picker, Standing Orders dialog/flow, Side Controls,
+    Agreements editor, Doctrine editor, and scripted/UI tests cover
+    extract/transfer/toolup/repair/change-type/change-side/terrain wizards,
+    transport disembark, save-overwrite confirmation, and load-error state
+    preservation. Added `mercurius/tests/fixtures/m17_terrain.g`.
+
+- **P3 design/shell slice complete (2026-12-26):**
+  - Expanded M14 design palette (`.Design`) with terrain/layer/feature/
+    population/control/elevation/weather/material/place/teleport tools, unit
+    edit actions, world resize confirm, map import/export confirm, and design
+    undo.
+  - Added save-browser overwrite confirmation, persisted preferences (AI pacing,
+    autosave, audio flag/volume, window scale, notice verbosity), find-unit by
+    id/name/type with centering, and hover cell tooltip rendered in the game
+    screen.
+  - Preview honors persisted window scale and enables network polling in
+    interactive mode.
+
+- **P4 playable network UI slice complete (2026-12-26):**
+  - Added `mnet.Server_Handle`, `server_start_async`/`server_stop_async`, async
+    accept, server chat transcript/header, and fixed `net_delta_encode`
+    literal-scan progress plus allocator-safe async worker contexts.
+  - Added `mercurius/ui/net_ui.odin` with host/join prompts, token/session
+    prefs and resume-token persistence (`out/mercurius/ui_net.cfg`), lobby/side/
+    AI controls, reconnect, shutdown, server-authoritative command submission,
+    fog-filtered full/delta snapshot decoding, projection-based selection/move/
+    tooltips, network chat, and `.NetLobby` dialog/menu actions.
+  - UI loopback tests cover two-client host/join/lobby/play/chat/reconnect/
+    shutdown and side-filtered fog snapshots with differing side views/deltas.
+
+- **P5 playability acceptance and polish slice complete (2026-12-26):**
+  - Added `m17_playable_matrix_representative_modules_save_load_and_game_over`
+    covering `duel`, `fantasy`, `galaxy`, and `ww2s-42` structured move,
+    save/load, end-turn, victory/game-over, and new-game handoff, plus targeted
+    combat, transport, economy, research, terrain, doctrine, design, network,
+    and audio tests.
+  - Added `mercurius/scripts/playable-matrix.sh` and
+    `mercurius/tests/ui/m17_playable_matrix.ui`: deterministic dual-run UI
+    replay using only structured player commands (no raw `command` lines),
+    fixture flows for combat/transport/economy/research/terrain/design/fog-
+    weather, deterministic projection/weather snapshot comparison, audio asset
+    decode smoke, and AI-active frame/leak checks.
+  - Added classic audio asset playback: preview decodes the existing
+    `sounds/*.aif` assets (uncompressed AIFF and AIFC MACE 3:1 "MAC3") to mono
+    S16 at 22050 Hz with persisted mute/volume preferences, optional SDL audio
+    initialization, and a headless `audio-probe` command; embedded audio work
+    stays optional and headless/weak-machine paths skip device setup.
+  - Updated `scripts/test.sh` and `scripts/package-inner.sh` with P5 matrix,
+    audio-probe, and structured packaged UI smoke; docs updated in `PARITY.md`,
+    `PERF.md`, `STATUS.md`, `MERCURIUS-PLAN.md`, and `README.md`.
+
+### P5 remaining manual/deferred notes
+
+- Windows package/launch/action smoke remains deferred by explicit decision;
+  Odin sources stay portable and pass `check-portability.sh`.
+- Physical desktop IME/DPI/visual manual sign-off remains manual; headless
+  dummy, Xvfb X11, headless Wayland, and packaged Linux smoke pass.
+- Internet-facing TLS termination remains a deployment note for loopback-proven
+  server networking.
 
 ## Goal
 

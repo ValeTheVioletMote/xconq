@@ -515,33 +515,62 @@ Branch: `mercurius`
     floor; `PARITY.md` records remaining manual UI/IME/DPI desktop sign-off,
     Windows package smoke deferral, and internet-facing TLS deployment notes.
 
-- **Post-M16 playable roadmap (P0/P1 first slice):**
-  - Added `mercurius/PLAYABLE-PLAN.md` and started the structured interaction
-    work needed to make the game playable without hidden command syntax.
-  - Added engine UI action offers/targets/structured execution/end-turn APIs
-    sharing the authoritative command/turn pipeline, plus visibility-filtered
-    unit targets and cell movement/overrun/detonate targets.
-  - UI now uses structured offers, legal-target highlighting on classic and
-    isometric maps, target-mode cancel, structured move/attack/end-turn,
-    stack cycling, Tab/Shift+Tab own-unit cycling, active-side selection reset,
-    and a game-over dialog trigger; UI script gained semantic action/assertion
-    commands.
-  - Added M17 UI tests (move parity with scripted commands, target cancellation,
-    turn progression, attack and transport-enter target resolution/execution,
-    unit cycling) and an M17 CLI script lane; M15 golden game/scores/iso
-    snapshots updated for the new action list/footer. Next: incremental AI
-    pacing, full action parameter pickers/dialogs, richer unit/stack details,
-    and remaining P1/P2 surface.
+- **Post-M16 playable roadmap (P0–P5 complete):**
+  - Added `mercurius/PLAYABLE-PLAN.md`; all P0–P5 playable-game slices are
+    implemented and verified through `mercurius/scripts/test.sh` plus the P5
+    playable matrix lane. M0–M16 historical parity, corpus, performance, and
+    packaging guardrails remain green.
+  - **Structured UI/action core (P0/P1):** engine UI action offers/targets/
+    structured execution/end-turn APIs share the authoritative command/turn
+    pipeline; UI uses structured offers, legal-target highlighting (classic and
+    isometric), target-mode cancel, stack/unit cycling, active-side reset,
+    game-over dialog, deferred incremental AI turn stepping with busy UI, unit/
+    side/notice panels, and scripted semantic `assert-*`/structured actions.
+  - **Orders/economy/plans/agreements (P2):** `engine/ui_commands_api.odin`
+    wraps unit orders, plans/tasks, side AI/trust/submit/draw/resign, standing
+    orders, agreements, cell tooltip, and unit search. Structured wizards cover
+    produce/extract/transfer/toolup/repair/change-type/change-side/terrain
+    actions, transport enter/disembark, research topic selection, doctrine
+    editing, and safe agreement/side controls; parity tests prove scripted and
+    UI paths match.
+  - **Setup/files/preferences/design (P3):** safe save-root file browser with
+    overwrite confirmation and load-error preservation, persisted preferences
+    (AI pacing, autosave, audio flag/volume, window scale, notice verbosity),
+    setup AI role cycling, find-unit by id/name/type with centering, hover cell
+    tooltip, and full M14 design palette (terrain/layer/feature/population/
+    control/elevation/weather/material/place/teleport, unit edits, confirmed
+    world resize/map import/export, undo).
+  - **Network UI (P4):** async loopback server host/client UI with host/join
+    prompts and token/session prefs, lobby side/AI controls, server-authoritative
+    command submission, fog-filtered full/delta snapshot decoding,
+    projection-rendered game screen, server chat transcript/messages, reconnect/
+    shutdown, and loopback tests for two clients plus side-filtered fog views.
+    Fixed `net_delta_encode` progress and allocator-safe async worker contexts.
+  - **P5 acceptance/polish:** representative-module matrix (`duel`, `fantasy`,
+    `galaxy`, `ww2s-42`) plus combat/transport/economy/research/terrain/design/
+    fog-weather/network flows; deterministic dual-run UI script replay with no
+    raw command syntax; AI-active incremental frame/leak test; classic asset
+    audio playback decoding `sounds/*.aif` AIFF/MACE 3:1 to mono S16 with
+    mute/volume prefs and optional SDL device init; headless `audio-probe`;
+    packaged-AppImage structured UI/audio smoke; updated `PARITY.md`, `PERF.md`,
+    `README.md`, `MERCURIUS-PLAN.md`, and `PLAYABLE-PLAN.md`.
+  - Latest verified full `test.sh` run passed M0–M17 + P5 playable matrix, and
+    the Linux AppImage was rebuilt/smoke-tested on the glibc 2.31 floor (final
+    artifact size/SHA recorded in packaging output).
 
 ## Release notes and remaining manual checks
 
-- M0–M16 automated verification passes (`mercurius/scripts/test.sh`), M16
-  corpus parity lane passes with classified oracle limitations, performance
-  budgets pass, and Linux AppImage launch/UI/network/design/headless smoke
-  passes on the glibc 2.31 floor (`out/Xconq-mercurius.AppImage`; final
-  size/SHA-256 recorded in packaging output and release metadata).
+- M0–M17 + P5 automated verification passes (`mercurius/scripts/test.sh`),
+  M16 corpus parity lane passes with classified oracle limitations,
+  performance/frame budgets pass, and Linux AppImage launch/UI/network/design/
+  audio/headless smoke passes on the glibc 2.31 floor
+  (`out/Xconq-mercurius.AppImage`; final size/SHA-256 recorded in packaging
+  output and release metadata).
 - Manual physical-desktop IME/DPI/visual sign-off remains tracked in
   `mercurius/PARITY.md` and `M15-UI-REVIEW.md`.
 - Windows packaging remains deferred by explicit user decision; portability
   guard confirms Odin sources retain Windows target and avoid OS-excluding
   constructs.
+- Historical oracle-save crash modules and `test/all.g` reshape-OOB remain
+  classified oracle limitations; internet-facing TLS termination remains a
+  deployment note.

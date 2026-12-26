@@ -1,0 +1,114 @@
+# Deterministic single-player playable matrix. Uses only player-facing
+# structured UI commands (no raw engine command lines or hidden syntax).
+select duel
+start 12345
+assert-dialog none
+select-unit 1
+choose-action move
+target-cell 10 8
+assert-status action-done
+save @TMP@/duel.mrcs
+assert-status Saved
+end-turn
+assert-status ok fin
+dump
+open @TMP@/duel.mrcs
+assert-status Loaded
+
+# Representative modules: setup, start, save/open, projected game screen.
+select fantasy
+start 12345
+save @TMP@/fantasy.mrcs
+assert-status Saved
+open @TMP@/fantasy.mrcs
+assert-status Loaded
+assert-dialog none
+select galaxy
+start 12345
+save @TMP@/galaxy.mrcs
+assert-status Saved
+open @TMP@/galaxy.mrcs
+assert-status Loaded
+select ww2s-42
+start 12345
+save @TMP@/ww2s.mrcs
+assert-status Saved
+open @TMP@/ww2s.mrcs
+assert-status Loaded
+dump
+
+# Combat targeting.
+open @TMP@/attack.mrcs
+assert-status Loaded
+select-unit 3
+choose-action attack
+target-unit 4
+assert-status action-done
+assert-dialog none
+dump
+
+# Transport enter/disembark.
+open @TMP@/transport.mrcs
+assert-status Loaded
+select-unit 1
+choose-action enter
+target-unit 2
+assert-status action-done
+menu disembark
+assert-status ok disembark
+dump
+
+# Economy action wizard (material list, numeric count).
+open @TMP@/econ.mrcs
+assert-status Loaded
+select-unit 1
+choose-action extract
+target-cell 3 3
+choose-arg-name food
+set-text 2
+confirm
+assert-status action-done
+dump
+
+# Research topic picker.
+open @TMP@/research.mrcs
+assert-status Loaded
+menu research
+choose-arg-name alpha
+assert-status ok research
+dump
+
+# Terrain action wizard.
+open @TMP@/terrain.mrcs
+assert-status Loaded
+select-unit 1
+choose-action add-terrain
+target-cell 5 4
+choose-arg-name east
+choose-arg-name road
+assert-status action-done
+dump
+
+# Design palette confirmation, undo, and unit edit with undo.
+menu design-mode
+assert-dialog design
+design-action world-size
+set-text 12 12 12
+confirm
+assert-dialog confirm
+confirm
+assert-status World resized
+design-action undo
+assert-status Design edit undone
+select-unit 1
+design-action unit-hp
+design-action undo
+assert-status Design edit undone
+dump
+close-dialog
+
+# Fog/weather state renders deterministically through the projection renderer.
+open @TMP@/weather.mrcs
+assert-status Loaded
+snapshot @TMP@/weather_@RUN@.ppm
+dump

@@ -17,7 +17,8 @@ the untouched historical `remaster`/Xconq `0.2.5` oracle. All oracle trees
 | Historical oracle traces/goldens, M0–M15 lanes | `mercurius/scripts/test.sh` | pass |
 | M16 full corpus playthrough lane | `mercurius/scripts/m16_corpus.py` (via `m16-corpus.sh` or `test.sh`) | 77 modules: init MATCH all, 64 two-turn full-state MATCH, 13 classified oracle-save limitations; 32 `test/*.g`: 23 full-state MATCH, 1 documented reshape-OOB exception, 8 expected init errors |
 | M16 performance/memory/frame budgets | `mercurius/scripts/m16_perf_check.py` | pass (`ww2s-42` 0.54 s / 16.9 MiB; UI avg 7.85–9.16 ms; opal init 1.97 s) |
-| Packaged AppImage launch/headless/UI/network/design smoke + GLIBC floor | `mercurius/scripts/package-appimage.sh` | pass (Linux glibc 2.31 floor; final hash in `out/Xconq-mercurius.AppImage`) |
+| M17/P5 playable UI matrix, deterministic replay, audio decode, AI-active frames | `mercurius/scripts/playable-matrix.sh` + Odin `mercurius/ui` tests | pass (structured module/fixture flows, dual-run replay/snapshot identity, `audio-probe` classic AIFF/MACE assets, incremental AI frames/leak tracking) |
+| Packaged AppImage launch/headless/structured-UI/network/design/audio smoke + GLIBC floor | `mercurius/scripts/package-appimage.sh` | pass (Linux glibc 2.31 floor; final hash in `out/Xconq-mercurius.AppImage`) |
 
 ## Per-capability evidence
 
@@ -36,7 +37,11 @@ the untouched historical `remaster`/Xconq `0.2.5` oracle. All oracle trees
 | Design mode and authoring tools | M14 terrain oracle trace parity, design edit API/map roundtrip/safe-root tests, GDL/IMF inspect/convert goldens and malformed input checks, and packed AppImage design/GDL/IMF smoke. |
 | Native UI, assets, setup ledger, menus/dialogs/input | M15 UI flow golden, setup/game/dialog/isometric PPM golden hashes, leak-checked UI tests for catalog/setup/variants/ww2s-42/asset embedding/hex geometry/input/DPI/IME paths, and packed AppImage UI script/snapshot + X11/Wayland launch smoke. |
 | Full corpus playthrough parity | `m16_corpus.py` runs all 77 modules and all 32 `test/*.g` cases: init snapshots compared to oracle, two-turn scripted playthrough with `--ai`/`--dump-full` compared to oracle full state where oracle save succeeds, two-run native replay byte-identity checked for every case, and historical failure cases explicitly classified. |
-| Performance/memory/frame budgets | `PERF.md` records host environment, measured results, budgets, and profiling/optimization notes; `m16_perf_check.py` enforces them in the test lane. |
+| Performance/memory/frame budgets | `PERF.md` records host environment, measured results, budgets, and profiling/optimization notes; `m16_perf_check.py` enforces them in the test lane; P5 AI-active incremental frame/leak test runs in the UI package suite. |
+| Playable UI interaction surface (P0–P3) | Structured engine action offers/targets/execution, turn stepping, action-argument wizards, orders/plans/tasks/standing orders/agreements/doctrine, research picker, file browser/overwrite confirm, persisted preferences, setup AI roles, find/tooltip, and full design palette/undo are exercised by `mercurius/ui/m17_test.odin` and the scripted matrix; no rule logic is duplicated in UI. |
+| Playable network UI (P4) | `mercurius/ui/net_ui.odin` loopback host/join/lobby/chat/reconnect/shutdown and fog-filtered side snapshot/delta tests; shares server-authoritative engine command dispatch and projection renderer. |
+| Classic audio assets and optional playback (P5) | `mercurius/ui/audio_assets.odin` decodes the existing `sounds/*.aif` uncompressed AIFF and AIFC MACE 3:1 assets to mono S16/22050 Hz with mute/volume prefs; preview opens SDL audio only for interactive runs, and `audio-probe` exercises decode headlessly (including packed AppImage). |
+| P5 automated playable matrix | `mercurius/scripts/playable-matrix.sh` runs structured UI flows over `duel`, `fantasy`, `galaxy`, `ww2s-42`, combat/transport/economy/research/terrain/design/weather fixtures, deterministic dual-run replay, projection invariants, audio probe, and AI-active frame benchmark. |
 
 ## M16 corpus matrix summary
 
@@ -100,8 +105,13 @@ OK: M16 corpus parity lane passed
   sources avoid OS-excluding constructs and portability guard passes. Native
   Windows executable/package launch smoke remains an open follow-up.
 - **Internet-facing networking:** loopback server/client with token auth,
-  replay/rate/size guards, fog snapshots, and reconnect passes; TLS termination
-  for internet-facing deployment remains a deployment note.
+  replay/rate/size guards, fog snapshots, reconnect, and the native network UI
+  lobby/game/chat flow pass; TLS termination for internet-facing deployment
+  remains a deployment note.
+- **Audio hardware:** classic asset decode/resampling/volume/mute and packaged
+  asset presence are automated; audible physical-device playback remains part
+  of the manual desktop review, while SDL initialization is skipped for
+  headless/smoke paths.
 - **Memory profile:** `opal` initialization peaks around 469 MiB RSS due to its
   274 unit types/tables; ordinary modules such as `ww2s-42` stay under 20 MiB.
   This is recorded in `PERF.md` and accepted for weak-machine budgets.

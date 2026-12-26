@@ -1851,7 +1851,8 @@ app_dialog_confirm :: proc(app: ^UI_App) {
 		_ = app_choose_arg_value(app, i32(n))
 		return
 	case .SidePrompt:
-		cmdn := app.dialog_command
+		cmdn := strings.clone(app.dialog_command)
+		defer delete(cmdn)
 		spec := strings.trim_space(text)
 		allow_empty := cmdn == "net-host-auth" || cmdn == "net-host-hosttoken" || cmdn == "net-join-auth"
 		if len(spec) == 0 && !allow_empty {

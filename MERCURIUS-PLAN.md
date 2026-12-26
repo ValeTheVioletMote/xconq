@@ -2,7 +2,7 @@
 
 Date: 2026-12-23
 Branch: `mercurius` (created from `remaster` at `2a6674d`)
-Status: **M0–M16 complete and verified on branch `mercurius` (Linux package smoke; Windows packaging deferred per explicit decision; physical desktop manual IME/DPI/visual sign-off tracked in `mercurius/PARITY.md`)**
+Status: **M0–M16 complete and verified on branch `mercurius`, plus post-M16 playable roadmap P0–P5 complete and verified (`mercurius/PLAYABLE-PLAN.md`: Linux package smoke; Windows packaging deferred per explicit decision; physical desktop manual IME/DPI/visual sign-off and internet TLS deployment note tracked in `mercurius/PARITY.md`)**
 
 ## 1. Goal and constraints
 
@@ -385,6 +385,12 @@ alive before rules grow sideways.
   recorded.
 - **Exit:** Mercurius reproduces `remaster` behavior through the live Odin
   runtime, not a snapshot or a C++ fallback.
+
+**Post-M16 playable follow-up:** `mercurius/PLAYABLE-PLAN.md` records the
+completed P0–P5 playable interaction roadmap (structured engine UI APIs,
+orders/economy/plans/agreements, design/preferences/file browser, network UI,
+playable matrix/audio/package checks) layered over the unchanged M0–M16 oracle
+baseline.
 
 ## 6. Immediate sequence
 

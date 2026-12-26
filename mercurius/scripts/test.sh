@@ -930,9 +930,12 @@ python3 "$script_dir/m16_perf_check.py" --bin "$bin"
 
 echo "== M17 structured UI action interaction proof =="
 "$bin" ui-script --lib lib --save-root . \
-  --eval $'select duel\nstart 12345\nselect-unit 1\nchoose-action move\ntarget-cell 10 8\nassert-status action-done\nend-turn\nassert-status ok fin\n' \
+  --eval $'select duel\nstart 12345\nselect-unit 1\nchoose-action move\ntarget-cell 10 8\nassert-status action-done\nend-turn\nassert-status ok fin\ndump\n' \
   > "$tmp/m17_ui_script.txt"
-test -f "$tmp/m17_ui_script.txt"
+test -s "$tmp/m17_ui_script.txt"
+
+echo "== P5 playable acceptance matrix and classic audio assets =="
+"$script_dir/playable-matrix.sh"
 
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '

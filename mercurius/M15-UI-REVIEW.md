@@ -74,3 +74,16 @@ Branch: `mercurius`
   (OpenGL/GLES presentation) and X11 software-framebuffer smoke. Physical
   desktop manual IME/DPI review and Windows package smoke remain explicitly
   tracked for the M16 release gate (Windows packaging remains deferred).
+
+## Post-M16 playable UI additions (P0–P5)
+
+- Added structured engine action offers/target mode, incremental AI busy state,
+  action-argument pickers, research/doctrine/agreements/side/standing-orders
+  dialogs, safe file browser and overwrite/load-error handling, persisted
+  preferences, find/tooltip, full design palette/undo, and network host/join/
+  lobby/chat/reconnect UI. Mouse clicks and keyboard shortcuts (F/A/G/C/Tab/
+  Escape/F1/zoom) exercise the same controller paths; the structured replay
+  lane requires no raw command syntax or path typing for core flows.
+- Classic `sounds/*.aif` assets are decoded for optional cue playback with
+  mute/volume preferences; physical speaker playback, real-desktop IME/DPI
+  composition, and Windows package smoke remain manual/deferred review items.

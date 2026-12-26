@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 import "mercurius:engine"
 
@@ -1354,4 +1355,116 @@ m17_playable_matrix_representative_modules_save_load_and_game_over :: proc(t: ^t
 	app_close_dialog(&app2)
 	testing.expect(t, app_handle_menu_action(&app2, .NewGame))
 	testing.expect_value(t, app2.screen, .Setup)
+}
+
+@(test)
+m17_audio_classic_asset_decode_volume_and_mute :: proc(t: ^testing.T) {
+	// Classic uncompressed AIFF asset (8-bit signed PCM).
+	pop_data, perr := os.read_entire_file("sounds/pop.aif", context.allocator)
+	testing.expect(t, perr == nil)
+	defer delete(pop_data)
+	pop_pcm, pop_rate, pop_ok := audio_decode_aiff(pop_data)
+	testing.expect(t, pop_ok)
+	testing.expect_value(t, len(pop_pcm), 370)
+	testing.expect(t, pop_rate > 11100 && pop_rate < 11150)
+	testing.expect_value(t, pop_pcm[0], i16(-256))
+	testing.expect_value(t, pop_pcm[1], i16(-256))
+	testing.expect_value(t, pop_pcm[2], i16(-512))
+	delete(pop_pcm)
+
+	// Classic AIFC MACE 3:1 compressed asset (laser).
+	laser_data, lerr := os.read_entire_file("sounds/laser.aif", context.allocator)
+	testing.expect(t, lerr == nil)
+	defer delete(laser_data)
+	laser_pcm, laser_rate, laser_ok := audio_decode_aiff(laser_data)
+	testing.expect(t, laser_ok)
+	testing.expect_value(t, len(laser_pcm), 13344)
+	testing.expect(t, laser_rate > 22200 && laser_rate < 22350)
+	testing.expect_value(t, laser_pcm[0], i16(257))
+	testing.expect_value(t, laser_pcm[1], i16(257))
+	testing.expect_value(t, laser_pcm[2], i16(-1))
+	testing.expect_value(t, laser_pcm[3], i16(-1029))
+	testing.expect_value(t, laser_pcm[4], i16(0))
+	testing.expect_value(t, laser_pcm[5], i16(2570))
+
+	// Resampled playback and volume scaling.
+	full := audio_render_pcm(laser_pcm, laser_rate, 100)
+	half := audio_render_pcm(laser_pcm, laser_rate, 50)
+	testing.expect(t, len(full) > 13000 && len(full) < 13400)
+	testing.expect_value(t, len(full), len(half))
+	testing.expect_value(t, full[0], i16(257))
+	testing.expect_value(t, half[0], i16(129))
+	ratio_ok := abs(i32(full[100]) - 2 * i32(half[100])) <= 2
+	testing.expect(t, ratio_ok)
+	peak := i32(0)
+	for v in full { if abs(i32(v)) > peak { peak = abs(i32(v)) } }
+	testing.expect(t, peak > 10000)
+	muted := audio_render_pcm(laser_pcm, laser_rate, 0)
+	testing.expect_value(t, len(muted), len(full))
+	for v in muted { testing.expect_value(t, v, i16(0)) }
+	delete(full)
+	delete(half)
+	delete(muted)
+	delete(laser_pcm)
+
+	// End-to-end asset lookup with safe cue names.
+	loaded, lok := audio_load_cue("sounds", "laser", 80)
+	testing.expect(t, lok)
+	testing.expect(t, len(loaded) > 13000)
+	delete(loaded)
+	_, bad_ok := audio_load_cue("sounds", "../laser", 80)
+	testing.expect(t, !bad_ok)
+	_, missing_ok := audio_load_cue("sounds", "no-such-cue", 80)
+	testing.expect(t, !missing_ok)
+}
+
+@(test)
+m17_ai_turn_incremental_draw_frames_and_leak_check :: proc(t: ^testing.T) {
+	app, err := ui_app_new("lib", ".")
+	testing.expect_value(t, err, "")
+	defer ui_app_destroy(&app)
+	app_set_incremental_turns(&app, true)
+	app_setup_select_module(&app, "fantasy")
+	testing.expect_value(t, app.setup.preview_error, "")
+	// Ensure the opposing side is AI-controlled so the turn loop exercises AI
+	// while frames are rendered incrementally.
+	if len(app.setup.players) > 1 {
+		app.setup.players[1].human = false
+		delete(app.setup.players[1].ai)
+		app.setup.players[1].ai = strings.clone("mplayer")
+	}
+	testing.expect(t, app_start_game(&app, 12345))
+	// Finish the initial turn setup loop, then end side 1's turn to drive the
+	// AI side incrementally while rendering frames.
+	init_steps := 0
+	for engine.runtime_turn_loop_active(&app.game.rt) && init_steps < 20000 {
+		app_tick_turn(&app)
+		init_steps += 1
+	}
+	testing.expect(t, !engine.runtime_turn_loop_active(&app.game.rt))
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	max_ms: f64 = 0
+	frames := 0
+	steps := 0
+	app_end_turn(&app)
+	for engine.runtime_turn_loop_active(&app.game.rt) && steps < 50000 {
+		app_tick_turn(&app)
+		steps += 1
+		if steps % 4 == 1 {
+			t0 := time.tick_now()
+			ui_app_draw(&app, &fb)
+			ms := f64(time.duration_milliseconds(time.tick_since(t0)))
+			if ms > max_ms { max_ms = ms }
+			frames += 1
+		}
+	}
+	testing.expect(t, !engine.runtime_turn_loop_active(&app.game.rt))
+	testing.expect(t, steps > 0)
+	testing.expect(t, frames > 0)
+	// Generous frame guardrail so weak machines pass while pathological frame
+	// regressions during AI turns are caught.
+	testing.expect(t, max_ms < 250.0)
+	testing.expect(t, app.game.has_rt && app.game.proj_valid)
 }

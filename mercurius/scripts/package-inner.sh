@@ -106,6 +106,7 @@ cat > "$appdir/AppRun" <<'APPRUN_EOF'
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 export XCONQLIB="$here/usr/share/xconq/lib"
 export XCONQIMAGES="$here/usr/share/xconq/images"
+export XCONQSOUNDS="$here/usr/share/xconq/sounds"
 export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 if [ "${1:-}" = "--cli" ]; then
@@ -250,6 +251,17 @@ env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
   "$packed_extract/squashfs-root/AppRun" --cli ui-snapshot --module intro \
   --out /tmp/mercurius-packed-ui-setup.ppm
 test -s /tmp/mercurius-packed-ui-setup.ppm
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli ui-script --save-root . \
+  --eval $'select duel\nstart 12345\nselect-unit 1\nchoose-action move\ntarget-cell 10 8\nassert-status action-done\ndump\n' \
+  > /tmp/mercurius-packed-ui-structured.txt 2>&1
+grep -q 'action-done' /tmp/mercurius-packed-ui-structured.txt
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli audio-probe --cue laser \
+  | grep -q '^audio cue=laser samples=[1-9][0-9]* rate=22050 ok=true$'
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli audio-probe --cue pop \
+  | grep -q '^audio cue=pop samples=[1-9][0-9]* rate=22050 ok=true$' 
 
 # M13 headless server/client loopback smoke from the extracted AppImage.
 net_log=/tmp/mercurius-packed-net.log

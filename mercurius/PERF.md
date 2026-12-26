@@ -26,7 +26,9 @@ with host load; the enforced budgets leave substantial headroom.
 | UI draw, 960x600 setup screen | avg ≤ 33 ms, p95 ≤ 45 ms, max ≤ 100 ms | avg 9.16 ms, p95 9.68 ms, max 10.02 ms | `out/mercurius/bin/xconq ui-benchmark --module duel --frames 60` |
 | UI draw, 960x600 duel game screen | avg ≤ 33 ms, p95 ≤ 45 ms, max ≤ 100 ms | avg 7.85 ms, p95 8.08 ms, max 9.14 ms | `out/mercurius/bin/xconq ui-benchmark --module duel --start --frames 60` |
 | M16 full corpus parity lane | ≤ 120 s wall on 4 workers | 18.6 s wall | `mercurius/scripts/m16-corpus.sh` |
-| Linux AppImage size | ≤ 45 MiB | ~8.27 MiB (8,266,944 bytes observed) | `mercurius/scripts/package-appimage.sh` (rebuilt artifact verified on glibc 2.31 floor) |
+| Linux AppImage size | ≤ 45 MiB | ~8.27 MiB before P5; rebuilt artifact verified on glibc 2.31 floor | `mercurius/scripts/package-appimage.sh` (rebuilt artifact verified on glibc 2.31 floor) |
+| P5 `fantasy` game screen draw with AI present | avg ≤ 33 ms, p95 ≤ 45 ms, max ≤ 100 ms | avg 10.17 ms, p95 10.72 ms, max 14.53 ms (30 frames) | `out/mercurius/bin/xconq ui-benchmark --module fantasy --start --frames 30` via `playable-matrix.sh` |
+| P5 AI-active incremental turn + frame/leak check | test completes without leaks; each drawn frame < 250 ms | pass (~0.66 s including setup/draw) | `odin test mercurius/ui` test `m17_ai_turn_incremental_draw_frames_and_leak_check` |
 
 `mercurius/scripts/m16_perf_check.py` enforces the headless `ww2s-42`, `opal`
 wall-time, and UI frame budgets in the M16 verification lane. Memory RSS for
@@ -55,5 +57,9 @@ bulk insertion. Results remain identical against the oracle full-state corpus;
   range (`galaxy` ~17 ms, `ww2s-42` snapshot ~0.2 s).
 - UI frame budgets assume the CPU framebuffer path with no GPU acceleration;
   measured frame times are well below a 30 Hz frame budget.
+- Audio is optional and never initialized on headless/smoke/benchmark paths;
+  classic asset decode is lightweight and only invoked for actual cues when
+  audio is enabled. The packaged assets ship as part of the existing `sounds/`
+  tree rather than large embedded blobs.
 - Windows packaging remains deferred; packet/runtime code stays portable and
   the portability guard checks all Odin sources for OS-excluding constructs.

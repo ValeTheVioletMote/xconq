@@ -47,6 +47,7 @@ usage :: proc() {
 	fmt.println("  xconq ui-script [--lib DIR] [--save-root DIR] [--script FILE | --eval LINE]")
 	fmt.println("  xconq ui-snapshot [--lib DIR] --module NAME --out FILE.ppm [--size WxH] [--start] [--menu ACTION ...]")
 	fmt.println("  xconq ui-benchmark [--lib DIR] --module NAME [--start] [--frames N]")
+	fmt.println("  xconq audio-probe [--sounds DIR] [--cue NAME] [--volume N]")
 }
 
 repo_default :: proc() -> string {
@@ -2862,7 +2863,9 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		x, xok := strconv.parse_int(fields[0])
 		y, yok := strconv.parse_int(fields[1])
 		if !xok || !yok { return "bad target coords" }
-		if app.game.target_kind < 0 { return "not in target mode" }
+		if app.game.target_kind < 0 && (!app.pending_active || app.pending_cell_slot < 0) {
+			return "not in target mode"
+		}
 		ui.ui_app_click_cell(app, i32(x), i32(y))
 		return ""
 	case "target-unit":
@@ -3014,6 +3017,26 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		case: return "unknown design tool"
 		}
 		app.game.design_place = app.game.design_tool == .PlaceUnit
+		return ""
+	case "design-action":
+		if !app.game.has_rt { return "no game" }
+		if !app.game.design_mode { return "not in design mode" }
+		switch rest {
+		case "undo": ui.app_design_action(app, .Undo)
+		case "world-size": ui.app_design_action(app, .WorldSize)
+		case "export-map": ui.app_design_action(app, .ExportMap)
+		case "import-map": ui.app_design_action(app, .ImportMap)
+		case "create-feature": ui.app_design_action(app, .CreateFeature)
+		case "delete-feature": ui.app_design_action(app, .DeleteFeature)
+		case "rename-feature": ui.app_design_action(app, .RenameFeature)
+		case "unit-side": ui.app_design_action(app, .UnitSide)
+		case "unit-hp": ui.app_design_action(app, .UnitHP)
+		case "unit-remove": ui.app_design_action(app, .UnitRemove)
+		case "unit-rename": ui.app_design_action(app, .UnitRename)
+		case "unit-resupply": ui.app_design_action(app, .UnitResupply)
+		case "teleport": ui.app_design_action(app, .Teleport)
+		case: return "unknown design action"
+		}
 		return ""
 	case "debug-audio":
 		return fmt.tprintf("audio_events=%d cue=%s", app.audio_events, app.audio_cue)
@@ -3233,6 +3256,38 @@ cmd_ui_benchmark :: proc(args: []string) -> int {
 	return 0
 }
 
+cmd_audio_probe :: proc(args: []string) -> int {
+	sounds_root := os.get_env("XCONQSOUNDS", context.temp_allocator)
+	if len(sounds_root) == 0 { sounds_root = "sounds" }
+	cue := "laser"
+	volume := 80
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--sounds":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			sounds_root = v
+		case "--cue":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			cue = v
+		case "--volume":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			n, nok := strconv.parse_int(v)
+			if !nok || n < 0 || n > 100 { fmt.eprintf("bad --volume value %q\n", v); return 2 }
+			volume = n
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i]); return 2
+		}
+	}
+	samples, ok := ui.audio_load_cue(sounds_root, cue, volume)
+	if !ok {
+		fmt.printf("audio cue=%s samples=0 rate=%d ok=false\n", cue, ui.AUDIO_PLAYBACK_RATE)
+		return 1
+	}
+	defer delete(samples)
+	fmt.printf("audio cue=%s samples=%d rate=%d ok=true\n", cue, len(samples), ui.AUDIO_PLAYBACK_RATE)
+	return 0
+}
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -3301,6 +3356,8 @@ main :: proc() {
 		code = cmd_ui_snapshot(args)
 	case "ui-benchmark":
 		code = cmd_ui_benchmark(args)
+	case "audio-probe":
+		code = cmd_audio_probe(args)
 	case "help", "--help", "-h":
 		usage()
 		code = 0

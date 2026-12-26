@@ -137,6 +137,20 @@ window_mouse_to_canvas :: proc(
 	return ui.ui_window_to_canvas(px, py, int(pw), int(ph), fb_w, fb_h)
 }
 
+preview_sounds_root :: proc(lib_root: string) -> string {
+	env := os.get_env("XCONQSOUNDS", context.temp_allocator)
+	if len(env) > 0 { return env }
+	// Relative to the library directory when running from a staged layout.
+	if len(lib_root) > 0 {
+		parent := lib_root
+		slash := strings.last_index_byte(parent, '/')
+		if slash > 0 { parent = parent[:slash] }
+		candidate := fmt.tprintf("%s/sounds", parent)
+		if os.exists(candidate) { return candidate }
+	}
+	return "sounds"
+}
+
 preview_audio_samples :: proc(name: string, volume: int, out: ^[8192]i16) -> int {
 	freq := f32(520)
 	dur := f32(0.08)
@@ -327,9 +341,17 @@ main :: proc() {
 		if audio_stream != nil && app.audio_cue_seq != audio_seq {
 			audio_seq = app.audio_cue_seq
 			if app.pref_audio_enabled && app.pref_volume > 0 && len(app.audio_cue) > 0 {
-				samples: [8192]i16
-				n := preview_audio_samples(app.audio_cue, app.pref_volume, &samples)
-				_ = SDL.PutAudioStreamData(audio_stream, &samples[0], c.int(n * 2))
+				sounds_root := preview_sounds_root(lib_root)
+				if clip, ok := ui.audio_load_cue(sounds_root, app.audio_cue, app.pref_volume); ok {
+					defer delete(clip)
+					if len(clip) > 0 {
+						_ = SDL.PutAudioStreamData(audio_stream, &clip[0], c.int(len(clip) * 2))
+					}
+				} else {
+					samples: [8192]i16
+					n := preview_audio_samples(app.audio_cue, app.pref_volume, &samples)
+					_ = SDL.PutAudioStreamData(audio_stream, &samples[0], c.int(n * 2))
+				}
 			}
 		}
 		event: SDL.Event
