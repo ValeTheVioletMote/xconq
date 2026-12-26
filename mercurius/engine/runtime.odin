@@ -18,6 +18,10 @@ Runtime :: struct {
 	at_turn_start: bool,
 	side_cursor_pos: [dynamic]int,
 	side_cursor_id: [dynamic]i32,
+	turn_loop_active: bool,
+	turn_loop_passes: int,
+	turn_loop_total: int,
+	defer_turn_loop: bool,
 }
 
 runtime_init :: proc(lib_root, module: string, seed: u64, variants: []string) -> (rt: Runtime, err: string) {
@@ -297,18 +301,29 @@ runtime_side_units_still_acting :: proc(st: ^Init_State, side_slot: int) -> bool
 	return false
 }
 
-runtime_run_turn :: proc(rt: ^Runtime) -> int {
+runtime_run_turn_begin :: proc(rt: ^Runtime) -> bool {
 	st := &rt.st
+	if rt.turn_loop_active { return true }
 	if st.beforestart {
-		if !i_side_display_has_units(st) { return 0 }
+		if !i_side_display_has_units(st) { return false }
 		st.beforestart = false
 		ph_record_event_n(st, 4, -1, nil)
 		rt.at_turn_start = true
 	}
-	total := 0
+	rt.turn_loop_total = 0
+	rt.turn_loop_passes = 0
 	ai_run_local_ai(st, 1, 20)
-	for pass := 0; pass < 4000; pass += 1 {
-		if st.endofgame { break }
+	rt.turn_loop_active = true
+	return true
+}
+
+runtime_turn_loop_step_once :: proc(rt: ^Runtime) -> (progress_out: int, done: bool) {
+	st := &rt.st
+	if !rt.turn_loop_active { return 0, true }
+	if st.endofgame {
+		rt.turn_loop_active = false
+		return 0, true
+	}
 
 		// Historical run_game() clears need_ai_planning at entry, before
 		// turn-start may set it again; AI-phase force_replan requests do
@@ -510,11 +525,44 @@ runtime_run_turn :: proc(rt: ^Runtime) -> int {
 		if st.need_post_event_scores {
 			sc_check_post_event_scores(st)
 		}
-		total += progress
-		if st.endofgame || progress == 0 { break }
+		rt.turn_loop_total += progress
+		if st.endofgame || progress == 0 {
+			rt.turn_loop_active = false
+			return progress, true
+		}
 		ai_run_local_ai(st, 2, 20)
+		rt.turn_loop_passes += 1
+		if rt.turn_loop_passes >= 4000 {
+			rt.turn_loop_active = false
+			return progress, true
+		}
+		return progress, false
+
+}
+
+runtime_turn_loop_active :: proc(rt: ^Runtime) -> bool {
+	return rt.turn_loop_active
+}
+
+runtime_turn_loop_step :: proc(rt: ^Runtime, max_passes: int = 1) -> (done: bool, progressed: int) {
+	if !rt.turn_loop_active { return true, 0 }
+	passes := 0
+	for passes < max_passes && rt.turn_loop_active {
+		p, d := runtime_turn_loop_step_once(rt)
+		progressed += p
+		passes += 1
+		if d { break }
 	}
-	return total
+	return !rt.turn_loop_active, progressed
+}
+
+runtime_run_turn :: proc(rt: ^Runtime) -> int {
+	if !runtime_run_turn_begin(rt) { return 0 }
+	for rt.turn_loop_active {
+		_, done := runtime_turn_loop_step_once(rt)
+		if done { break }
+	}
+	return rt.turn_loop_total
 }
 
 runtime_dump_full :: proc(rt: ^Runtime) -> string {

@@ -26,6 +26,8 @@ UI_Dialog :: enum u8 {
 	Plan,
 	Design,
 	GameOver,
+	ActionArgs,
+	SidePrompt,
 }
 
 Text_Focus :: enum u8 {
@@ -83,6 +85,12 @@ Hot_Kind :: enum u8 {
 	DesignUnit,
 	DesignPlace,
 	DesignPaint,
+	ActionChoice,
+	FileEntry,
+	PrefAI,
+	PrefAutosave,
+	PrefAudio,
+	PrefVolume,
 }
 
 Hot_Region :: struct {
@@ -163,6 +171,24 @@ UI_App :: struct {
 	player_scroll:   int,
 	library_scroll:  int,
 	notice_scroll:   int,
+	incremental_turns: bool,
+	pending_active:       bool,
+	pending_kind:         i32,
+	pending_action:       engine.Action_State,
+	pending_slot:         int,
+	pending_argtypes:     string,
+	pending_cell_slot:    int,
+	pending_choices:      []engine.UI_Choice,
+	pending_choice_scroll: int,
+	pending_doctrine_index: int,
+	pending_doctrine_prop:  int,
+	file_entries: [dynamic]string,
+	file_scroll: int,
+	pref_ai_passes: int,
+	pref_autosave: bool,
+	pref_audio_enabled: bool,
+	pref_volume: int,
+	pref_dirty: bool,
 	// deterministic event counters for smoke/tests
 	events_handled:  int,
 	keys_handled:    int,

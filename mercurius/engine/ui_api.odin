@@ -481,6 +481,373 @@ runtime_ui_side_statuses_destroy :: proc(rows: []UI_Side_Status) {
 	delete(rows)
 }
 
+UI_Choice :: struct {
+	value: i32,
+	legal: bool,
+}
+
+ui_collect_unit_ids_for_ui :: proc(rt: ^Runtime, side_id: i32) -> []i32 {
+	p, ok := projection_build(&rt.st, side_id)
+	if !ok { return nil }
+	defer projection_clear(&p)
+	out := make([dynamic]i32)
+	seen := make(map[i32]bool)
+	defer delete(seen)
+	for &ou in p.own_units {
+		if ou.id > 0 && !seen[ou.id] {
+			seen[ou.id] = true
+			append(&out, ou.id)
+		}
+	}
+	for &e in p.unit_views {
+		if e.uid > 0 && !seen[e.uid] {
+			seen[e.uid] = true
+			append(&out, e.uid)
+		}
+	}
+	return out[:]
+}
+
+ui_collect_cells_for_ui :: proc(rt: ^Runtime, unit_id: i32) -> []UI_Target {
+	st := &rt.st
+	slot := action_find_unit_alive(st, unit_id)
+	if slot < 0 { return nil }
+	actor := &st.units[slot]
+	out := make([dynamic]UI_Target)
+	seen := make(map[u64]bool)
+	defer delete(seen)
+	r := i32(2)
+	if xr := i32(i_u_prop_int(st, int(actor.utype), "move-range")); xr > r { r = xr }
+	if r > 4 { r = 4 }
+	for dy := -r; dy <= r; dy += 1 {
+		for dx := -r; dx <= r; dx += 1 {
+			x := i_wrapx(st, actor.x + dx)
+			y := actor.y + dy
+			if !i_in_area(st, x, y) { continue }
+			key := (u64(u32(x)) << 32) | u64(u32(y))
+			if seen[key] { continue }
+			seen[key] = true
+			append(&out, UI_Target{x = x, y = y})
+		}
+	}
+	return out[:]
+}
+
+ui_action_search_valid :: proc(
+	st: ^Init_State,
+	actor_slot: int,
+	argtypes: string,
+	slot: int,
+	action: Action_State,
+	cells: []UI_Target,
+	unit_ids: []i32,
+) -> bool {
+	if slot >= len(argtypes) {
+		return action_query(st, actor_slot, action).result == RESULT_OK
+	}
+	ch := argtypes[slot]
+	if ch == 'x' && slot + 1 < len(argtypes) && argtypes[slot + 1] == 'y' {
+		for cell in cells {
+			a := action
+			a.args[slot] = cell.x
+			a.args[slot + 1] = cell.y
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 2, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	}
+	switch ch {
+	case 'y':
+		for cell in cells {
+			a := action
+			a.args[slot] = cell.y
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	case 'z':
+		{
+			a := action
+			a.args[slot] = 0
+			return ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids)
+		}
+	case 'n':
+		for v in ([2]i32{1, -1}) {
+			a := action
+			a.args[slot] = v
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	case 'm':
+		for m := 0; m < len(st.materials.rows); m += 1 {
+			a := action
+			a.args[slot] = i32(m)
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	case 'u':
+		for u := 0; u < len(st.units_def.rows); u += 1 {
+			a := action
+			a.args[slot] = i32(u)
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	case 't':
+		for t := 0; t < len(st.terrain.rows); t += 1 {
+			a := action
+			a.args[slot] = i32(t)
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	case 'd':
+		for d := 0; d < int(NUMDIRS); d += 1 {
+			a := action
+			a.args[slot] = i32(d)
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	case 'U':
+		for uid in unit_ids {
+			a := action
+			a.args[slot] = uid
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	case 'S':
+		for s in st.sides {
+			if s.id <= 0 || !s.ingame { continue }
+			a := action
+			a.args[slot] = s.id
+			if ui_action_search_valid(st, actor_slot, argtypes, slot + 1, a, cells, unit_ids) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+runtime_ui_init_action_defaults :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+	action: ^Action_State,
+) {
+	st := &rt.st
+	if action.kind < 0 || int(action.kind) >= len(gdl.ACTION_DEFS) { return }
+	argtypes := gdl.ACTION_DEFS[action.kind].argtypes
+	slot := action_find_unit_alive(st, unit_id)
+	actor_x: i32 = 0
+	actor_y: i32 = 0
+	if slot >= 0 {
+		actor_x = st.units[slot].x
+		actor_y = st.units[slot].y
+	}
+	action.args = {}
+	action.actee = 0
+	default_n: i32 = 1
+	if Action_Index(action.kind) == .Attack || Action_Index(action.kind) == .Overrun {
+		default_n = 100
+	}
+	for i := 0; i < len(argtypes); i += 1 {
+		switch argtypes[i] {
+		case 'x': action.args[i] = actor_x
+		case 'y': action.args[i] = actor_y
+		case 'z': action.args[i] = 0
+		case 'n': action.args[i] = default_n
+		case 'm': action.args[i] = 0
+		case 'u': action.args[i] = 0
+		case 't': action.args[i] = 0
+		case 'd': action.args[i] = 0
+		case 'U': action.args[i] = unit_id
+		case 'S': action.args[i] = side_id
+		}
+	}
+}
+
+runtime_ui_research_choices :: proc(rt: ^Runtime, side_id: i32) -> []UI_Choice {
+	out := make([dynamic]UI_Choice)
+	st := &rt.st
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if side_slot < 0 || len(st.advances.rows) == 0 ||
+		init_globals_get_int(st, "side-can-research") == 0 {
+		return out[:]
+	}
+	precluded := st.sides[side_slot].research_precluded
+	for &a, ai in st.advances.rows {
+		legal := econ_side_can_research(st, side_slot, ai)
+		if ai < len(precluded) && precluded[ai] != 0 { legal = false }
+		append(&out, UI_Choice{value = i32(ai), legal = legal})
+	}
+	append(&out, UI_Choice{value = -1, legal = true})
+	return out[:]
+}
+
+runtime_ui_doctrine_set :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	doc_name: string,
+	prop_name: string,
+	value: i32,
+) -> Net_Command_Result {
+	raw := fmt.aprintf("set %s %s %d", doc_name, prop_name, value)
+	defer delete(raw)
+	idx, _ := command_lookup("doctrine")
+	cmd := Command_State{
+		side_id = side_id,
+		unit_id = -1,
+		verb_kind = .Named_Command,
+		name = strings.clone("doctrine"),
+		prefix = -1,
+		raw_args = strings.clone(raw),
+		class = .Setup,
+		verb_index = i32(idx),
+	}
+	return runtime_net_execute_command_state(rt, &cmd, side_id, true, true, true)
+}
+
+runtime_ui_agreement_draft :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	title: string,
+) -> Net_Command_Result {
+	idx, _ := command_lookup("agreement-draft")
+	cmd := Command_State{
+		side_id = side_id,
+		unit_id = -1,
+		verb_kind = .Named_Command,
+		name = strings.clone("agreement-draft"),
+		prefix = -1,
+		raw_args = strings.clone(title),
+		class = .Setup,
+		verb_index = i32(idx),
+	}
+	return runtime_net_execute_command_state(rt, &cmd, side_id, true, true, true)
+}
+
+runtime_ui_set_research_topic :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	topic_index: i32,
+) -> Net_Command_Result {
+	name := "nothing"
+	if topic_index >= 0 && int(topic_index) < len(rt.st.advances.rows) {
+		name = rt.st.advances.rows[topic_index].name
+	}
+	ref_idx, _ := command_lookup("research")
+	cmd := Command_State{
+		side_id = side_id,
+		unit_id = -1,
+		verb_kind = .Named_Command,
+		name = strings.clone("research"),
+		prefix = -1,
+		raw_args = strings.clone(name),
+		class = .Setup,
+		verb_index = i32(ref_idx),
+	}
+	return runtime_net_execute_command_state(rt, &cmd, side_id, true, true, true)
+}
+
+runtime_ui_action_arg_choices :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+	kind: i32,
+	slot_index: int,
+	base_action: Action_State,
+) -> []UI_Choice {
+	out := make([dynamic]UI_Choice)
+	st := &rt.st
+	actor_slot := action_find_unit_alive(st, unit_id)
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if actor_slot < 0 || side_slot < 0 || !action_side_controls_unit(st, side_slot, actor_slot) {
+		return out[:]
+	}
+	if kind < 0 || int(kind) >= len(gdl.ACTION_DEFS) { return out[:] }
+	argtypes := gdl.ACTION_DEFS[kind].argtypes
+	if slot_index < 0 || slot_index >= len(argtypes) { return out[:] }
+	ch := argtypes[slot_index]
+	if ch == 'x' || ch == 'y' || ch == 'n' || ch == 'z' { return out[:] }
+	append_val :: proc(st: ^Init_State, actor_slot: int, kind: i32, slot_index: int, base: Action_State,
+		value: i32, out: ^[dynamic]UI_Choice) {
+		a := base
+		a.kind = i32(kind)
+		a.args[slot_index] = value
+		legal := action_query(st, actor_slot, a).result == RESULT_OK
+		append(out, UI_Choice{value = value, legal = legal})
+	}
+	switch ch {
+	case 'm':
+		for m := 0; m < len(st.materials.rows); m += 1 {
+			append_val(st, actor_slot, kind, slot_index, base_action, i32(m), &out)
+		}
+	case 'u':
+		for u := 0; u < len(st.units_def.rows); u += 1 {
+			append_val(st, actor_slot, kind, slot_index, base_action, i32(u), &out)
+		}
+	case 't':
+		for t := 0; t < len(st.terrain.rows); t += 1 {
+			append_val(st, actor_slot, kind, slot_index, base_action, i32(t), &out)
+		}
+	case 'd':
+		for d := 0; d < int(NUMDIRS); d += 1 {
+			append_val(st, actor_slot, kind, slot_index, base_action, i32(d), &out)
+		}
+	case 'S':
+		for s in st.sides {
+			if s.id <= 0 || !s.ingame { continue }
+			append_val(st, actor_slot, kind, slot_index, base_action, s.id, &out)
+		}
+	case 'U':
+		uids := ui_collect_unit_ids_for_ui(rt, side_id)
+		defer delete(uids)
+		for uid in uids {
+			append_val(st, actor_slot, kind, slot_index, base_action, uid, &out)
+		}
+	}
+	return out[:]
+}
+
+runtime_ui_action_available :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+	kind: i32,
+) -> bool {
+	st := &rt.st
+	actor_slot := action_find_unit_alive(st, unit_id)
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if actor_slot < 0 || side_slot < 0 || !action_side_controls_unit(st, side_slot, actor_slot) {
+		return false
+	}
+	if kind < 0 || int(kind) >= len(gdl.ACTION_DEFS) { return false }
+	argtypes := gdl.ACTION_DEFS[kind].argtypes
+	action := Action_State{kind = kind}
+	runtime_ui_init_action_defaults(rt, side_id, unit_id, &action)
+	if len(argtypes) == 0 {
+		return action_query(st, actor_slot, action).result == RESULT_OK
+	}
+	cells := ui_collect_cells_for_ui(rt, unit_id)
+	defer delete(cells)
+	uids := ui_collect_unit_ids_for_ui(rt, side_id)
+	defer delete(uids)
+	return ui_action_search_valid(st, actor_slot, argtypes, 0, action, cells, uids)
+}
+
 UI_Action_Candidate :: struct {
 	kind:              i32,
 	name:              string, // borrowed from gdl.ACTION_DEFS
@@ -535,6 +902,9 @@ runtime_ui_action_offers :: proc(
 			available = len(targets) > 0
 			result = RESULT_OK if available else RESULT_CANNOT_DO
 			delete(targets)
+		} else if len(def.argtypes) > 0 {
+			available = runtime_ui_action_available(rt, side_id, unit_id, kind)
+			result = RESULT_OK if available else RESULT_CANNOT_DO
 		} else {
 			action := Action_State{kind = kind}
 			q := action_query(st, slot, action)
@@ -609,6 +979,70 @@ runtime_ui_side_emblem :: proc(rt: ^Runtime, side_id: i32) -> string {
 		}
 	}
 	return ""
+}
+
+runtime_ui_unit_detail_text :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+) -> string {
+	st := &rt.st
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	slot := action_find_unit_alive(st, unit_id)
+	own := false
+	if slot >= 0 && int(st.units[slot].side) >= 0 &&
+		int(st.units[slot].side) < len(st.sides) && st.sides[st.units[slot].side].id == side_id {
+		own = true
+	}
+	if own {
+		u := &st.units[slot]
+		strings.write_string(&b, "supply:")
+		wrote := false
+		for v, m in u.supply {
+			if v == 0 || m >= len(st.materials.rows) { continue }
+			fmt.sbprintf(&b, " %s=%d", st.materials.rows[m].name, v)
+			wrote = true
+		}
+		if !wrote { strings.write_string(&b, " none") }
+		strings.write_string(&b, " | tooling:")
+		wrote = false
+		for v, ut in u.tooling {
+			if v == 0 || ut >= len(st.units_def.rows) { continue }
+			fmt.sbprintf(&b, " %s=%d", st.units_def.rows[ut].name, v)
+			wrote = true
+		}
+		if !wrote { strings.write_string(&b, " none") }
+		strings.write_string(&b, " | cargo:")
+		wrote = false
+		for &other, oi in st.units {
+			if !other.used || !other.alive || oi == slot { continue }
+			if int(other.transport_id) == slot {
+				tname := "?"
+				if int(other.utype) >= 0 && int(other.utype) < len(st.units_def.rows) {
+					tname = st.units_def.rows[other.utype].name
+				}
+				fmt.sbprintf(&b, " #%d %s", other.id, tname)
+				wrote = true
+			}
+		}
+		if !wrote { strings.write_string(&b, " none") }
+		strings.write_string(&b, " | vision=")
+		fmt.sbprintf(&b, "%d", i_u_prop_int(st, int(u.utype), "vision-range"))
+		return strings.clone(strings.to_string(b))
+	}
+	q := runtime_query_unit_for_side(rt, side_id, unit_id)
+	if q.found && q.from_view {
+		if q.view_complete {
+			strings.write_string(&b, "visible view only: complete")
+		} else {
+			strings.write_string(&b, "visible view only")
+		}
+		fmt.sbprintf(&b, " date=%d size=%d", q.view_date, q.view_size)
+	} else {
+		strings.write_string(&b, "no details")
+	}
+	return strings.clone(strings.to_string(b))
 }
 
 runtime_ui_set_plan :: proc(rt: ^Runtime, unit_id, plan_kind: i32) -> string {

@@ -255,8 +255,13 @@ runtime_net_execute_command_state :: proc(
 		res.display_line = strings.join([]string{"ok ", cmd.name}, "")
 	}
 	// Mirror the historical post-input run_game loop for pending work, AI and
-	// turn progression exactly like the single-player script path.
-	_ = runtime_run_turn(rt)
+	// turn progression exactly like the single-player script path. Interactive
+	// UI sessions defer this loop so the window can step it incrementally.
+	if rt.defer_turn_loop {
+		_ = runtime_run_turn_begin(rt)
+	} else {
+		_ = runtime_run_turn(rt)
+	}
 	command_destroy(cmd)
 	res.turn = runtime_net_turn(rt)
 	return res

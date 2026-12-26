@@ -211,7 +211,13 @@ setup_draw_player_row :: proc(app: ^UI_App, c: ^Canvas, row: Rect, idx: int, cli
 		selected = idx == app.setup.selected_player
 		name = p.name
 		emblem = setup_emblem_name_player(p)
-		flags = fmt.tprintf("%s%s%s%s", p.human ? "H" : "AI", p.active ? "" : " off", p.added ? " +" : "", "")
+		role := "H"
+		if !p.human {
+			role = "AI"
+			if len(p.ai) == 0 { role = "CPU" }
+			else if p.ai != "mplayer" { role = fmt.tprintf("AI:%s", p.ai) }
+		}
+		flags = fmt.tprintf("%s%s%s%s", role, p.active ? "" : " off", p.added ? " +" : "", "")
 		adv = p.advantage
 	}
 	hot := rect_contains(rr, app.hover_x, app.hover_y)
@@ -537,8 +543,12 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 
 	// Player action buttons.
 	pb := lay.player_buttons
+	role_label := "Human"
+	if m.selected_player >= 0 && m.selected_player < len(m.players) && !m.players[m.selected_player].human {
+		role_label = "Role"
+	}
 	btn_defs := [7]struct{label: string, w: int}{
-		{"Human", 46}, {"Exch", 38}, {"Name", 42}, {"+Side", 44}, {"Remove", 50}, {"Adv-", 36}, {"Adv+", 36},
+		{role_label, 46}, {"Exch", 38}, {"Name", 42}, {"+Side", 44}, {"Remove", 50}, {"Adv-", 36}, {"Adv+", 36},
 	}
 	bx := pb.x
 	selected_ok := m.selected_player >= 0 && m.selected_player < len(m.players)

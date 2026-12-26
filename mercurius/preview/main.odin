@@ -192,6 +192,9 @@ main :: proc() {
 		}
 	}
 	_ = save_root_set
+	if smoke_frames == 0 {
+		ui.app_set_incremental_turns(&app, true)
+	}
 	if len(module) > 0 {
 		err := ui.setup_select(&app.setup, module)
 		if err == "" {
@@ -264,6 +267,7 @@ main :: proc() {
 	preview_texts := 0
 	screenshot_written := false
 	for !quit {
+		ui.app_tick_turn(&app)
 		event: SDL.Event
 		for SDL.PollEvent(&event) {
 			#partial switch event.type {

@@ -653,8 +653,22 @@ setup_adjust_advantage :: proc(m: ^Setup_Model, delta: i32) {
 }
 
 setup_cycle_ai :: proc(m: ^Setup_Model) {
-	if m.selected_player >= 0 && m.selected_player < len(m.players) {
-		setup_toggle_role(m, m.selected_player)
+	if m.selected_player < 0 || m.selected_player >= len(m.players) { return }
+	p := &m.players[m.selected_player]
+	if p.human {
+		p.human = false
+		delete(p.ai)
+		p.ai = strings.clone("mplayer")
+	} else if p.ai == "mplayer" {
+		delete(p.ai)
+		p.ai = strings.clone("ai")
+	} else if p.ai == "ai" {
+		delete(p.ai)
+		p.ai = strings.clone("")
+	} else {
+		p.human = true
+		delete(p.ai)
+		p.ai = strings.clone("")
 	}
 }
 
@@ -740,7 +754,7 @@ setup_configured_runtime :: proc(m: ^Setup_Model, seed: u64) -> (engine.Runtime,
 			side_id = new_id
 			p.side_id = new_id
 		}
-		ai := "" if p.human else "mplayer"
+		ai := "" if p.human else (p.ai if len(p.ai) > 0 else "none")
 		cerr := engine.runtime_setup_configure_side(&rt, side_id, p.name, ai)
 		if cerr != "" { engine.runtime_destroy(&rt); return {}, cerr }
 		_ = engine.runtime_setup_side_identity(&rt, side_id, p.name, p.emblem)

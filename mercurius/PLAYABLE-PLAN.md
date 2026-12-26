@@ -36,6 +36,25 @@ the verified historical-parity baseline.
     unit cycling. M15 golden game/scores/iso hashes updated intentionally for
     the new action-list and help-footer text.
 
+- **P1/P2/P3 interaction, pacing, and shell slice (2026-12-26):**
+  - Refactored turn execution into bounded `runtime_run_turn_begin` /
+    `runtime_turn_loop_step` stepping while preserving synchronous script/oracle
+    parity; interactive UI can defer and tick the loop with a busy overlay and
+    blocked input, and AI pacing is configurable.
+  - Added generic engine action-argument choice/availability APIs plus a
+    player-facing wizard (material/type/terrain/direction/side/unit lists,
+    numeric input, cell collection) and wired order-menu build/economy actions
+    through it.
+  - Added research topic picker/summary, doctrine property editor, safe
+    agreement title prompt, selected-unit supply/tooling/cargo/vision summary,
+    and wheel-scrolling notice panel.
+  - Added safe save-root file browser selection, functional persisted
+    preferences (AI steps, autosave, audio flag, volume), autosave hook, and
+    setup AI role cycling (mplayer/ai/none-CPU/human).
+  - UI tests now cover incremental parity, economy wizards, research, file
+    browser/preferences persistence, and setup AI roles; full M0–M17 lane and
+    golden snapshots are green.
+
 ### Remaining P0/P1 work
 
 - Incremental/paced AI turn stepping with busy UI and deterministic resume.

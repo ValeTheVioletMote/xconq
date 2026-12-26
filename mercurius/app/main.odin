@@ -2861,6 +2861,24 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		if !q.found { return "target unit not found" }
 		ui.ui_app_click_cell(app, q.x, q.y)
 		return ""
+	case "choose-arg":
+		v, ok := strconv.parse_i64(rest)
+		if !ok { return "bad arg value" }
+		if !ui.app_choose_arg_value(app, i32(v)) {
+			return "no pending action argument"
+		}
+		return ""
+	case "choose-arg-name":
+		if len(rest) == 0 { return "choose-arg-name requires text" }
+		if !ui.app_choose_arg_name(app, rest) {
+			return fmt.tprintf("argument choice not found: %s", rest)
+		}
+		return ""
+	case "set-text":
+		if app.text_focus != .DialogInput { return "no dialog text field focused" }
+		ui.app_set_text(app, rest)
+		app.dirty = true
+		return ""
 	case "assert-dialog":
 		want: ui.UI_Dialog = .None
 		switch rest {

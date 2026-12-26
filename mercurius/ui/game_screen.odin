@@ -160,6 +160,10 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			if q.from_view && !q.actor_present {
 				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 48, "foreign/visible view only", T_TEXT_DIM, 1.0)
 			}
+			details := engine.runtime_ui_unit_detail_text(&g.rt, g.viewer_side, g.selected_unit)
+			dy := unit_y + (48 if !q.from_view || q.actor_present else 48)
+			theme_text_clipped(c, lay.card, lay.card.x + 5, dy, details, T_TEXT_DIM, 0.95)
+			delete(details)
 		}
 	} else {
 		theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y, "Click a unit on the map", T_TEXT_DIM, 1.05)
@@ -268,6 +272,14 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	}
 
 	canvas_pop_clip(c, old)
+
+	if g.has_rt && engine.runtime_turn_loop_active(&g.rt) {
+		overlay := Rect{x = lay.map_rect.x + lay.map_rect.w / 2 - 150,
+			y = lay.map_rect.y + lay.map_rect.h / 2 - 18, w = 300, h = 36}
+		theme_panel(c, overlay, Theme_Color{18, 28, 46, 235})
+		theme_text_clipped(c, overlay, overlay.x + 14, overlay.y + 11,
+			"Resolving turn / AI...", T_ACCENT, 1.2)
+	}
 
 	// Status/footer.
 	theme_fill(c, lay.status, T_FOOTER)
