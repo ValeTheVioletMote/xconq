@@ -5,7 +5,8 @@ Branch: `mercurius`
 Status: complete — P0–P5 playable-game roadmap implemented and verified by the
 M0–M17 + P5 lanes; M0–M16 remain the verified historical-parity baseline.
 Manual physical-desktop sign-off, Windows packaging smoke, and internet-facing
-TLS deployment remain explicitly tracked release notes.
+TLS deployment remain explicitly tracked release notes. A post-P5 mouse-driven
+GUI parity follow-up is tracked in `mercurius/MOUSE-UI-PLAN.md`.
 
 ## Progress log
 
