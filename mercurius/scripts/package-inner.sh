@@ -1,13 +1,33 @@
 #!/bin/bash
-# Runs inside the pinned mercurius-dev container. Stages a self-contained Linux
-# AppDir (preview GUI + headless CLI + classic assets + bundled SDL3 closure),
-# smoke-tests it under a headless SDL display, and packs an AppImage.
+# Runs inside the pinned glibc-2.31 packaging container. Stages a self-contained
+# Linux AppDir (native GUI + headless CLI + classic assets + minimal bundled
+# libSDL3), verifies the GLIBC symbol floor, smoke-tests it headlessly, and packs
+# an AppImage suitable for Steam Deck and modern Linux distributions.
 set -euo pipefail
 
 src=/src
 out=${1:-$src/out}
 appdir=/tmp/xconq-mercurius-AppDir
 version=${MERCURIUS_APPIMAGE_VERSION:-0.1.0-dev}
+
+GLIBC_FLOOR=2.31
+check_glibc_floor() {
+  local label=$1 max_glibc
+  max_glibc=$(
+    for f in "$@"; do
+      objdump -T "$f" 2>/dev/null || true
+    done | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu | tail -n 1
+  )
+  echo "Maximum required GLIBC symbol version ($label): ${max_glibc:-none}"
+  if [ -z "$max_glibc" ]; then
+    echo "ERROR: could not determine GLIBC symbol floor for $label" >&2
+    exit 1
+  fi
+  if [ "$(printf '%s\n%s\n' "$GLIBC_FLOOR" "$max_glibc" | sort -V | tail -n 1)" != "$GLIBC_FLOOR" ]; then
+    echo "ERROR: $label requires GLIBC_${max_glibc}, newer than the ${GLIBC_FLOOR} floor" >&2
+    exit 1
+  fi
+}
 
 preview="$src/out/mercurius/bin/mercurius"
 cli="$src/out/mercurius/bin/xconq"
@@ -133,6 +153,9 @@ SDL_VIDEODRIVER=dummy timeout -k 1 10 "$appdir/AppRun" --frames 1 \
   --screenshot /tmp/mercurius-appdir-smoke.ppm | grep -q 'Mercurius preview OK'
 "$appdir/AppRun" --cli version | grep -q '^Mercurius '
 
+echo "== Verifying GLIBC symbol floor (${GLIBC_FLOOR}) =="
+check_glibc_floor "bundled binaries" "$appdir/usr/bin/mercurius" "$appdir/usr/bin/xconq-cli" "$appdir"/usr/lib/*.so*
+
 echo "== Packing AppImage =="
 mkdir -p "$out"
 rm -f "$out/Xconq-mercurius.AppImage"
@@ -224,6 +247,9 @@ env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 15 \
   imf-inspect "$packed_extract/squashfs-root/usr/share/xconq/lib/ancient.imf" \
   | grep -q 'images=92 .* valid=1'
 rm -rf "$packed_extract"
+
+echo "== Verifying packed AppImage runtime GLIBC floor =="
+check_glibc_floor "packed AppImage runtime" "$out/Xconq-mercurius.AppImage"
 
 echo "== Artifact =="
 stat -c '%s bytes  %n' "$out/Xconq-mercurius.AppImage"
