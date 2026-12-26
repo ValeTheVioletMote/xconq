@@ -120,7 +120,8 @@ cat > "$appdir/usr/share/metainfo/xconq-mercurius.appdata.xml" <<'APPDATA_EOF'
     oracle-parity movement/transport/ZOC rules, combat, economy/production/
     construction/research/supply, turn lifecycle/world simulation, plans,
     doctrines, scorekeepers, persistence/historical save compatibility, and
-    authoritative headless server networking are implemented.</p>
+    authoritative headless server networking, and design/authoring/GDL/IMF
+    tools are implemented.</p>
   </description>
   <launchable type="desktop-id">xconq-mercurius.desktop</launchable>
 </component>
@@ -191,6 +192,21 @@ env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 10 \
 grep -q '^ok fin$' /tmp/mercurius-packed-net-client.txt
 wait "$net_pid" || true
 grep -q 'MRCNET server shutdown' "$net_log"
+
+# M14 design-edit and GDL/IMF tool smoke from the extracted AppImage.
+rm -f /tmp/mercurius-packed-map.gdl
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 15   "$packed_extract/squashfs-root/AppRun" --cli design-edit --module duel \
+  --seed 12345 --eval '(cell 10 7 hills 1)' \
+  --export-map /tmp/mercurius-packed-map.gdl > /tmp/mercurius-packed-design.txt 2>&1
+grep -q '^ok cell$' /tmp/mercurius-packed-design.txt
+test -s /tmp/mercurius-packed-map.gdl
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 15   "$packed_extract/squashfs-root/AppRun" --cli \
+  gdl-inspect "$packed_extract/squashfs-root/usr/share/xconq/lib/duel.g" \
+  | grep -q 'forms=10 .* malformed=0'
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 15 \
+  "$packed_extract/squashfs-root/AppRun" --cli \
+  imf-inspect "$packed_extract/squashfs-root/usr/share/xconq/lib/ancient.imf" \
+  | grep -q 'images=92 .* valid=1'
 rm -rf "$packed_extract"
 
 echo "== Artifact =="

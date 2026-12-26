@@ -175,12 +175,261 @@ action_check_change_side :: proc(st: ^Init_State, actor_slot, actee_slot, side_s
 	return RESULT_OK
 }
 
+// ---- Terrain editing actions (M14) ----
+
+action_supply_len :: proc(st: ^Init_State, slot: int) {
+	if slot < 0 || slot >= len(st.units) { return }
+	nm := len(st.materials.rows)
+	if len(st.units[slot].supply) < nm { resize(&st.units[slot].supply, nm) }
+}
+
+action_check_alter_terrain :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	x, y, t: i32,
+) -> i32 {
+	if !i_hu_in_play(st, actor_slot) || !i_hu_in_play(st, actee_slot) { return RESULT_ERROR }
+	if !i_in_area(st, x, y) { return RESULT_ERROR }
+	if t < 0 || int(t) >= len(st.terrain.rows) { return RESULT_ERROR }
+	if !i_t_is_cell(st, int(t)) { return RESULT_ERROR }
+	actee := &st.units[actee_slot]
+	u2 := int(actee.utype)
+	oldt := int(i_terrain_at(st, x, y))
+	acpr := i32(itable_get(st, "acp-to-remove-terrain", u2, oldt))
+	acpa := i32(itable_get(st, "acp-to-add-terrain", u2, int(t)))
+	if acpr < 1 || acpa < 1 { return RESULT_CANNOT_DO }
+	if !action_can_have_enough_acp(st, actor_slot, acpr + acpa) { return RESULT_CANNOT_DO }
+	if i_distance(st, actee.x, actee.y, x, y) > i32(itable_get(st, "alter-terrain-range", u2, int(t))) {
+		return RESULT_ERROR
+	}
+	if !action_has_enough_acp(st, actor_slot, acpr + acpa) { return RESULT_NO_ACP }
+	action_supply_len(st, actee_slot)
+	nm := len(st.materials.rows)
+	for m := 0; m < nm; m += 1 {
+		have := actee.supply[m]
+		if have < i64(itable_get(st, "material-to-remove-terrain", u2, m)) {
+			return RESULT_NO_MATERIAL
+		}
+		if have < i64(itable_get(st, "material-to-add-terrain", u2, m)) {
+			return RESULT_NO_MATERIAL
+		}
+		need := i64(itable_get(st, "consumption-per-add-terrain", int(t), m)) -
+			i64(itable_get(st, "material-per-remove-terrain", oldt, m))
+		if have < need { return RESULT_NO_MATERIAL }
+	}
+	return RESULT_OK
+}
+
+action_do_alter_terrain :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	x, y, t: i32,
+) -> i32 {
+	actee := &st.units[actee_slot]
+	u2 := int(actee.utype)
+	oldt := int(i_terrain_at(st, x, y))
+	cm_change_terrain_type(st, x, y, t)
+	action_supply_len(st, actee_slot)
+	nm := len(st.materials.rows)
+	for m := 0; m < nm; m += 1 {
+		amt := i32(itable_get(st, "material-per-remove-terrain", oldt, m)) -
+			i32(itable_get(st, "consumption-per-add-terrain", int(t), m))
+		space := i32(itable_get(st, "unit-storage-x", u2, m)) - i32(actee.supply[m])
+		actee.supply[m] += i64(min(amt, space))
+		excess := amt - space
+		if excess > 0 {
+			excess = min(excess, i32(actee.supply[m]))
+			actee.supply[m] -= i64(excess)
+			econ_distribute_material(st, actee_slot, m, excess)
+		}
+	}
+	// Kernel do_alter_cell_action charges the actee's type values.
+	acpr := i32(itable_get(st, "acp-to-remove-terrain", u2, oldt))
+	acpa := i32(itable_get(st, "acp-to-add-terrain", u2, int(t)))
+	action_use_up_acp(st, actor_slot, acpr + acpa)
+	return RESULT_DONE
+}
+
+action_check_add_terrain :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	x, y, dir, t: i32,
+) -> i32 {
+	if !i_hu_in_play(st, actor_slot) || !i_hu_in_play(st, actee_slot) { return RESULT_ERROR }
+	if !i_inside_area(st, x, y) { return RESULT_ERROR }
+	if !i_between(0, dir, NUMDIRS - 1) { return RESULT_ERROR }
+	if t < 0 || int(t) >= len(st.terrain.rows) { return RESULT_ERROR }
+	if i_t_is_cell(st, int(t)) { return RESULT_ERROR }
+	actor := &st.units[actor_slot]
+	actee := &st.units[actee_slot]
+	u2 := int(actee.utype)
+	acp := i32(itable_get(st, "acp-to-add-terrain", u2, int(t)))
+	if acp < 1 { return RESULT_CANNOT_DO }
+	if !action_can_have_enough_acp(st, actor_slot, acp) { return RESULT_CANNOT_DO }
+	if i_distance(st, actor.x, actor.y, x, y) > i32(itable_get(st, "alter-terrain-range", u2, int(t))) {
+		return RESULT_TOO_FAR
+	}
+	if !action_has_enough_acp(st, actor_slot, acp) { return RESULT_NO_ACP }
+	action_supply_len(st, actee_slot)
+	nm := len(st.materials.rows)
+	side_idx := int(actee.side)
+	for m := 0; m < nm; m += 1 {
+		have := actee.supply[m]
+		if have < i64(itable_get(st, "material-to-add-terrain", u2, m)) {
+			return RESULT_NO_MATERIAL
+		}
+		treas: i64 = 0
+		if i_side_has_treasury(st, side_idx, m) &&
+			itable_get(st, "takes-from-treasury", u2, m) != 0 {
+			if side_idx >= 0 && side_idx < len(st.sides) && m < len(st.sides[side_idx].treasury) {
+				treas = st.sides[side_idx].treasury[m]
+			}
+		}
+		if have + treas < i64(itable_get(st, "consumption-per-add-terrain", int(t), m)) {
+			return RESULT_NO_MATERIAL
+		}
+	}
+	return RESULT_OK
+}
+
+action_do_add_terrain :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	x, y, dir, t: i32,
+) -> i32 {
+	actor := &st.units[actor_slot]
+	actee := &st.units[actee_slot]
+	u := int(actor.utype)
+	u2 := int(actee.utype)
+	oldval: i32 = 0
+	newval: i32 = 0
+	sub := int(i_t_prop_int(st, int(t), "subtype"))
+	switch sub {
+	case 0:
+	case 1:
+		oldval = 1 if i_border_at(st, x, y, dir, int(t)) else 0
+		newval = 1
+		i_set_border_at(st, x, y, dir, int(t), true)
+	case 2:
+		oldval = 1 if i_connection_at(st, x, y, dir, int(t)) else 0
+		newval = 1
+		i_set_connection_at(st, x, y, dir, int(t), true)
+	case 3:
+		oldval = i_aux_at(st, x, y, int(t))
+		// Historical argument order for the coating table lookup.
+		cmax := i32(itable_get(st, "coating-depth-max", int(i_terrain_at(st, x, y)), int(t)))
+		newval = min(oldval + dir, cmax)
+		i_set_aux_at(st, x, y, int(t), newval)
+	}
+	action_supply_len(st, actee_slot)
+	nm := len(st.materials.rows)
+	side_idx := int(actee.side)
+	for m := 0; m < nm; m += 1 {
+		amt := i64(itable_get(st, "consumption-per-add-terrain", int(t), m))
+		have := actee.supply[m]
+		if i_side_has_treasury(st, side_idx, m) &&
+			itable_get(st, "takes-from-treasury", u2, m) != 0 &&
+			amt > have {
+			rem := amt - have
+			actee.supply[m] = 0
+			if side_idx >= 0 && side_idx < len(st.sides) && m < len(st.sides[side_idx].treasury) {
+				st.sides[side_idx].treasury[m] -= rem
+			}
+		} else {
+			actee.supply[m] -= amt
+		}
+	}
+	acp := i32(itable_get(st, "acp-to-add-terrain", u, int(t)))
+	if newval == oldval { acp = 1 }
+	action_use_up_acp(st, actor_slot, acp)
+	return RESULT_DONE
+}
+
+action_check_remove_terrain :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	x, y, dir, t: i32,
+) -> i32 {
+	if !i_hu_in_play(st, actor_slot) || !i_hu_in_play(st, actee_slot) { return RESULT_ERROR }
+	if !i_inside_area(st, x, y) { return RESULT_ERROR }
+	if !i_between(0, dir, NUMDIRS - 1) { return RESULT_ERROR }
+	if t < 0 || int(t) >= len(st.terrain.rows) { return RESULT_ERROR }
+	if i_t_is_cell(st, int(t)) { return RESULT_ERROR }
+	actor := &st.units[actor_slot]
+	actee := &st.units[actee_slot]
+	u2 := int(actee.utype)
+	acp := i32(itable_get(st, "acp-to-remove-terrain", u2, int(t)))
+	if acp < 1 { return RESULT_CANNOT_DO }
+	if !action_can_have_enough_acp(st, actor_slot, acp) { return RESULT_CANNOT_DO }
+	if i_distance(st, actor.x, actor.y, x, y) > i32(itable_get(st, "alter-terrain-range", u2, int(t))) {
+		return RESULT_TOO_FAR
+	}
+	if !action_has_enough_acp(st, actor_slot, acp) { return RESULT_NO_ACP }
+	action_supply_len(st, actee_slot)
+	nm := len(st.materials.rows)
+	for m := 0; m < nm; m += 1 {
+		if actee.supply[m] < i64(itable_get(st, "material-to-remove-terrain", u2, m)) {
+			return RESULT_NO_MATERIAL
+		}
+	}
+	return RESULT_OK
+}
+
+action_do_remove_terrain :: proc(
+	st: ^Init_State,
+	actor_slot, actee_slot: int,
+	x, y, dir, t: i32,
+) -> i32 {
+	actor := &st.units[actor_slot]
+	actee := &st.units[actee_slot]
+	u := int(actor.utype)
+	u2 := int(actee.utype)
+	oldval: i32 = 0
+	newval: i32 = 0
+	sub := int(i_t_prop_int(st, int(t), "subtype"))
+	switch sub {
+	case 0:
+	case 1:
+		oldval = 1 if i_border_at(st, x, y, dir, int(t)) else 0
+		newval = 0
+		i_set_border_at(st, x, y, dir, int(t), false)
+	case 2:
+		oldval = 1 if i_connection_at(st, x, y, dir, int(t)) else 0
+		newval = 0
+		i_set_connection_at(st, x, y, dir, int(t), false)
+	case 3:
+		oldval = i_aux_at(st, x, y, int(t))
+		newval = max(oldval - dir, 0)
+		cmin := i32(itable_get(st, "coating-depth-min", int(i_terrain_at(st, x, y)), int(t)))
+		if newval < cmin { newval = 0 }
+		i_set_aux_at(st, x, y, int(t), newval)
+	}
+	action_supply_len(st, actee_slot)
+	nm := len(st.materials.rows)
+	for m := 0; m < nm; m += 1 {
+		amt := i32(itable_get(st, "material-per-remove-terrain", int(t), m))
+		space := i32(itable_get(st, "unit-storage-x", u2, m)) - i32(actee.supply[m])
+		actee.supply[m] += i64(min(amt, space))
+		excess := amt - space
+		if excess > 0 {
+			excess = min(excess, i32(actee.supply[m]))
+			actee.supply[m] -= i64(excess)
+			econ_distribute_material(st, actee_slot, m, excess)
+		}
+	}
+	acp := i32(itable_get(st, "acp-to-remove-terrain", u, int(t)))
+	if newval == oldval { acp = 1 }
+	action_use_up_acp(st, actor_slot, acp)
+	return RESULT_DONE
+}
+
 action_check_implemented :: proc(kind: i32) -> bool {
 	#partial switch Action_Index(kind) {
 	case .None, .Move, .Enter, .Attack, .Overrun, .Fire_At, .Fire_Into,
 		.Capture, .Detonate, .Produce, .Extract, .Transfer, .Develop,
 		.Tool_Up, .Create_In, .Create_At, .Build, .Repair, .Disband,
-		.Change_Type, .Change_Side:
+		.Change_Type, .Change_Side, .Alter_Terrain, .Add_Terrain,
+		.Remove_Terrain:
 		return true
 	case:
 		return false
@@ -192,7 +441,8 @@ action_do_implemented :: proc(kind: i32) -> bool {
 	case .None, .Move, .Enter, .Attack, .Overrun, .Fire_At, .Fire_Into,
 		.Capture, .Detonate, .Produce, .Extract, .Transfer, .Develop,
 		.Tool_Up, .Create_In, .Create_At, .Build, .Repair, .Disband,
-		.Change_Type, .Change_Side:
+		.Change_Type, .Change_Side, .Alter_Terrain, .Add_Terrain,
+		.Remove_Terrain:
 		return true
 	case:
 		return false
@@ -251,6 +501,12 @@ action_check_dispatch :: proc(
 		return econ_check_change_type_action(st, actor_slot, actee_slot, int(data.args[0]))
 	case .Change_Side:
 		return action_check_change_side(st, actor_slot, actee_slot, data.aside)
+	case .Alter_Terrain:
+		return action_check_alter_terrain(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2])
+	case .Add_Terrain:
+		return action_check_add_terrain(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Remove_Terrain:
+		return action_check_remove_terrain(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2], data.args[3])
 	case:
 		// Explicitly unimplemented until the owning milestone installs the
 		// check/do treatment; never report success without executing effects.
@@ -310,6 +566,12 @@ action_do_dispatch :: proc(
 		return econ_do_change_type_action(st, actor_slot, actee_slot, int(data.args[0]))
 	case .Change_Side:
 		return econ_do_change_side_action(st, actor_slot, actee_slot, data.aside)
+	case .Alter_Terrain:
+		return action_do_alter_terrain(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2])
+	case .Add_Terrain:
+		return action_do_add_terrain(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2], data.args[3])
+	case .Remove_Terrain:
+		return action_do_remove_terrain(st, actor_slot, actee_slot, data.args[0], data.args[1], data.args[2], data.args[3])
 	case:
 		return RESULT_ERROR
 	}

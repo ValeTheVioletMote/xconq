@@ -1,6 +1,6 @@
 # Mercurius status
 
-Date: 2026-12-25
+Date: 2026-12-26
 Branch: `mercurius`
 
 ## Completed (verified by `mercurius/scripts/test.sh` and packaging smoke)
@@ -152,7 +152,35 @@ Branch: `mercurius`
     uses token auth plus replay/size/rate/shutdown guards; TLS termination for
     internet-facing deployment remains a deployment note (Odin core server TLS
     is not required for loopback), and Windows packaging remains deferred.
-  - Next: M14 design mode, authoring, and auxiliary tools.
+
+- **M14 — Design mode, authoring, and auxiliary tools:**
+  - Implemented exact historical terrain actions `alter-terrain`, `add-terrain`,
+    and `remove-terrain`: cell terrain replacement, border/connection/coating
+    add/remove, material production/consumption, treasury/takes-from-treasury
+    handling, distance/range/ACP/supply/cell-class checks, canonical result
+    codes, and historical acp/table lookup ordering. Oracle `m14_terrain` trace
+    matches action lines and full state.
+  - Added headless design/edit API (`engine/design_api.odin`): area cell and
+    border/connection/coating painting, people/control/feature/elevation/
+    temperature/material/cloud/wind/view layer editing, feature create/rename/
+    delete/recompute, unit create/teleport/side/name/property/supply edits,
+    give-unit/give-side/give-supplies helpers, designer disband, world resize
+    with layer preservation and stack rebuild, synthesis method controls, and
+    elevation repair. All mutations validate inputs and return owned diagnostics.
+  - Added map-only GDL export/import with semantic roundtrip across terrain,
+    aux layers, features, elevation/people/control/materials/weather/user layers
+    and world dimensions; paths use existing canonical containment/atomic-write
+    helpers. Added `design-edit` scripted CLI with `--eval`, `--script`,
+    map/save/XCQ import/export, dumps, and safe-root handling.
+  - Added `gdl-inspect`, `imf-inspect`, and `imf-convert`: GDL structural stats
+    and canonical formatter roundtrip; bounded IMF semantic validation (names,
+    dimensions, subtype flags, props/subproperties, embed/hexgrid/subimage and
+    image-data checks) with canonical output idempotence; malformed/fuzz cases
+    reject safely. Verified all shipped `lib/*.imf` files inspect cleanly.
+  - Added leak-checked engine/GDL tests, reviewed M14 goldens, oracle full-state
+    trace parity, design API/map roundtrip/path-safety CLI lane, tool golden and
+    malformed-input lanes, and packed-AppImage design/GDL/IMF smoke. Windows
+    packaging remains deferred; full UI and corpus playthrough parity are next.
 
 - **M10 — Per-side visibility, fog, and view projection:**
   - Completed exact historical visibility semantics against untouched
@@ -380,7 +408,8 @@ Branch: `mercurius`
 
 ## Next chunk
 
-Begin M14 design mode, authoring, and auxiliary tools: reachable terrain/
-feature/layer editing, unit placement/removal/property/name changes, give-unit/
-give-side, world-size/synthesis controls, map save/load/GDL roundtrip, and the
-remaining GDL/IMF inspection/format-conversion tools with safe path handling.
+Begin M15 native UI migration and visual/UX parity: map renderer/assets/IMF/GIF
+support, menus, cursors, movement/combat/action presentation, side panels,
+save/load dialogs, setup flow, notifications, keyboard/mouse/DPI/IME behavior,
+and the mandatory setup/module ledger requirements, keeping all legality and
+queries in the headless API.

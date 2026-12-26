@@ -1,0 +1,25 @@
+s1 E 1 (4,4) tries [alter-terrain 4 5 1] - action-done
+s1 E 1 (4,4) tries [add-terrain 4 4 0 2] - action-done
+s1 E 1 (4,4) tries [add-terrain 4 5 2 4] - action-done
+s1 E 1 (4,4) tries [remove-terrain 4 4 0 2] - action-done
+s1 E 1 (4,4) tries [remove-terrain 4 5 1 4] - action-done
+s1 E 1 (4,4) tries [remove-terrain 4 5 1 4] - action-done
+s1 E 1 (4,4) tries [alter-terrain 4 5 2] - action-error
+s1 E 1 (4,4) tries [alter-terrain 7 4 1] - action-error
+s1 E 1 (4,4) tries [add-terrain 4 7 0 2] - too-far
+s1 E 1 (4,4) tries [add-terrain 4 2 6 2] - action-error
+s1 E 1 (4,4) tries [add-terrain 4 2 0 3] - action-done
+s1 E 1 (4,4) tries [remove-terrain 4 2 0 3] - action-done
+s1 E 1 (4,4) tries [add-terrain 4 9 0 2] - action-error
+s1 E 1 (4,4) tries [add-terrain 4 4 0 1] - action-error
+s1 E 1 (4,4) tries [remove-terrain 4 4 0 1] - action-error
+s1 E 1 (4,4) tries [alter-terrain 4 4 99] - action-error
+s1 N 2 (4,7) tries [alter-terrain 4 7 1] - action-done
+s1 N 2 (4,7) tries [add-terrain 4 7 0 2] - action-done
+s1 N 2 (4,7) tries [add-terrain 4 7 0 2] - action-done
+s1 N 2 (4,7) tries [add-terrain 4 7 0 4] - action-done
+s1 N 2 (4,7) tries [add-terrain 4 7 0 2] - action-done
+s1 W 3 (7,7) tries [add-terrain 7 7 0 2] - action-done
+s1 W 3 (7,7) tries [add-terrain 7 7 0 2] - insufficient-acp
+s1 C 4 (7,4) tries [add-terrain 7 4 0 2] - cannot-do
+s1 E 1 (4,4) tries [remove-terrain 4 1 0 3] - too-far

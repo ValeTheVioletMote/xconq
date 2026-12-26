@@ -54,8 +54,8 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 	ui.draw_text(fb, 780, 28, "F1 DETAILS", 180, 196, 218, 255, 1.5)
 
 	if !state.details {
-		draw_panel(fb, 36, 118, 888, 370)
-		ui.draw_text(fb, 58, 132, "VERIFIED PROGRESS", 235, 193, 96, 255, 2.0)
+		draw_panel(fb, 36, 100, 888, 386)
+		ui.draw_text(fb, 58, 112, "VERIFIED PROGRESS", 235, 193, 96, 255, 2.0)
 		rows := [?]struct{title, detail: string}{
 			{"[DONE] M0  Oracle harness + 808-symbol inventory", "       deterministic .ftrace traces, canonical events/saves"},
 			{"[DONE] M1  Pinned Odin toolchain + SDL3 platform", "       CPU RGBA framebuffer, software renderer, input hooks"},
@@ -71,21 +71,22 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			{"[DONE] M11 Historical AI/mplayer parity and controls", "       Seeded AI full-state parity, fog/controls/resign/budgets"},
 			{"[DONE] M12 Persistence, replay, historical save compatibility", "       MRCSAVE v1, atomic path safety, .xcq import/export parity"},
 			{"[DONE] M13 Server-authoritative networking + headless server", "       Auth/session, rate/size guards, fog snapshots/deltas, reconnect"},
+			{"[DONE] M14 Design mode, authoring, and auxiliary tools", "       Paint/layer/feature/unit edits, map GDL roundtrip, GDL/IMF tools"},
 		}
-		y := 146
+		y := 126
 		for row in rows {
 			ui.draw_text(fb, 58, y, row.title, 108, 214, 142, 255, 1.8)
 			ui.draw_text(fb, 58, y + 11, row.detail, 170, 184, 204, 255, 1.35)
-			y += 25
+			y += 24
 		}
 
-		draw_panel(fb, 36, 500, 888, 56)
-		ui.draw_text(fb, 58, 507, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 1.8)
-		ui.draw_text(fb, 58, 523, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.4)
-		ui.draw_text(fb, 58, 538, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.4)
+		draw_panel(fb, 36, 494, 888, 56)
+		ui.draw_text(fb, 58, 501, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 1.8)
+		ui.draw_text(fb, 58, 517, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.4)
+		ui.draw_text(fb, 58, 532, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.4)
 	} else {
-		draw_panel(fb, 36, 118, 888, 440)
-		ui.draw_text(fb, 58, 138, "VERIFICATION DETAILS", 235, 193, 96, 255, 2.0)
+		draw_panel(fb, 36, 100, 888, 452)
+		ui.draw_text(fb, 58, 118, "VERIFICATION DETAILS", 235, 193, 96, 255, 2.0)
 		lines := []string{
 			"Oracle: untouched skelconq in out/mercurius/oracle/build",
 			"Checks: init golden, duel/combat trace determinism, .xcq fields",
@@ -111,19 +112,20 @@ draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
 			"Legacy .xcq: compressed-table import + uncompressed export parity",
 			"M13: MRCNET13 auth/setup/command/snapshot/delta/reconnect server",
 			"Headless --server loopback: fog canaries, fuzz/rate/size/shutdown",
-			"Next: M14 design mode, authoring, and auxiliary tools",
+			"M14: design/edit API, map GDL roundtrip, GDL/IMF inspect/convert",
+			"Design CLI/API: safe paths, malformed/property/fuzz/roundtrip tests",
 		}
-		y := 156
+		y := 136
 		for line in lines {
 			ui.draw_text(fb, 58, y, line, 208, 217, 230, 255, 1.45)
-			y += 16
+			y += 15
 		}
-		ui.draw_text(fb, 58, 512, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
+		ui.draw_text(fb, 58, 530, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
 	}
 
 	// Footer.
 	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
-	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M13 preview build", 170, 184, 204, 255, 1.5)
+	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M14 preview build", 170, 184, 204, 255, 1.5)
 }
 
 fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
@@ -193,7 +195,7 @@ main :: proc() {
 	defer SDL.Quit()
 
 	window := SDL.CreateWindow(
-		cstring("Mercurius - M13 preview"),
+		cstring("Mercurius - M14 preview"),
 		CANVAS_WIDTH,
 		CANVAS_HEIGHT,
 		SDL.WINDOW_RESIZABLE,

@@ -44,7 +44,7 @@ mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M13 progress-preview window (Esc/close quits, F1 toggles
+The AppImage opens the Mercurius M14 progress-preview window (Esc/close quits, F1 toggles
 details). `--cli` dispatches the bundled headless CLI:
 
 ```sh
@@ -73,6 +73,10 @@ out/mercurius/bin/xconq save-state --module duel --out FILE [--script FILE] [--s
 out/mercurius/bin/xconq load-state FILE [--dump-full] [--dump-units] [--side-projection SIDE] [--save-root DIR]
 out/mercurius/bin/xconq import-xcq historical_file.xcq [--dump-full] [--side-projection SIDE] [--save-root DIR]
 out/mercurius/bin/xconq export-xcq --module duel --out FILE [--load-save FILE] [--save-root DIR]
+out/mercurius/bin/xconq design-edit (--module M | --game FILE | --load-save FILE) [--script FILE] [--eval FORM] [--import-map FILE] [--export-map FILE] [--save-out FILE] [--save-root DIR] [--dump-full]
+out/mercurius/bin/xconq gdl-inspect FILE [--canonical] [--out FILE] [--root DIR]
+out/mercurius/bin/xconq imf-inspect FILE [--canonical] [--out FILE] [--root DIR]
+out/mercurius/bin/xconq imf-convert FILE [--out FILE] [--root DIR]
 out/mercurius/bin/xconq --server --module duel --port N [--bind HOST] [--auth-token T] [--host-token T] [--max-frame N] [--rate-limit N] [--max-clients N] [--max-requests N]
 out/mercurius/bin/xconq client --host HOST --port N [--auth-token T] [--host-token T] [--name NAME] [--side ID] [--resume TOKEN] [--script FILE] [--command LINE] [--snapshot] [--delta-since N --base-snapshot FILE] [--shutdown]
 out/mercurius/bin/xconq state-projection --game mercurius/tests/fixtures/m10_vis_matrix.g --side 1
@@ -116,6 +120,19 @@ fields (`elapsed-real-time`, `zz-run-serial-number`, `run-serial-number`,
 concatenated-token quirks. Historical oracle reload additionally refreshes some
 view dates, default players, and log-start/restart events; native `.xcq`
 export/reimport is exact.
+
+## Design/authoring API and GDL/IMF tools
+
+`design-edit` applies validated scripted edits (or `--eval` forms) through the
+headless engine API: terrain/border/connection/coating/people/control/feature/
+elevation/temperature/material/cloud/wind/view painting, feature lifecycle,
+unit create/teleport/remove/rename/property/supply/side edits, give-unit/
+give-side/give-supplies, world resize, synthesis controls, and map GDL
+export/import. Map import/export round-trips semantic map state through the
+existing GDL parser/formatter with canonical safe-path handling and atomic
+writes. `gdl-inspect` reports structural parser statistics and canonical GDL;
+`imf-inspect` validates IMF family/image structure and reports counts; and
+`imf-convert` emits canonical IMF GDL accepted by the same validator.
 
 ## Authoritative networking and headless server
 

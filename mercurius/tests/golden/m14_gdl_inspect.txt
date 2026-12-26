@@ -1,0 +1,1 @@
+gdl file=lib/duel.g forms=10 lists=26 atoms=77 symbols=36 strings=28 numbers=13 fixed=0 dice=0 max-depth=6 malformed=0

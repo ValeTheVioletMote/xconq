@@ -1,0 +1,1 @@
+imf file=lib/ancient.imf forms=92 families=88 images=92 notes=0 valid=1

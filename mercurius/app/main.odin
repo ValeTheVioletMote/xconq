@@ -34,6 +34,10 @@ usage :: proc() {
 	fmt.println("  xconq export-xcq (--module NAME | --game PATH | --load-save FILE) --out FILE [--lib DIR] [--seed N] [--ai] [--script FILE] [--save-root DIR]")
 	fmt.println("  xconq --server (--module NAME | --game PATH | --load-save FILE) [--bind HOST] [--port N] [--auth-token T] [--host-token T] [--max-frame N] [--max-clients N] [--rate-limit N] [--max-requests N] [--duration-ms N] [--once] [--verbose]")
 	fmt.println("  xconq client --host HOST --port N [--auth-token T] [--host-token T] [--name NAME] [--side ID] [--resume TOKEN] [--script FILE] [--command LINE] [--snapshot [--snapshot-out FILE]] [--delta-since N --base-snapshot FILE] [--start] [--ai TYPE] [--list] [--ping TEXT] [--shutdown] [--token-out FILE]")
+	fmt.println("  xconq design-edit (--module NAME | --game PATH | --load-save FILE) [--script FILE] [--eval FORM] [--import-map FILE] [--export-map FILE] [--save-out FILE] [--export-xcq FILE] [--dump-full] [--dump-units] [--dump-layers] [--side-projection ID] [--lib DIR] [--seed N] [--ai] [--save-root DIR]")
+	fmt.println("  xconq gdl-inspect FILE [--canonical] [--out FILE] [--root DIR]")
+	fmt.println("  xconq imf-inspect FILE [--canonical] [--out FILE] [--root DIR]")
+	fmt.println("  xconq imf-convert FILE [FILE ...] [--out FILE] [--root DIR]")
 	fmt.println("  xconq query-action --module NAME --actor ID --action NAME [--arg N ...] [--seed N]")
 	fmt.println("  xconq query-unit --module NAME --unit ID [--viewer-side ID] [--seed N]")
 	fmt.println("  xconq query-plan --module NAME --unit ID [--seed N]")
@@ -1799,6 +1803,631 @@ cmd_client :: proc(args: []string, start: int) -> int {
 	return 0
 }
 
+
+// ---- M14 auxiliary tools and design authoring CLI ----
+
+tool_read_file :: proc(label, path, root: string) -> (data: []u8, resolved: string, err: string) {
+	rpath, perr := engine.save_resolve_path(path, root)
+	if perr != "" { return nil, "", fmt.aprintf("path error: %s", perr) }
+	d, rerr := os.read_entire_file(rpath, context.allocator)
+	if rerr != nil {
+		delete(rpath)
+		return nil, "", fmt.aprintf("cannot read %s: %s", label, os.error_string(rerr))
+	}
+	if len(d) > 16 * 1024 * 1024 {
+		delete(d)
+		delete(rpath)
+		return nil, "", fmt.aprintf("%s exceeds size limit", label)
+	}
+	return d, rpath, ""
+}
+
+cmd_gdl_inspect :: proc(args: []string) -> int {
+	canonical := false
+	out_path := ""
+	root := ""
+	path := ""
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--canonical": canonical = true
+		case "--out":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			out_path = v
+		case "--root":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			root = v
+		case:
+			if len(path) != 0 { fmt.eprintf("unexpected argument: %s\n", args[i]); return 2 }
+			path = args[i]
+		}
+	}
+	if len(path) == 0 { fmt.eprintln("usage: xconq gdl-inspect FILE [--canonical] [--out FILE] [--root DIR]"); return 2 }
+	resolved, rerr := engine.save_resolve_path(path, root)
+	if rerr != "" { fmt.eprintf("path error: %s\n", rerr); return 1 }
+	defer delete(resolved)
+	res := gdl.gdl_inspect_file_label(path, resolved)
+	defer gdl.gdl_inspect_result_destroy(&res)
+	if len(res.err) > 0 {
+		fmt.eprintf("%s\n", res.err)
+		return 1
+	}
+	if len(out_path) > 0 {
+		op, perr := engine.save_resolve_path(out_path, root)
+		if perr != "" { fmt.eprintf("path error: %s\n", perr); return 1 }
+		defer delete(op)
+		werr := engine.save_write_atomic(op, transmute([]u8)res.canonical)
+		if werr != "" { fmt.eprintf("write error: %s\n", werr); return 1 }
+		fmt.println(res.summary)
+		return 0
+	}
+	if canonical {
+		fmt.print(res.canonical)
+		return 0
+	}
+	fmt.println(res.summary)
+	return 0
+}
+
+cmd_imf_inspect :: proc(args: []string) -> int {
+	canonical := false
+	out_path := ""
+	root := ""
+	path := ""
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--canonical": canonical = true
+		case "--out":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			out_path = v
+		case "--root":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			root = v
+		case:
+			if len(path) != 0 { fmt.eprintf("unexpected argument: %s\n", args[i]); return 2 }
+			path = args[i]
+		}
+	}
+	if len(path) == 0 { fmt.eprintln("usage: xconq imf-inspect FILE [--canonical] [--out FILE] [--root DIR]"); return 2 }
+	resolved, rerr := engine.save_resolve_path(path, root)
+	if rerr != "" { fmt.eprintf("path error: %s\n", rerr); return 1 }
+	defer delete(resolved)
+	res := gdl.imf_inspect_file_label(path, resolved)
+	defer gdl.imf_inspect_result_destroy(&res)
+	if len(res.err) > 0 {
+		fmt.eprintf("%s\n", res.err)
+		return 1
+	}
+	if len(out_path) > 0 {
+		op, perr := engine.save_resolve_path(out_path, root)
+		if perr != "" { fmt.eprintf("path error: %s\n", perr); return 1 }
+		defer delete(op)
+		werr := engine.save_write_atomic(op, transmute([]u8)res.canonical)
+		if werr != "" { fmt.eprintf("write error: %s\n", werr); return 1 }
+		fmt.println(res.summary)
+		return 0
+	}
+	if canonical {
+		fmt.print(res.canonical)
+		return 0
+	}
+	fmt.println(res.summary)
+	return 0
+}
+
+cmd_imf_convert :: proc(args: []string) -> int {
+	root := ""
+	out_path := ""
+	inputs := make([dynamic]string)
+	defer delete(inputs)
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--out":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			out_path = v
+		case "--root":
+			v, ok := next_flag_value(args, &i, args[i])
+			if !ok { return 2 }
+			root = v
+		case:
+			append(&inputs, args[i])
+		}
+	}
+	if len(inputs) == 0 { fmt.eprintln("usage: xconq imf-convert FILE [FILE ...] [--out FILE] [--root DIR]"); return 2 }
+	if len(out_path) > 0 && len(inputs) != 1 {
+		fmt.eprintln("imf-convert --out requires exactly one input file")
+		return 2
+	}
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	for path in inputs {
+		resolved, rerr := engine.save_resolve_path(path, root)
+		if rerr != "" { fmt.eprintf("path error: %s\n", rerr); return 1 }
+		data, derr := os.read_entire_file(resolved, context.allocator)
+		delete(resolved)
+		if derr != nil { fmt.eprintf("cannot read %s: %s\n", path, os.error_string(derr)); return 1 }
+		if len(data) > 16 * 1024 * 1024 { delete(data); fmt.eprintf("%s exceeds size limit\n", path); return 1 }
+		canon, stats, cerr := gdl.imf_canonicalize_text(path, string(data))
+		delete(data)
+		if cerr != "" { fmt.eprintf("%s\n", cerr); return 1 }
+		strings.write_string(&b, canon)
+		delete(canon)
+		if len(inputs) > 1 {
+			fmt.printf("converted %s forms=%d families=%d images=%d notes=%d\n",
+				path, stats.forms, stats.families, stats.images, stats.notes)
+		}
+	}
+	out := strings.to_string(b)
+	if len(out_path) > 0 {
+		op, perr := engine.save_resolve_path(out_path, root)
+		if perr != "" { fmt.eprintf("path error: %s\n", perr); return 1 }
+		defer delete(op)
+		werr := engine.save_write_atomic(op, transmute([]u8)out)
+		if werr != "" { fmt.eprintf("write error: %s\n", werr); return 1 }
+		fmt.printf("converted %s (%d bytes)\n", out_path, len(out))
+	} else {
+		fmt.print(out)
+	}
+	return 0
+}
+
+design_expr_i32 :: proc(e: gdl.Expr) -> (i32, bool) {
+	if e.kind != .Atom { return 0, false }
+	v: i64 = 0
+	ok := false
+	switch e.atom.kind {
+	case .Number: v = e.atom.number; ok = true
+	case .Fixed: v = e.atom.number / 100; ok = true
+	case .Symbol, .String, .Dice: ok = false
+	}
+	if !ok || v < -2147483648 || v > 2147483647 { return 0, false }
+	return i32(v), true
+}
+
+design_expr_i64 :: proc(e: gdl.Expr) -> (i64, bool) {
+	if e.kind != .Atom { return 0, false }
+	switch e.atom.kind {
+	case .Number: return e.atom.number, true
+	case .Fixed: return e.atom.number / 100, true
+	case .Symbol, .String, .Dice: return 0, false
+	}
+	return 0, false
+}
+
+design_expr_text :: proc(e: gdl.Expr) -> (string, bool) {
+	if e.kind != .Atom { return "", false }
+	if e.atom.kind == .String || e.atom.kind == .Symbol { return e.atom.text, true }
+	return "", false
+}
+
+design_form_args :: proc(items: []gdl.Expr, need: int) -> ([]gdl.Expr, bool) {
+	if len(items) < need { return nil, false }
+	return items[1:], true
+}
+
+design_exec_form :: proc(rt: ^engine.Runtime, e: gdl.Expr, save_root: string) -> (detail: string, err: string) {
+	if e.kind != .List || len(e.items) == 0 {
+		return "", fmt.aprintf("design form must be a non-empty list")
+	}
+	head, head_ok := design_expr_text(e.items[0])
+	if !head_ok { return "", fmt.aprintf("design form head must be a symbol") }
+	st := &rt.st
+	args := e.items[1:]
+	need_i32 :: proc(args: []gdl.Expr, idx: int) -> (i32, bool) {
+		if idx >= len(args) { return 0, false }
+		return design_expr_i32(args[idx])
+	}
+	need_text :: proc(args: []gdl.Expr, idx: int) -> (string, bool) {
+		if idx >= len(args) { return "", false }
+		return design_expr_text(args[idx])
+	}
+	i32_arg :: proc(args: []gdl.Expr, idx: int, def: i32, ok: ^bool) -> i32 {
+		ok^ = true
+		if idx >= len(args) { return def }
+		v, vok := design_expr_i32(args[idx])
+		if !vok { ok^ = false; return 0 }
+		return v
+	}
+	switch head {
+	case "cell", "paint-cell", "set-terrain":
+		if len(args) < 3 || len(args) > 4 { return "", fmt.aprintf("cell requires x y terrain [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		tname, tok := need_text(args, 2)
+		if !xok || !yok || !tok { return "", fmt.aprintf("cell requires numeric x y and terrain name") }
+		t, tf := engine.design_terrain_index(st, tname)
+		if !tf { return "", fmt.aprintf("unknown terrain %q", tname) }
+		rok := true
+		r := i32_arg(args, 3, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_cell(st, x, y, r, t)
+	case "border", "connection":
+		if len(args) != 5 { return "", fmt.aprintf("%s requires x y dir terrain mode", head) }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		dir, dok := need_i32(args, 2); mode, mok := need_i32(args, 4)
+		tname, tok := need_text(args, 3)
+		if !xok || !yok || !dok || !mok || !tok { return "", fmt.aprintf("bad %s arguments", head) }
+		t, tf := engine.design_terrain_index(st, tname)
+		if !tf { return "", fmt.aprintf("unknown terrain %q", tname) }
+		if head == "border" { return "", engine.design_paint_border(st, x, y, dir, t, mode) }
+		return "", engine.design_paint_connection(st, x, y, dir, t, mode)
+	case "coating":
+		if len(args) < 4 || len(args) > 5 { return "", fmt.aprintf("coating requires x y terrain depth [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		tname, tok := need_text(args, 2); depth, dok := need_i32(args, 3)
+		if !xok || !yok || !tok || !dok { return "", fmt.aprintf("bad coating arguments") }
+		t, tf := engine.design_terrain_index(st, tname)
+		if !tf { return "", fmt.aprintf("unknown terrain %q", tname) }
+		rok := true
+		r := i32_arg(args, 4, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_coating(st, x, y, r, t, depth)
+	case "people", "control":
+		if len(args) < 3 || len(args) > 4 { return "", fmt.aprintf("%s requires x y side [radius]", head) }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		side, sok := need_i32(args, 2)
+		if !xok || !yok || !sok { return "", fmt.aprintf("bad %s arguments", head) }
+		rok := true
+		r := i32_arg(args, 3, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		if head == "people" { return "", engine.design_paint_people(st, x, y, r, side) }
+		return "", engine.design_paint_control(st, x, y, r, side)
+	case "feature", "set-feature":
+		if len(args) < 3 || len(args) > 4 { return "", fmt.aprintf("feature requires x y feature-id [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		fid, fok := need_i32(args, 2)
+		if !xok || !yok || !fok { return "", fmt.aprintf("bad feature arguments") }
+		rok := true
+		r := i32_arg(args, 3, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_feature(st, x, y, r, fid)
+	case "create-feature", "add-feature":
+		if len(args) != 2 { return "", fmt.aprintf("create-feature requires type and name") }
+		ft, ftok := need_text(args, 0); nm, nmok := need_text(args, 1)
+		if !ftok || !nmok { return "", fmt.aprintf("create-feature requires strings") }
+		fid, ferr := engine.design_create_feature(st, ft, nm)
+		if ferr != "" { return "", ferr }
+		return fmt.aprintf("feature-id=%d", fid), ""
+	case "rename-feature", "feature-rename":
+		if len(args) != 2 { return "", fmt.aprintf("rename-feature requires id and name") }
+		fid, fok := need_i32(args, 0); nm, nmok := need_text(args, 1)
+		if !fok || !nmok { return "", fmt.aprintf("bad rename-feature arguments") }
+		return "", engine.design_rename_feature(st, fid, nm)
+	case "delete-feature", "remove-feature":
+		if len(args) != 1 { return "", fmt.aprintf("delete-feature requires id") }
+		fid, fok := need_i32(args, 0)
+		if !fok { return "", fmt.aprintf("bad feature id") }
+		return "", engine.design_delete_feature(st, fid)
+	case "recompute-feature":
+		if len(args) != 1 { return "", fmt.aprintf("recompute-feature requires id") }
+		fid, fok := need_i32(args, 0)
+		if !fok { return "", fmt.aprintf("bad feature id") }
+		return "", engine.design_recompute_feature(st, fid)
+	case "elevation", "elevation-adjust":
+		if len(args) < 3 || len(args) > 4 { return "", fmt.aprintf("%s requires x y value [radius]", head) }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		v, vok := need_i32(args, 2)
+		if !xok || !yok || !vok { return "", fmt.aprintf("bad elevation arguments") }
+		rok := true
+		r := i32_arg(args, 3, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_elevation(st, x, y, r, 1 if head == "elevation-adjust" else 0, v, 0)
+	case "temperature":
+		if len(args) < 3 || len(args) > 4 { return "", fmt.aprintf("temperature requires x y value [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		v, vok := need_i32(args, 2)
+		if !xok || !yok || !vok { return "", fmt.aprintf("bad temperature arguments") }
+		rok := true
+		r := i32_arg(args, 3, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_temperature(st, x, y, r, v)
+	case "material":
+		if len(args) < 4 || len(args) > 5 { return "", fmt.aprintf("material requires x y material amount [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		mn, mnok := need_text(args, 2); amt, aok := design_expr_i64(args[3])
+		if !xok || !yok || !mnok || !aok { return "", fmt.aprintf("bad material arguments") }
+		m, mf := engine.design_material_index(st, mn)
+		if !mf { return "", fmt.aprintf("unknown material %q", mn) }
+		rok := true
+		r := i32_arg(args, 4, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_material(st, x, y, r, m, amt)
+	case "clouds":
+		if len(args) < 5 || len(args) > 6 { return "", fmt.aprintf("clouds requires x y type bottom height [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		cl, clok := need_i32(args, 2); bot, bok := need_i32(args, 3); hgt, hok := need_i32(args, 4)
+		if !xok || !yok || !clok || !bok || !hok { return "", fmt.aprintf("bad clouds arguments") }
+		rok := true
+		r := i32_arg(args, 5, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_clouds(st, x, y, r, cl, bot, hgt)
+	case "cloud-layer":
+		if len(args) < 4 || len(args) > 5 { return "", fmt.aprintf("cloud-layer requires x y layer value [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		layer, lok := need_i32(args, 2); val, vok := need_i32(args, 3)
+		if !xok || !yok || !lok || !vok { return "", fmt.aprintf("bad cloud-layer arguments") }
+		rok := true
+		r := i32_arg(args, 4, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_cloud_layer(st, x, y, r, layer, val)
+	case "wind":
+		if len(args) < 4 || len(args) > 5 { return "", fmt.aprintf("wind requires x y dir force [radius]") }
+		x, xok := need_i32(args, 0); y, yok := need_i32(args, 1)
+		dir, dok := need_i32(args, 2); force, fok := need_i32(args, 3)
+		if !xok || !yok || !dok || !fok { return "", fmt.aprintf("bad wind arguments") }
+		rok := true
+		r := i32_arg(args, 4, 0, &rok)
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_winds(st, x, y, r, dir, force)
+	case "view":
+		if len(args) < 4 || len(args) > 6 { return "", fmt.aprintf("view requires side x y tview [uview] [radius]") }
+		side, sok := need_i32(args, 0); x, xok := need_i32(args, 1); y, yok := need_i32(args, 2)
+		tv, tok := need_i32(args, 3)
+		if !sok || !xok || !yok || !tok { return "", fmt.aprintf("bad view arguments") }
+		uvok, uv := true, i32(0)
+		if len(args) >= 5 { uv = i32_arg(args, 4, 0, &uvok) }
+		if !uvok { return "", fmt.aprintf("bad uview flag") }
+		rok, rad := true, i32(0)
+		if len(args) >= 6 { rad = i32_arg(args, 5, 0, &rok) }
+		if !rok { return "", fmt.aprintf("bad radius") }
+		return "", engine.design_paint_view(st, side, x, y, rad, tv, uv)
+	case "create-unit", "add-unit", "place-unit":
+		if len(args) != 4 { return "", fmt.aprintf("create-unit requires type side x y") }
+		tn, tnok := need_text(args, 0); side, sok := need_i32(args, 1)
+		x, xok := need_i32(args, 2); y, yok := need_i32(args, 3)
+		if !tnok || !sok || !xok || !yok { return "", fmt.aprintf("bad create-unit arguments") }
+		id, uerr := engine.design_create_unit(st, tn, side, x, y)
+		if uerr != "" { return "", uerr }
+		return fmt.aprintf("unit-id=%d", id), ""
+	case "remove-unit", "disband-unit", "delete-unit":
+		if len(args) != 1 { return "", fmt.aprintf("%s requires unit-id", head) }
+		id, iok := need_i32(args, 0)
+		if !iok { return "", fmt.aprintf("bad unit id") }
+		return "", engine.design_remove_unit(st, id)
+	case "teleport":
+		if len(args) < 3 || len(args) > 4 { return "", fmt.aprintf("teleport requires unit-id x y [transport-id]") }
+		id, iok := need_i32(args, 0); x, xok := need_i32(args, 1); y, yok := need_i32(args, 2)
+		if !iok || !xok || !yok { return "", fmt.aprintf("bad teleport arguments") }
+		tid: i32 = 0
+		if len(args) >= 4 {
+			var_, vok := design_expr_i32(args[3])
+			if !vok { return "", fmt.aprintf("bad transport id") }
+			tid = var_
+		}
+		return "", engine.design_teleport_unit(st, id, x, y, tid)
+	case "change-side", "give-unit", "set-unit-side":
+		if len(args) != 2 { return "", fmt.aprintf("%s requires unit-id side", head) }
+		id, iok := need_i32(args, 0); side, sok := need_i32(args, 1)
+		if !iok || !sok { return "", fmt.aprintf("bad %s arguments", head) }
+		return "", engine.design_change_unit_side(st, id, side)
+	case "give-side":
+		if len(args) != 2 { return "", fmt.aprintf("give-side requires from-side to-side") }
+		from, fok := need_i32(args, 0); to, tok := need_i32(args, 1)
+		if !fok || !tok { return "", fmt.aprintf("bad give-side arguments") }
+		moved, gerr := engine.design_give_side(st, from, to)
+		if gerr != "" { return "", gerr }
+		return fmt.aprintf("moved=%d", moved), ""
+	case "give-supplies":
+		if len(args) != 2 { return "", fmt.aprintf("give-supplies requires unit-id amount") }
+		id, iok := need_i32(args, 0); amt, aok := need_i32(args, 1)
+		if !iok || !aok { return "", fmt.aprintf("bad give-supplies arguments") }
+		tid, results, gerr := engine.design_give_supplies(st, id, amt)
+		if gerr != "" { return "", gerr }
+		delete(results)
+		return fmt.aprintf("target=%d", tid), ""
+	case "rename-unit", "set-unit-name":
+		if len(args) != 2 { return "", fmt.aprintf("rename-unit requires unit-id name") }
+		id, iok := need_i32(args, 0); nm, nmok := need_text(args, 1)
+		if !iok || !nmok { return "", fmt.aprintf("bad rename-unit arguments") }
+		return "", engine.design_set_unit_name(st, id, nm)
+	case "set-unit-image-name":
+		if len(args) != 2 { return "", fmt.aprintf("set-unit-image-name requires unit-id name") }
+		id, iok := need_i32(args, 0); nm, nmok := need_text(args, 1)
+		if !iok || !nmok { return "", fmt.aprintf("bad set-unit-image-name arguments") }
+		return "", engine.design_set_unit_image_name(st, id, nm)
+	case "set-unit-property":
+		if len(args) != 3 { return "", fmt.aprintf("set-unit-property requires unit-id property value") }
+		id, iok := need_i32(args, 0); prop, pok := need_text(args, 1)
+		val, vok := design_expr_i64(args[2])
+		if !iok || !pok || !vok { return "", fmt.aprintf("bad set-unit-property arguments") }
+		return "", engine.design_set_unit_property(st, id, prop, val)
+	case "set-unit-supply":
+		if len(args) != 3 { return "", fmt.aprintf("set-unit-supply requires unit-id material amount") }
+		id, iok := need_i32(args, 0); mn, mnok := need_text(args, 1); amt, aok := design_expr_i64(args[2])
+		if !iok || !mnok || !aok { return "", fmt.aprintf("bad set-unit-supply arguments") }
+		return "", engine.design_set_unit_supply(st, id, mn, amt)
+	case "world-resize", "resize-world", "set-world-size":
+		if len(args) < 2 || len(args) > 3 { return "", fmt.aprintf("world-resize requires width height [circumference]") }
+		w, wok := need_i32(args, 0); h, hok := need_i32(args, 1)
+		if !wok || !hok { return "", fmt.aprintf("bad world-resize arguments") }
+		circ: i32 = 0
+		if len(args) == 3 {
+			cv, cok := design_expr_i32(args[2])
+			if !cok { return "", fmt.aprintf("bad circumference") }
+			circ = cv
+		}
+		return "", engine.design_resize_world(st, w, h, circ)
+	case "set-synthesis", "set-synthesis-methods":
+		methods := make([dynamic]string)
+		defer delete(methods)
+		for a in args {
+			txt, tok := design_expr_text(a)
+			if tok && (txt == "nil" || txt == "none") { continue }
+			if a.kind == .List {
+				for it in a.items {
+					txt2, tok2 := design_expr_text(it)
+					if !tok2 { return "", fmt.aprintf("set-synthesis methods must be symbols") }
+					if txt2 == "nil" || txt2 == "none" { continue }
+					append(&methods, txt2)
+				}
+			} else if tok {
+				append(&methods, txt)
+			} else {
+				return "", fmt.aprintf("set-synthesis methods must be symbols")
+			}
+		}
+		return "", engine.design_set_synthesis_methods(st, methods[:])
+	case "synthesize", "run-synthesis":
+		ran, serr := engine.design_run_synthesis(st)
+		if serr != "" { return "", serr }
+		return fmt.aprintf("ran=%d", ran), ""
+	case "fix-elevations":
+		fixed, ferr := engine.design_fix_elevations(st)
+		if ferr != "" { return "", ferr }
+		return fmt.aprintf("fixed=%d", fixed), ""
+	case "import-map", "load-map":
+		if len(args) != 1 { return "", fmt.aprintf("import-map requires path") }
+		path, pok := need_text(args, 0)
+		if !pok { return "", fmt.aprintf("import-map requires path string") }
+		return "", engine.design_map_import_file(st, path, save_root)
+	case "export-map", "save-map":
+		if len(args) != 1 { return "", fmt.aprintf("export-map requires path") }
+		path, pok := need_text(args, 0)
+		if !pok { return "", fmt.aprintf("export-map requires path string") }
+		return "", engine.design_map_export_file(st, path, save_root)
+	case:
+		return "", fmt.aprintf("unknown design form %q", head)
+	}
+}
+
+cmd_design_edit :: proc(args: []string) -> int {
+	opts := Runtime_CLI_Options{}
+	script_path := ""
+	eval_form := ""
+	import_map := ""
+	export_map := ""
+	save_out := ""
+	export_xcq := ""
+	dump_full := false
+	dump_units := false
+	dump_layers := false
+	projection_side: i32 = -1
+	filtered := make([dynamic]string)
+	defer delete(filtered)
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--script", "--eval", "--expr":
+			flag := args[i]
+			v, ok := next_flag_value(args, &i, flag)
+			if !ok { return 2 }
+			if flag == "--script" { script_path = v } else { eval_form = v }
+		case "--import-map":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			import_map = v
+		case "--export-map":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			export_map = v
+		case "--save-out":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			save_out = v
+		case "--export-xcq":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			export_xcq = v
+		case "--dump-full": dump_full = true
+		case "--dump-units": dump_units = true
+		case "--dump-layers": dump_layers = true
+		case "--side-projection":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			n, nok := strconv.parse_i64(v)
+			if !nok { fmt.eprintf("bad --side-projection value %q\n", v); return 2 }
+			projection_side = i32(n)
+		case:
+			append(&filtered, args[i])
+			if args[i] == "--lib" || args[i] == "--module" || args[i] == "--game" ||
+				args[i] == "--seed" || args[i] == "--load-save" || args[i] == "--save-root" {
+				if i + 1 >= len(args) { fmt.eprintf("missing value for %s\n", args[i]); return 2 }
+				i += 1
+				append(&filtered, args[i])
+			}
+		}
+	}
+	if !parse_runtime_cli(filtered[:], 0, &opts) { return 2 }
+	rt, serr := init_runtime_cli(&opts)
+	defer engine.runtime_destroy(&rt)
+	if serr != "" { fmt.eprintf("runtime init error: %s\n", serr); return 1 }
+	if len(import_map) > 0 {
+		merr := engine.design_map_import_file(&rt.st, import_map, opts.save_root)
+		if merr != "" { fmt.eprintf("import-map error: %s\n", merr); delete(merr); return 1 }
+		delete(merr)
+	}
+	if len(eval_form) == 0 && len(script_path) == 0 {
+		// No scripted edits requested.
+	} else {
+		parsed: gdl.Parsed_Source
+		if len(script_path) > 0 {
+			parsed = gdl.parse_file(script_path)
+		} else {
+			parsed = gdl.parse_source("design-eval", eval_form)
+		}
+		defer gdl.parsed_source_destroy(&parsed)
+		if len(parsed.diagnostics) > 0 {
+			d := parsed.diagnostics[0]
+			fmt.eprintf("%s:%d:%d: error: %s\n", d.source, d.span.line, d.span.col, d.message)
+			return 1
+		}
+		for e in parsed.exprs {
+			detail, derr := design_exec_form(&rt, e, opts.save_root)
+			head := "form"
+			if e.kind == .List && len(e.items) > 0 {
+				if hn, hok := design_expr_text(e.items[0]); hok { head = hn }
+			}
+			if derr != "" {
+				fmt.eprintf("error %s: %s\n", head, derr)
+				delete(derr)
+				return 1
+			}
+			if len(detail) > 0 {
+				fmt.printf("ok %s %s\n", head, detail)
+				delete(detail)
+			} else {
+				fmt.printf("ok %s\n", head)
+			}
+		}
+	}
+	if len(export_map) > 0 {
+		merr := engine.design_map_export_file(&rt.st, export_map, opts.save_root)
+		if merr != "" { fmt.eprintf("export-map error: %s\n", merr); delete(merr); return 1 }
+		delete(merr)
+		fmt.printf("exported map %s\n", export_map)
+	}
+	if len(save_out) > 0 {
+		werr := engine.runtime_save_file(&rt, save_out, opts.save_root)
+		if werr != "" { fmt.eprintf("save error: %s\n", werr); return 1 }
+		fmt.printf("saved %s\n", save_out)
+	}
+	if len(export_xcq) > 0 {
+		werr := engine.xcq_export_file(&rt.st, export_xcq, opts.save_root)
+		if werr != "" { fmt.eprintf("export error: %s\n", werr); return 1 }
+		fmt.printf("exported %s\n", export_xcq)
+	}
+	if dump_units {
+		text := engine.runtime_format_units(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if dump_layers {
+		text := engine.runtime_dump_full(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if dump_full {
+		text := engine.runtime_dump_full(&rt)
+		fmt.print(text)
+		delete(text)
+	}
+	if projection_side >= 0 {
+		text, ok := engine.runtime_side_projection_text(&rt, projection_side)
+		if !ok { fmt.eprintf("unknown projection side %d\n", projection_side); return 1 }
+		fmt.print(text)
+		delete(text)
+	}
+	return 0
+}
+
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -1845,6 +2474,14 @@ main :: proc() {
 		code = cmd_client(args, 2)
 	case "import-xcq":
 		code = cmd_import_xcq(args)
+	case "design-edit":
+		code = cmd_design_edit(args)
+	case "gdl-inspect":
+		code = cmd_gdl_inspect(args)
+	case "imf-inspect":
+		code = cmd_imf_inspect(args)
+	case "imf-convert":
+		code = cmd_imf_convert(args)
 	case "query-action":
 		code = cmd_query_action(args)
 	case "query-unit":

@@ -339,7 +339,7 @@ alive before rules grow sideways.
 - **Exit:** multiplayer uses the full authoritative engine with no client trust.
 
 ### M14 — Design mode, authoring, and auxiliary tools
-- **Status:** `[ ]` **Depends:** M3, M4, M12
+- **Status:** `[x]` **Depends:** M3, M4, M12
 - **Work:** Complete reachable design/authoring surface: terrain/feature/layer
   editing, unit placement/removal/property editing/renaming/give-unit/give-side,
   world-size/synthesis controls, map save/load and GDL roundtrip, plus remaining

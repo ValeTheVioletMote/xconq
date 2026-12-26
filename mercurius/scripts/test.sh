@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0-M13 verification lane: build Odin app, run package tests, inventory golden,
+# M0-M14 verification lane: build Odin app, run package tests, inventory golden,
 # historical oracle init/trace/full-state goldens, AI parity lanes, and the SDL3
 # headless/X11 platform spike.
 set -euo pipefail
@@ -782,6 +782,101 @@ m13_pid=""
 m13_port=""
 trap - EXIT
 
+echo "== M14 design mode, authoring, and auxiliary tools =="
+"$bin" oracle-trace mercurius/tests/traces/m14_terrain.ftrace > "$tmp/m14_oracle.txt"
+sed -n 's/^F| //p' mercurius/tests/traces/m14_terrain.ftrace \
+  | sed 's/^[[:space:]]*//' > "$tmp/m14_native_script.txt"
+"$bin" run-script --game mercurius/tests/fixtures/m14_terrain.g --seed 12345 \
+  --script "$tmp/m14_native_script.txt" --dump-full > "$tmp/m14_native.txt"
+grep ' tries ' "$tmp/m14_oracle.txt" | diff -u mercurius/tests/golden/m14_actions.txt -
+grep ' tries ' "$tmp/m14_oracle.txt" | diff -u - <(grep ' tries ' "$tmp/m14_native.txt")
+python3 mercurius/scripts/compare_full_state.py \
+  "$tmp/m14_oracle.txt" "$tmp/m14_native.txt" | grep -qx 'MATCH'
+
+m14_dir="$tmp/m14"
+rm -rf "$m14_dir"
+mkdir -p "$m14_dir"
+cat > "$m14_dir/edit.g" <<'M14EDIT'
+(cell 4 5 hills 1)
+(connection 4 4 0 road 1)
+(border 4 4 1 river 1)
+(coating 4 5 mud 2 0)
+(people 4 5 1 0)
+(control 4 5 2 0)
+(create-feature "island" "Editor Island")
+(feature 4 5 1 0)
+(material 4 5 stone 7 0)
+(elevation 4 5 12)
+(temperature 4 5 0)
+(clouds 4 5 2 1 3)
+(wind 4 5 2 4)
+(view 1 4 5 77 0 0)
+(rename-feature 1 "Renamed Island")
+(create-unit novice 1 4 5)
+(rename-unit 5 "Editor Unit")
+(set-unit-property 5 hp 8)
+(set-unit-supply 5 stone 1)
+(give-supplies 1 1)
+(change-side 5 2)
+(give-side 2 1)
+(set-synthesis make-initial-materials)
+(synthesize)
+(world-resize 12 12)
+(export-map "out/mercurius/tmp/m14/map1.gdl")
+M14EDIT
+"$bin" design-edit --game mercurius/tests/fixtures/m14_terrain.g --seed 12345 \
+  --script "$m14_dir/edit.g" --save-root . > "$m14_dir/edit.out" 2> "$m14_dir/edit.err"
+grep -q '^ok cell$' "$m14_dir/edit.out"
+grep -q '^ok create-unit unit-id=5$' "$m14_dir/edit.out"
+grep -q '^ok give-supplies target=5$' "$m14_dir/edit.out"
+grep -q '^ok give-side moved=1$' "$m14_dir/edit.out"
+grep -q '^ok world-resize$' "$m14_dir/edit.out"
+test -s "$m14_dir/map1.gdl"
+printf '(export-map "out/mercurius/tmp/m14/map2.gdl")\n' > "$m14_dir/import.g"
+"$bin" design-edit --game mercurius/tests/fixtures/m14_terrain.g --seed 12345 \
+  --import-map "$m14_dir/map1.gdl" --script "$m14_dir/import.g" --save-root . \
+  > "$m14_dir/import.out" 2> "$m14_dir/import.err"
+cmp "$m14_dir/map1.gdl" "$m14_dir/map2.gdl"
+printf '(cell 1 1 bogus)\n' > "$m14_dir/bad.g"
+if "$bin" design-edit --game mercurius/tests/fixtures/m14_terrain.g --seed 12345 \
+  --script "$m14_dir/bad.g" >/dev/null 2>&1; then
+  echo "malformed design edit unexpectedly accepted" >&2
+  exit 1
+fi
+printf '(export-map "../escape.gdl")\n' > "$m14_dir/escape.g"
+if "$bin" design-edit --game mercurius/tests/fixtures/m14_terrain.g --seed 12345 \
+  --script "$m14_dir/escape.g" --save-root "$m14_dir" >/dev/null 2>&1; then
+  echo "design export path traversal unexpectedly accepted" >&2
+  exit 1
+fi
+"$bin" design-edit --game mercurius/tests/fixtures/m14_terrain.g --seed 12345 \
+  --eval '(cell 4 5 hills 1)' --save-out "$m14_dir/edit.mrcs" --save-root . \
+  >/dev/null
+test -s "$m14_dir/edit.mrcs"
+
+"$bin" gdl-inspect lib/duel.g | diff -u mercurius/tests/golden/m14_gdl_inspect.txt -
+"$bin" gdl-inspect lib/duel.g --canonical > "$m14_dir/duel1.g"
+"$bin" gdl-inspect "$m14_dir/duel1.g" --canonical > "$m14_dir/duel2.g"
+cmp "$m14_dir/duel1.g" "$m14_dir/duel2.g"
+printf '((((\n' > "$m14_dir/bad.gdl"
+if "$bin" gdl-inspect "$m14_dir/bad.gdl" >/dev/null 2>&1; then
+  echo "malformed GDL unexpectedly accepted by gdl-inspect" >&2
+  exit 1
+fi
+"$bin" imf-inspect lib/ancient.imf | diff -u mercurius/tests/golden/m14_imf_inspect.txt -
+"$bin" imf-convert lib/ancient.imf --out "$m14_dir/ancient1.imf"
+"$bin" imf-inspect "$m14_dir/ancient1.imf" | grep -q 'images=92 .* valid=1'
+"$bin" imf-convert "$m14_dir/ancient1.imf" --out "$m14_dir/ancient2.imf"
+cmp "$m14_dir/ancient1.imf" "$m14_dir/ancient2.imf"
+printf '(imf "bad name" ((1 1) 0 0 0))\n' > "$m14_dir/bad.imf"
+if "$bin" imf-inspect "$m14_dir/bad.imf" >/dev/null 2>&1; then
+  echo "malformed IMF unexpectedly accepted by imf-inspect" >&2
+  exit 1
+fi
+for f in lib/*.imf; do
+  "$bin" imf-inspect "$f" >/dev/null
+done
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -810,4 +905,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M13 verification lane passed"
+echo "OK: Mercurius M0-M14 verification lane passed"
