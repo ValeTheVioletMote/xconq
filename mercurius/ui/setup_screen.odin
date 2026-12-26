@@ -108,9 +108,9 @@ setup_layout :: proc(w, h: int) -> Setup_Layout {
 }
 
 setup_clamp_scroll :: proc(app: ^UI_App, visible_rows: int) {
-	entries := setup_filtered_entries(&app.setup)
-	defer setup_filtered_destroy(entries)
-	max_scroll := max(0, len(entries) - visible_rows)
+	rows := setup_rows_build(&app.setup)
+	defer setup_rows_destroy(&rows)
+	max_scroll := max(0, len(rows.rows) - visible_rows)
 	if app.setup_list_scroll > max_scroll { app.setup_list_scroll = max_scroll }
 	if app.setup_list_scroll < 0 { app.setup_list_scroll = 0 }
 }
@@ -212,32 +212,40 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	theme_button(c, lay.scroll_down, "v", rect_contains(lay.scroll_down, app.hover_x, app.hover_y), false, len(m.catalog.entries) == 0)
 	app_list_add_hot(app, lay.scroll_up, .SetupScrollUp, 0, 0, "up")
 	app_list_add_hot(app, lay.scroll_down, .SetupScrollDown, 0, 0, "down")
-	// Module list clipped; GDL genre tag shown per row.
-	entries := setup_filtered_entries(m)
-	defer setup_filtered_destroy(entries)
+	// Module list clipped; GDL genres are headers above the historical
+	// base-module -> submodule ordering.
+	rows := setup_rows_build(m)
+	defer setup_rows_destroy(&rows)
 	row_h := 17
 	visible_rows := max(1, lay.list.h / row_h)
 	setup_clamp_scroll(app, visible_rows)
 	old_list := canvas_push_clip(c, lay.list)
 	theme_fill(c, lay.list, Theme_Color{16, 22, 33, 255})
 	for vi := 0; vi < visible_rows; vi += 1 {
-		ei := app.setup_list_scroll + vi
-		if ei >= len(entries) { break }
-		ci := entries[ei]
-		e := &m.catalog.entries[ci]
+		ri := app.setup_list_scroll + vi
+		if ri >= len(rows.rows) { break }
+		row := rows.rows[ri]
 		rr := Rect{x = lay.list.x, y = lay.list.y + vi * row_h, w = lay.list.w, h = row_h - 1}
+		if row.kind == .Genre {
+			theme_fill(c, rr, Theme_Color{22, 30, 46, 255})
+			canvas_fill_rect(c, rr.x, rr.y + rr.h - 1, rr.w, 1, T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
+			theme_text_clipped(c, rr, rr.x + 3, rr.y + 4, row.genre, T_ACCENT, 1.05)
+			continue
+		}
+		e := &m.catalog.entries[row.entry_index]
 		sel := e.name == m.selected
 		hot := rect_contains(rr, app.hover_x, app.hover_y)
 		if sel { theme_fill(c, rr, T_SELECT) }
 		else if hot { theme_fill(c, rr, T_HOVER) }
 		title := e.title
 		if !gdl.catalog_entry_is_finished(e) { title = fmt.tprintf("%s ~", title) }
-		genre_w := min(text_width(e.genre, 1.0) + 4, rr.w / 2)
-		theme_text_clipped(c, Rect{x = rr.x + 2, y = rr.y, w = rr.w - genre_w - 6, h = rr.h}, rr.x + 3, rr.y + 4, title, T_TEXT if !sel else T_ACCENT, 1.0)
-		theme_text_clipped(c, Rect{x = rr.x + rr.w - genre_w, y = rr.y, w = genre_w, h = rr.h},
-			rr.x + rr.w - genre_w + 1, rr.y + 4, e.genre, T_TEXT_DIM, 1.0)
+		// Children are indented beneath their base module and prefixed with '-'.
+		indent := 10 if row.is_submodule else 0
+		label := fmt.tprintf("%s (%s)", title, e.name)
+		if row.is_submodule { label = fmt.tprintf("- %s", label) }
+		theme_text_clipped(c, rr, rr.x + 3 + indent, rr.y + 4, label, T_TEXT if !sel else T_ACCENT, 1.0)
 		// Only the visible portion of the row is clickable; clip-aware hot rect.
-		app_list_add_hot(app, rect_intersect(rr, lay.list), .SetupModule, ci, 0, e.name)
+		app_list_add_hot(app, rect_intersect(rr, lay.list), .SetupModule, row.entry_index, 0, e.name)
 	}
 	canvas_pop_clip(c, old_list)
 	canvas_pop_clip(c, old)

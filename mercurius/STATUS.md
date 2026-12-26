@@ -418,10 +418,13 @@ Branch: `mercurius`
   - Added the native CPU-framebuffer UI and SDL3 shell (`ui/app.odin`,
     `ui/setup_screen.odin`, `ui/game_screen.odin`, `ui/map_render.odin`,
     `preview/main.odin`): responsive setup/new-game ledger with selectable GDL
-    genre categories, visible genre tags, unfinished-game toggle, variants and
-    world-size controls, complete module side/player list with flag icons and
-    flags, side identity select list, random Add Side, clipped classic preview,
-    and configured runtime start.
+    genre categories, genre group headers layered over historical
+    base-module -> submodule ordering (base module first, child modules
+    indented), unfinished-game toggle, variants and world-size controls,
+    complete module side/player list with flag icons and flags, side identity
+    select list, random Add Side, clipped classic preview, and configured
+    runtime start. The SDL shell presents the framebuffer with pixel-art/
+    nearest texture scaling to keep text crisp at fractional DPI/window scales.
   - Added playable game screen with classic top-down terrain/unit rendering
     from original assets, fog/visibility projection, grid/coordinates/power/
     coverage/elevations/lighting/people/control/temperature/winds/clouds/unit/

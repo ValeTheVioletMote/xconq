@@ -122,13 +122,52 @@ setup_entry_by_name :: proc(m: ^Setup_Model, name: string) -> ^gdl.Catalog_Entry
 	return gdl.catalog_find(&m.catalog, name)
 }
 
+Setup_Row_Kind :: enum u8 {
+	Genre,
+	Module,
+}
+
+Setup_Row :: struct {
+	kind:         Setup_Row_Kind,
+	genre:        string, // borrowed from Setup_Rows.groups
+	entry_index:  int, // catalog index; -1 for genre headers
+	is_submodule: bool,
+}
+
+Setup_Rows :: struct {
+	groups: gdl.Catalog_Grouping,
+	rows:   [dynamic]Setup_Row,
+}
+
+setup_rows_build :: proc(m: ^Setup_Model) -> Setup_Rows {
+	r := Setup_Rows{}
+	r.groups = gdl.catalog_grouped_search(&m.catalog, m.query, m.show_unfinished, m.category)
+	for &group in r.groups.groups {
+		if len(group.entries) == 0 { continue }
+		append(&r.rows, Setup_Row{kind = .Genre, genre = group.genre, entry_index = -1})
+		for ei in group.entries {
+			e := &m.catalog.entries[ei]
+			append(&r.rows, Setup_Row{
+				kind = .Module, genre = group.genre, entry_index = ei,
+				is_submodule = len(e.base_module) > 0,
+			})
+		}
+	}
+	return r
+}
+
+setup_rows_destroy :: proc(r: ^Setup_Rows) {
+	delete(r.rows)
+	gdl.catalog_grouping_destroy(&r.groups)
+	r^ = {}
+}
+
 setup_filtered_entries :: proc(m: ^Setup_Model) -> []int {
+	rows := setup_rows_build(m)
+	defer setup_rows_destroy(&rows)
 	out := make([dynamic]int)
-	for &e, i in m.catalog.entries {
-		if !m.show_unfinished && !gdl.catalog_entry_is_finished(&e) { continue }
-		if len(m.category) > 0 && m.category != "All" && e.genre != m.category { continue }
-		if !gdl.catalog_entry_matches(&e, m.query) { continue }
-		append(&out, i)
+	for row in rows.rows {
+		if row.kind == .Module { append(&out, row.entry_index) }
 	}
 	return out[:]
 }

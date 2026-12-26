@@ -454,6 +454,88 @@ catalog_find :: proc(c: ^Catalog, name: string) -> ^Catalog_Entry {
 
 // Collect ordered genre categories present in the catalog. Returned strings
 // are owned by caller (free each with delete and delete slice).
+// Ordered genre groups for setup/UI queries, mirroring the ferrugo catalog:
+// genres are the organizational layer, and entries within each genre keep the
+// historical base-module -> submodule ordering (base entry before children).
+Catalog_Group :: struct {
+	genre:   string, // owned
+	entries: [dynamic]int, // indices into Catalog.entries
+}
+
+Catalog_Grouping :: struct {
+	groups: [dynamic]Catalog_Group,
+}
+
+catalog_grouping_destroy :: proc(g: ^Catalog_Grouping) {
+	for &group in g.groups {
+		delete(group.genre)
+		delete(group.entries)
+	}
+	delete(g.groups)
+	g^ = {}
+}
+
+catalog_grouped_search :: proc(
+	c: ^Catalog,
+	query: string,
+	include_unfinished: bool,
+	category: string,
+) -> Catalog_Grouping {
+	out := Catalog_Grouping{}
+	present := make(map[string]bool)
+	defer delete(present)
+	for &e in c.entries {
+		if !include_unfinished && !catalog_entry_is_finished(&e) { continue }
+		if len(category) > 0 && category != "All" && e.genre != category { continue }
+		if !catalog_entry_matches(&e, query) { continue }
+		present[e.genre] = true
+	}
+	ordered := make([dynamic]string)
+	defer delete(ordered)
+	for g in CATALOG_GENRE_ORDER {
+		if present[g] { append(&ordered, g) }
+	}
+	extras := make([dynamic]string)
+	defer delete(extras)
+	for g in present {
+		found := false
+		for kg in CATALOG_GENRE_ORDER { if kg == g { found = true; break } }
+		if !found { append(&extras, g) }
+	}
+	for i := 1; i < len(extras); i += 1 {
+		j := i
+		for j > 0 && extras[j] < extras[j - 1] {
+			extras[j], extras[j - 1] = extras[j - 1], extras[j]
+			j -= 1
+		}
+	}
+	for g in extras { append(&ordered, g) }
+	group_index := make(map[string]int)
+	defer delete(group_index)
+	for g in ordered {
+		group_index[g] = len(out.groups)
+		append(&out.groups, Catalog_Group{genre = strings.clone(g)})
+	}
+	for &e, i in c.entries {
+		if !include_unfinished && !catalog_entry_is_finished(&e) { continue }
+		if len(category) > 0 && category != "All" && e.genre != category { continue }
+		if !catalog_entry_matches(&e, query) { continue }
+		if gi, ok := group_index[e.genre]; ok {
+			append(&out.groups[gi].entries, i)
+		}
+	}
+	for &group in out.groups {
+		for i := 1; i < len(group.entries); i += 1 {
+			j := i
+			for j > 0 && catalog_entry_less(&c.entries[group.entries[j]], &c.entries[group.entries[j - 1]]) {
+				group.entries[j], group.entries[j - 1] = group.entries[j - 1], group.entries[j]
+				j -= 1
+			}
+		}
+	}
+	return out
+}
+
 catalog_genres :: proc(c: ^Catalog, include_unfinished, finished_only: bool) -> []string {
 	_ = finished_only
 	present := make(map[string]bool)

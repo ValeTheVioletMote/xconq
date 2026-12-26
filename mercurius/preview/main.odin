@@ -241,6 +241,11 @@ main :: proc() {
 		os.exit(1)
 	}
 	defer SDL.DestroyTexture(texture)
+	// Keep the classic CPU framebuffer crisp when DPI/window scaling is
+	// fractional; the default linear filter blurs the bitmap text.
+	if !SDL.SetTextureScaleMode(texture, .PIXELART) {
+		_ = SDL.SetTextureScaleMode(texture, .NEAREST)
+	}
 
 	fb, ferr := ui.framebuffer_create(CANVAS_WIDTH, CANVAS_HEIGHT)
 	if ferr != "" {

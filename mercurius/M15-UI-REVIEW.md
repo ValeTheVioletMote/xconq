@@ -22,11 +22,15 @@ Branch: `mercurius`
 - Classic dark blue-grey/amber palette and original IMF/GIF terrain, unit,
   flag and preview assets are used; all unknown/malformed assets fall back
   safely without blacking out the map.
-- Setup search, category selector, genre tags, unfinished toggle, clipped
-  preview, variants/world-size controls, complete side/player rows with flags,
-  side-identity list, random Add Side, remove/exchange/role/advantage controls
-  and Start Game fit within the canvas at 960x600 and 640x480; preview content
-  is clipped to its panel.
+- Setup search, category selector, GDL genre group headers over historical
+  base-module -> submodule ordering (base entry first, children indented),
+  unfinished toggle, clipped preview, variants/world-size controls, complete
+  side/player rows with flags, side-identity list, random Add Side,
+  remove/exchange/role/advantage controls and Start Game fit within the canvas
+  at 960x600 and 640x480; preview content is clipped to its panel.
+- The CPU framebuffer texture uses pixel-art/nearest scaling in the SDL shell
+  so bitmap text stays crisp instead of being blurred by linear filtering at
+  fractional DPI/window scales.
 - Game screen shows menu bar, clipped map viewport, fog/visibility, selection
   outline, side/selected-unit/actions/sides/notices panels, and status/footer.
 - Dialogs dim the scene and keep controls inside their panel.

@@ -188,6 +188,63 @@ m15_catalog_categories_unfinished_and_preview :: proc(t: ^testing.T) {
 }
 
 @(test)
+m15_catalog_groups_by_genre_with_base_hierarchy :: proc(t: ^testing.T) {
+	m, err := setup_model_new("lib")
+	testing.expect_value(t, err, "")
+	defer setup_model_destroy(&m)
+	m.show_unfinished = true
+	rows := setup_rows_build(&m)
+	defer setup_rows_destroy(&rows)
+	testing.expect(t, len(rows.rows) > 70)
+	last_rank := -1
+	for row in rows.rows {
+		if row.kind != .Genre { continue }
+		rank := gdl.catalog_genre_rank(row.genre)
+		testing.expect(t, rank >= last_rank, "genre groups must keep canonical order")
+		last_rank = rank
+	}
+	find_pos :: proc(rows: Setup_Rows, cat: ^gdl.Catalog, name: string) -> int {
+		for row, i in rows.rows {
+			if row.kind == .Module && cat.entries[row.entry_index].name == name { return i }
+		}
+		return -1
+	}
+	roman := find_pos(rows, &m.catalog, "roman")
+	civ := find_pos(rows, &m.catalog, "rom-civ-war")
+	opal_rules := find_pos(rows, &m.catalog, "opal-rules")
+	opal := find_pos(rows, &m.catalog, "opal")
+	opal_heroes := find_pos(rows, &m.catalog, "opal-heroes")
+	testing.expect(t, roman >= 0 && civ > roman)
+	testing.expect(t, opal_rules >= 0 && opal > opal_rules && opal_heroes > opal_rules)
+	testing.expect(t, rows.rows[roman].genre == "Ancient History")
+	testing.expect(t, !rows.rows[roman].is_submodule)
+	testing.expect(t, rows.rows[roman].kind == .Module)
+	testing.expect(t, rows.rows[civ].is_submodule)
+	testing.expect(t, rows.rows[opal_rules].genre == "Fantasy")
+	testing.expect(t, !rows.rows[opal_rules].is_submodule)
+	testing.expect(t, rows.rows[opal].is_submodule)
+
+	flat := setup_filtered_entries(&m)
+	defer setup_filtered_destroy(flat)
+	module_rows := 0
+	for row in rows.rows { if row.kind == .Module { module_rows += 1 } }
+	testing.expect_value(t, len(flat), module_rows)
+
+	if len(m.category) > 0 { delete(m.category) }
+	m.category = strings.clone("Fantasy")
+	rows2 := setup_rows_build(&m)
+	defer setup_rows_destroy(&rows2)
+	testing.expect(t, len(rows2.groups.groups) == 1)
+	for row in rows2.rows {
+		if row.kind == .Genre {
+			testing.expect_value(t, row.genre, "Fantasy")
+		} else {
+			testing.expect_value(t, m.catalog.entries[row.entry_index].genre, "Fantasy")
+		}
+	}
+}
+
+@(test)
 m15_setup_select_variants_sides_add_side_and_configured_runtime :: proc(t: ^testing.T) {
 	m, err := setup_model_new("lib")
 	testing.expect_value(t, err, "")
