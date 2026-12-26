@@ -10,6 +10,7 @@ import "mercurius:gdl"
 import mnet "mercurius:net"
 import "mercurius:oracle"
 import "mercurius:trace"
+import "mercurius:ui"
 
 usage :: proc() {
 	fmt.println("Mercurius - native Odin implementation of classic remaster/Xconq")
@@ -42,6 +43,8 @@ usage :: proc() {
 	fmt.println("  xconq query-unit --module NAME --unit ID [--viewer-side ID] [--seed N]")
 	fmt.println("  xconq query-plan --module NAME --unit ID [--seed N]")
 	fmt.println("  xconq query-cell --module NAME --x N --y N [--viewer-side ID] [--seed N]")
+	fmt.println("  xconq ui-script [--lib DIR] [--save-root DIR] [--script FILE | --eval LINE]")
+	fmt.println("  xconq ui-snapshot [--lib DIR] --module NAME --out FILE.ppm [--size WxH] [--start] [--menu ACTION ...]")
 }
 
 repo_default :: proc() -> string {
@@ -2428,6 +2431,585 @@ cmd_design_edit :: proc(args: []string) -> int {
 }
 
 
+default_lib_root :: proc() -> string {
+	env := os.get_env("XCONQLIB", context.temp_allocator)
+	if len(env) > 0 { return env }
+	return "lib"
+}
+
+UI_Script_State :: struct {
+	app:      ^ui.UI_App,
+	fb:       ui.Framebuffer,
+	fb_valid: bool,
+	fb_w:     int,
+	fb_h:     int,
+}
+
+ui_script_draw :: proc(s: ^UI_Script_State) -> string {
+	if !s.fb_valid || s.fb.width != s.fb_w || s.fb.height != s.fb_h {
+		if s.fb_valid { ui.framebuffer_destroy(&s.fb); s.fb_valid = false }
+		fb, err := ui.framebuffer_create(s.fb_w, s.fb_h)
+		if err != "" { return err }
+		s.fb = fb
+		s.fb_valid = true
+	}
+	ui.ui_app_draw(s.app, &s.fb)
+	return ""
+}
+
+ui_script_key_code :: proc(name: string) -> ui.Key_Code {
+	switch name {
+	case "escape", "esc": return .Escape
+	case "enter", "return": return .Enter
+	case "backspace": return .Backspace
+	case "delete", "del": return .Delete
+	case "tab": return .Tab
+	case "home": return .Home
+	case "end": return .End
+	case "pageup": return .PageUp
+	case "pagedown": return .PageDown
+	case "up": return .Up
+	case "down": return .Down
+	case "left": return .Left
+	case "right": return .Right
+	case "f1": return .F1
+	case "f2": return .F2
+	case "f3": return .F3
+	case "f4": return .F4
+	case "f5": return .F5
+	case "f6": return .F6
+	case "f7": return .F7
+	case "f8": return .F8
+	case "f9": return .F9
+	case "f10": return .F10
+	case "f11": return .F11
+	case "f12": return .F12
+	case "plus", "+": return .Plus
+	case "minus", "-": return .Minus
+	case "equal", "=": return .Equal
+	case "comma": return .Comma
+	case "period": return .Period
+	case "slash": return .Slash
+	case "semicolon": return .Semicolon
+	case "quote": return .Quote
+	case "0": return .Digit0
+	case "1": return .Digit1
+	case "2": return .Digit2
+	case "3": return .Digit3
+	case "4": return .Digit4
+	case "5": return .Digit5
+	case "6": return .Digit6
+	case "7": return .Digit7
+	case "8": return .Digit8
+	case "9": return .Digit9
+	case "a": return .A
+	case "b": return .B
+	case "c": return .C
+	case "d": return .D
+	case "e": return .E
+	case "f": return .F
+	case "g": return .G
+	case "h": return .H
+	case "i": return .I
+	case "j": return .J
+	case "k": return .K
+	case "l": return .L
+	case "m": return .M
+	case "n": return .N
+	case "o": return .O
+	case "p": return .P
+	case "q": return .Q
+	case "r": return .R
+	case "s": return .S
+	case "t": return .T
+	case "u": return .U
+	case "v": return .V
+	case "w": return .W
+	case "x": return .X
+	case "y": return .Y
+	case "z": return .Z
+	case "space": return .Space
+	}
+	return .Unknown
+}
+
+ui_script_menu_action :: proc(name: string) -> (ui.Menu_Action, bool) {
+	switch name {
+	case "new-game": return .NewGame, true
+	case "open": return .Open, true
+	case "chat": return .Chat, true
+	case "save": return .Save, true
+	case "save-as": return .SaveAs, true
+	case "preferences": return .Preferences, true
+	case "design-mode": return .DesignMode, true
+	case "quit": return .Quit, true
+	case "find-unit": return .FindUnit, true
+	case "closeup": return .Closeup, true
+	case "return": return .Return, true
+	case "wake": return .Wake, true
+	case "sleep": return .Sleep, true
+	case "reserve": return .Reserve, true
+	case "idle": return .Idle, true
+	case "delay": return .Delay, true
+	case "attack-mode": return .AttackMode, true
+	case "produce": return .Produce, true
+	case "develop": return .Develop, true
+	case "toolup": return .Toolup, true
+	case "build": return .Build, true
+	case "repair": return .Repair, true
+	case "change-type": return .ChangeType, true
+	case "plan": return .Plan, true
+	case "doctrine": return .Doctrine, true
+	case "agreement": return .Agreement, true
+	case "research": return .Research, true
+	case "scores": return .Scores, true
+	case "research-report": return .ResearchReport, true
+	case "recenter": return .Recenter, true
+	case "closer", "zoom-in": return .Closer, true
+	case "farther", "zoom-out": return .Farther, true
+	case "reset-zoom": return .ResetZoom, true
+	case "grid": return .Grid, true
+	case "coordinates": return .Coordinates, true
+	case "show-all": return .ShowAll, true
+	case "power": return .Power, true
+	case "coverage": return .Coverage, true
+	case "elevations": return .Elevations, true
+	case "lighting": return .Lighting, true
+	case "people": return .People, true
+	case "control": return .Control, true
+	case "temperature": return .Temperature, true
+	case "winds": return .Winds, true
+	case "clouds": return .Clouds, true
+	case "unit-names": return .UnitNames, true
+	case "feature-names": return .FeatureNames, true
+	case "feature-boundaries": return .FeatureBoundaries, true
+	case "meridians": return .Meridians, true
+	case "meridian-interval": return .MeridianInterval, true
+	case "contour-interval": return .ContourInterval, true
+	case "ai-info": return .AiInfo, true
+	case "isometric", "iso": return .Isometric, true
+	case "help": return .HelpKeys, true
+	case "about": return .About, true
+	}
+	return .None, false
+}
+
+ui_script_dump :: proc(s: ^UI_Script_State) {
+	app := s.app
+	status := app.game.status
+	turn: i64 = 0
+	side: i32 = app.game.viewer_side
+	projection_units := 0
+	if app.game.has_rt {
+		turn = engine.init_globals_get_int(&app.game.rt.st, "turn")
+		side = engine.runtime_ui_active_side_id(&app.game.rt)
+		if app.game.proj_valid { projection_units = len(app.game.proj.unit_views) }
+	}
+	fmt.printf("screen=%s selected=%s query=%s category=%s unfinished=%v players=%d selected_player=%d preview_error=%s world=%dx%d@%d supports_world=%v variants=%d status=\"%s\" turn=%d side=%d selected_unit=%d projection=%v projection_units=%d dialog=%d menu=%d zoom=%d tile=%d grid=%v coords=%v iso=%v\n",
+		app.screen == .Game ? "game" : "setup", app.setup.selected, app.setup.query,
+		app.setup.category, app.setup.show_unfinished, len(app.setup.players),
+		app.setup.selected_player, app.setup.preview_error,
+		app.setup.map_width, app.setup.map_height, app.setup.map_circumference,
+		app.setup.supports_world_size, len(app.setup.bool_toggles) + len(app.setup.selected_variants),
+		status, turn, side, app.game.selected_unit, app.game.proj_valid,
+		projection_units, int(app.dialog), app.menu_open,
+		app.game.mapview.zoom_idx, app.game.mapview.tile_size,
+		app.game.options.grid, app.game.options.coordinates, app.game.options.isometric)
+}
+
+ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
+	line := strings.trim_space(raw)
+	if len(line) == 0 || strings.has_prefix(line, "#") { return "" }
+	sp := strings.index_byte(line, ' ')
+	cmd := line
+	rest := ""
+	if sp >= 0 {
+		cmd = line[:sp]
+		rest = strings.trim_space(line[sp + 1:])
+	}
+	app := s.app
+	switch cmd {
+	case "size":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) != 2 { return "size requires W H" }
+		w, wok := strconv.parse_int(fields[0])
+		h, hok := strconv.parse_int(fields[1])
+		if !wok || !hok || w < 320 || h < 240 { return "bad size" }
+		s.fb_w = w; s.fb_h = h
+		return ""
+	case "draw":
+		return ui_script_draw(s)
+	case "select":
+		ui.app_setup_select_module(app, rest)
+		return app.setup.preview_error
+	case "query":
+		ui.setup_set_query(&app.setup, rest)
+		app.setup_list_scroll = 0
+		return ""
+	case "category":
+		if rest == "next" { ui.app_setup_toggle_category(app, 1); return "" }
+		if rest == "prev" { ui.app_setup_toggle_category(app, -1); return "" }
+		cats := ui.setup_available_categories(&app.setup)
+		found := false
+		for c in cats { if c == rest { found = true; break } }
+		ui.setup_categories_destroy(cats)
+		if !found { return "unknown category" }
+		if len(app.setup.category) > 0 { delete(app.setup.category) }
+		app.setup.category = strings.clone(rest)
+		app.setup_list_scroll = 0
+		return ""
+	case "unfinished":
+		if rest == "toggle" { ui.app_setup_toggle_unfinished(app) }
+		else {
+			app.setup.show_unfinished = rest == "on" || rest == "true" || rest == "1"
+			app.setup_list_scroll = 0
+		}
+		return ""
+	case "variant":
+		fields := strings.split(rest, " ", context.temp_allocator)
+		if len(fields) == 0 { return "variant requires key" }
+		key := fields[0]
+		mode := "toggle"
+		if len(fields) > 1 { mode = fields[1] }
+		// Bool toggle?
+		was_bool := false
+		for &t in app.setup.bool_toggles {
+			if t.key == key {
+				was_bool = true
+				if mode == "on" || mode == "true" || mode == "1" { t.value = true }
+				else if mode == "off" || mode == "false" || mode == "0" { t.value = false }
+				else { t.value = !t.value }
+				break
+			}
+		}
+		if !was_bool {
+			entry := ui.setup_entry_by_name(&app.setup, app.setup.selected)
+			exists := false
+			if entry != nil {
+				for &v in entry.variants { if v.key == key { exists = true; break } }
+			}
+			if !exists { return "unknown variant" }
+			on := !gdl.slice_contains(app.setup.selected_variants[:], key)
+			if mode == "on" || mode == "true" || mode == "1" { on = true }
+			else if mode == "off" || mode == "false" || mode == "0" { on = false }
+			if on != gdl.slice_contains(app.setup.selected_variants[:], key) {
+				ui.setup_toggle_variant(&app.setup, key)
+			}
+		}
+		return ""
+	case "world":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) != 3 { return "world requires W H C" }
+		w, wok := strconv.parse_i64(fields[0])
+		h, hok := strconv.parse_i64(fields[1])
+		c, cok := strconv.parse_i64(fields[2])
+		if !wok || !hok || !cok { return "bad world dimensions" }
+		app.setup.map_width = i32(w); app.setup.map_height = i32(h); app.setup.map_circumference = i32(c)
+		return ""
+	case "player":
+		idx, ok := strconv.parse_int(rest)
+		if !ok || idx < 0 || idx >= len(app.setup.players) { return "bad player index" }
+		app.setup.selected_player = idx
+		return ""
+	case "role":
+		idx := app.setup.selected_player
+		if len(rest) > 0 { n, ok := strconv.parse_int(rest); if ok { idx = n } }
+		ui.setup_toggle_role(&app.setup, idx)
+		return ""
+	case "role-cycle":
+		ui.setup_cycle_ai(&app.setup)
+		return ""
+	case "add-side":
+		ui.setup_add_player(&app.setup)
+		return ""
+	case "remove-side":
+		if !ui.setup_remove_selected(&app.setup) { return "cannot remove side" }
+		return ""
+	case "library":
+		idx, ok := strconv.parse_int(rest)
+		if !ok { return "bad library index" }
+		ui.setup_select_library_entry(&app.setup, idx)
+		return ""
+	case "random-name":
+		ui.setup_randomize_name(&app.setup)
+		return ""
+	case "exchange":
+		ui.setup_exchange_selected(&app.setup)
+		return ""
+	case "advantage":
+		delta, ok := strconv.parse_i64(rest)
+		if !ok { return "bad advantage delta" }
+		ui.setup_adjust_advantage(&app.setup, i32(delta))
+		return ""
+	case "start":
+		seed: u64 = 12345
+		if len(rest) > 0 {
+			n, ok := strconv.parse_u64(rest)
+			if !ok { return "bad seed" }
+			seed = n
+		}
+		if !ui.app_start_game(app, seed) { return app.game.status }
+		return ""
+	case "click":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) < 2 { return "click requires x y" }
+		x, xok := strconv.parse_int(fields[0])
+		y, yok := strconv.parse_int(fields[1])
+		if !xok || !yok { return "bad click coords" }
+		button: u8 = 1
+		if len(fields) > 2 {
+			b, bok := strconv.parse_int(fields[2])
+			if bok { button = u8(b) }
+		}
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		ev := ui.Event{kind = .Mouse_Down, x = x, y = y, button = button}
+		_ = ui.app_handle_event(app, ev)
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Up, x = x, y = y, button = button})
+		return ""
+	case "click-cell":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) != 2 { return "click-cell requires x y" }
+		x, xok := strconv.parse_int(fields[0])
+		y, yok := strconv.parse_int(fields[1])
+		if !xok || !yok { return "bad cell coords" }
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		ui.ui_app_click_cell(app, i32(x), i32(y))
+		return ""
+	case "key":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) < 1 { return "key requires name" }
+		code := ui_script_key_code(fields[0])
+		ctrl := false; shift := false; alt := false
+		for i := 1; i < len(fields); i += 1 {
+			if fields[i] == "ctrl" { ctrl = true }
+			if fields[i] == "shift" { shift = true }
+			if fields[i] == "alt" { alt = true }
+		}
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		ev := ui.ui_event_key_down(code, ctrl, shift, alt)
+		_ = ui.app_handle_event(app, ev)
+		return ""
+	case "text":
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		_ = ui.app_handle_event(app, ui.ui_event_text(rest))
+		return ""
+	case "menu":
+		action, ok := ui_script_menu_action(rest)
+		if !ok { return "unknown menu action" }
+		_ = ui.app_handle_menu_action(app, action)
+		return ""
+	case "command":
+		if !app.game.has_rt { return "no game" }
+		_ = ui.app_run_command(app, rest)
+		return ""
+	case "save":
+		if len(rest) == 0 { return "save requires path" }
+		if !ui.app_save_game_file(app, rest) { return app.game.status }
+		return ""
+	case "open":
+		if len(rest) == 0 { return "open requires path" }
+		if !ui.app_load_game_file(app, rest) { return app.game.status }
+		return ""
+	case "select-unit":
+		uid, ok := strconv.parse_i64(rest)
+		if !ok { return "bad unit id" }
+		_ = ui.app_select_unit(app, i32(uid))
+		return ""
+	case "end-turn":
+		if !app.game.has_rt { return "no game" }
+		_ = ui.app_run_command(app, fmt.tprintf("(%d fin)", app.game.viewer_side))
+		return ""
+	case "confirm":
+		ui.app_dialog_confirm(app)
+		return ""
+	case "close-dialog":
+		ui.app_close_dialog(app)
+		return ""
+	case "plan":
+		idx, ok := strconv.parse_int(rest)
+		if !ok { return "bad plan index" }
+		ui.app_plan_select(app, idx)
+		return ""
+	case "dialog":
+		// Open a known dialog for snapshot tests.
+		switch rest {
+		case "help": ui.app_open_dialog(app, .Help, "Quick Help", "F1 help | G grid | C coordinates", "", "")
+		case "about": ui.app_open_dialog(app, .About, "About", "Mercurius native UI", "", "")
+		case "scores":
+			rep := ui.app_side_report(app, true)
+			ui.app_open_dialog(app, .Scores, "Scores", rep, "", "")
+			delete(rep)
+		case "research":
+			rep := ui.app_side_report(app, false)
+			ui.app_open_dialog(app, .Research, "Research", rep, "", "")
+			delete(rep)
+		case "save":
+			ui.app_open_dialog(app, .SaveAs, "Save Game As", "path", app.game.save_path, "")
+		case "chat": ui.app_open_dialog(app, .Chat, "Chat", "message", "", "")
+		case "find": ui.app_open_dialog(app, .FindUnit, "Find Unit", "unit id", "", "")
+		case "command": ui.app_open_dialog(app, .CommandPrompt, "Command", "line", "", "")
+		case "plan": ui.app_open_dialog(app, .Plan, "Unit Plan", "choose", "", "")
+		case: return "unknown dialog"
+		}
+		return ""
+	case "dump":
+		ui_script_dump(s)
+		return ""
+	case "snapshot":
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		if len(rest) == 0 { return "snapshot requires path" }
+		err := ui.framebuffer_write_ppm(&s.fb, rest)
+		if err != "" { return err }
+		return ""
+	case "quit":
+		app.quit_requested = true
+		return ""
+	}
+	return fmt.aprintf("unknown ui-script command: %s", cmd)
+}
+
+cmd_ui_script :: proc(args: []string) -> int {
+	lib_root := default_lib_root()
+	save_root := "."
+	script_path := ""
+	eval_text := ""
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			lib_root = v
+		case "--save-root":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			save_root = v
+		case "--script":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			script_path = v
+		case "--eval":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			eval_text = v
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i]); return 2
+		}
+	}
+	text_owned := false
+	script_text := eval_text
+	if len(script_path) > 0 {
+		data, rerr := os.read_entire_file(script_path, context.allocator)
+		if rerr != nil {
+			fmt.eprintf("cannot read UI script %s: %s\n", script_path, os.error_string(rerr))
+			return 1
+		}
+		script_text = string(data)
+		text_owned = true
+	}
+	defer if text_owned { delete(script_text) }
+	if len(script_text) == 0 {
+		fmt.eprintln("ui-script requires --script FILE or --eval LINE")
+		return 2
+	}
+	app, aerr := ui.ui_app_new(lib_root, save_root)
+	if aerr != "" { fmt.eprintf("UI init error: %s\n", aerr); return 1 }
+	defer ui.ui_app_destroy(&app)
+	state := UI_Script_State{app = &app, fb_w = 960, fb_h = 600}
+	defer if state.fb_valid { ui.framebuffer_destroy(&state.fb) }
+	lineno := 0
+	it := script_text
+	for raw in strings.split_lines_iterator(&it) {
+		lineno += 1
+		err := ui_script_run_line(&state, raw)
+		if err != "" {
+			fmt.eprintf("ui-script line %d: %s\n", lineno, err)
+			return 1
+		}
+	}
+	return 0
+}
+
+cmd_ui_snapshot :: proc(args: []string) -> int {
+	lib_root := default_lib_root()
+	save_root := "."
+	module := ""
+	out_path := ""
+	size := "960x600"
+	start := false
+	menus := make([dynamic]string)
+	defer delete(menus)
+	eval_lines := make([dynamic]string)
+	defer delete(eval_lines)
+	for i := 2; i < len(args); i += 1 {
+		switch args[i] {
+		case "--lib":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			lib_root = v
+		case "--save-root":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			save_root = v
+		case "--module":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			module = v
+		case "--out":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			out_path = v
+		case "--size":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			size = v
+		case "--start": start = true
+		case "--menu":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			append(&menus, v)
+		case "--eval":
+			v, ok := next_flag_value(args, &i, args[i]); if !ok { return 2 }
+			append(&eval_lines, v)
+		case:
+			fmt.eprintf("unknown option: %s\n", args[i]); return 2
+		}
+	}
+	if len(out_path) == 0 { fmt.eprintln("ui-snapshot requires --out FILE.ppm"); return 2 }
+	app, aerr := ui.ui_app_new(lib_root, save_root)
+	if aerr != "" { fmt.eprintf("UI init error: %s\n", aerr); return 1 }
+	defer ui.ui_app_destroy(&app)
+	if len(module) > 0 {
+		sel := ui.setup_select(&app.setup, module)
+		if sel != "" { fmt.eprintf("module select error: %s\n", sel); return 1 }
+		ui.app_reload_preview(&app)
+	}
+	if start {
+		if !ui.app_start_game(&app, 12345) { fmt.eprintf("start error: %s\n", app.game.status); return 1 }
+	}
+	for m in menus {
+		act, ok := ui_script_menu_action(m)
+		if !ok { fmt.eprintf("unknown menu action %s\n", m); return 1 }
+		_ = ui.app_handle_menu_action(&app, act)
+	}
+	// Parse size WxH.
+	fw := 960; fh := 600
+	xi := strings.index_byte(size, 'x')
+	if xi < 0 { xi = strings.index_byte(size, 'X') }
+	if xi <= 0 { fmt.eprintf("bad --size %s\n", size); return 2 }
+	wn, wok := strconv.parse_int(size[:xi])
+	hn, hok := strconv.parse_int(size[xi + 1:])
+	if !wok || !hok || wn < 320 || hn < 240 { fmt.eprintf("bad --size %s\n", size); return 2 }
+	fw = wn; fh = hn
+	fb, ferr := ui.framebuffer_create(fw, fh)
+	if ferr != "" { fmt.eprintf("framebuffer error: %s\n", ferr); return 1 }
+	defer ui.framebuffer_destroy(&fb)
+	for line in eval_lines {
+		state := UI_Script_State{app = &app, fb = fb, fb_valid = false, fb_w = fw, fb_h = fh}
+		err := ui_script_run_line(&state, line)
+		if err != "" { fmt.eprintf("eval error: %s\n", err); return 1 }
+	}
+	ui.ui_app_draw(&app, &fb)
+	werr := ui.framebuffer_write_ppm(&fb, out_path)
+	if werr != "" { fmt.eprintf("snapshot write error: %s\n", werr); return 1 }
+	return 0
+}
+
+
 main :: proc() {
 	args := os.args
 	if len(args) < 2 {
@@ -2490,6 +3072,10 @@ main :: proc() {
 		code = cmd_query_plan(args)
 	case "query-cell":
 		code = cmd_query_cell(args)
+	case "ui-script":
+		code = cmd_ui_script(args)
+	case "ui-snapshot":
+		code = cmd_ui_snapshot(args)
 	case "help", "--help", "-h":
 		usage()
 		code = 0

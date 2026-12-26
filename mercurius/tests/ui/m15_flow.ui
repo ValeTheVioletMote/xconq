@@ -1,0 +1,45 @@
+size 960 600
+# Setup ledger and search/filter behavior.
+select duel
+query Tank
+dump
+query
+category Fantasy
+dump
+category All
+unfinished on
+dump
+unfinished off
+select duel
+variant more on
+dump
+# Configure and start, then exercise map selection/move/actions via UI events.
+start 12345
+dump
+click-cell 10 7
+dump
+click-cell 10 8
+dump
+key plus
+dump
+key 0
+dump
+menu grid
+menu coordinates
+dump
+# Dialog, save/open, and deterministic snapshot through UI input paths.
+menu scores
+draw
+close-dialog
+menu help
+draw
+close-dialog
+save out/mercurius/tmp/m15_ui_flow_save.mrcs
+dump
+open out/mercurius/tmp/m15_ui_flow_save.mrcs
+dump
+select-unit 1
+dump
+key f
+dump
+snapshot out/mercurius/tmp/m15_ui_flow.ppm

@@ -4,29 +4,18 @@ import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
+import "core:strings"
 
-import "mercurius:engine"
 import "mercurius:ui"
 import SDL "vendor:sdl3"
 
-// Mercurius progress preview. This is the launchable AppImage UI for the
-// current milestone: a CPU-rendered software framebuffer presented through the
-// cross-platform SDL3 platform layer. Game/map rendering and playable rules
-// arrive with later milestones.
+// Mercurius native UI shell. The CPU RGBA framebuffer is rendered entirely by
+// mercurius:ui through headless engine/GDL APIs; SDL3 only presents frames and
+// forwards keyboard/mouse/text/DPI events. Launching without --module opens the
+// responsive classic new-game setup screen.
 
 CANVAS_WIDTH  :: 960
 CANVAS_HEIGHT :: 600
-
-preview_state :: struct {
-	details:         bool,
-	dirty:           bool,
-	keys:            int,
-	clicks:          int,
-	text_events:     int,
-	rendered_frames: int,
-	smoke_frames:    int,
-	screenshot:      string,
-}
 
 sdl_error :: proc() -> string {
 	err := SDL.GetError()
@@ -36,156 +25,184 @@ sdl_error :: proc() -> string {
 	return string(err)
 }
 
-draw_panel :: proc(fb: ^ui.Framebuffer, x, y, w, h: int) {
-	ui.framebuffer_fill_rect(fb, x, y, w, h, 145, 154, 170, 255)
-	ui.framebuffer_fill_rect(fb, x + 2, y + 2, w - 4, h - 4, 24, 31, 44, 255)
+cstring_to_string :: proc(p: cstring) -> string {
+	if p == nil { return "" }
+	n := 0
+	ptr := ([^]u8)(p)
+	for ptr[n] != 0 { n += 1 }
+	return string(ptr[:n])
 }
 
-draw_dashboard :: proc(fb: ^ui.Framebuffer, state: ^preview_state) {
-	// Classic dark blue-grey palette, with warm amber/classic accents.
-	ui.framebuffer_clear(fb, 18, 24, 36, 255)
-
-	// Header.
-	ui.framebuffer_fill_rect(fb, 0, 0, CANVAS_WIDTH, 92, 39, 52, 76, 255)
-	ui.framebuffer_fill_rect(fb, 0, 90, CANVAS_WIDTH, 2, 220, 169, 74, 255)
-	ui.draw_text(fb, 36, 19, "MERCURIUS", 236, 241, 248, 255, 5.0)
-	ui.draw_text(fb, 300, 26, "ODIN MIGRATION PREVIEW", 220, 169, 74, 255, 2.0)
-	ui.draw_text(fb, 300, 52, engine.version_string(), 160, 174, 194, 255, 1.5)
-	ui.draw_text(fb, 780, 28, "F1 DETAILS", 180, 196, 218, 255, 1.5)
-
-	if !state.details {
-		draw_panel(fb, 36, 100, 888, 386)
-		ui.draw_text(fb, 58, 112, "VERIFIED PROGRESS", 235, 193, 96, 255, 2.0)
-		rows := [?]struct{title, detail: string}{
-			{"[DONE] M0  Oracle harness + 808-symbol inventory", "       deterministic .ftrace traces, canonical events/saves"},
-			{"[DONE] M1  Pinned Odin toolchain + SDL3 platform", "       CPU RGBA framebuffer, software renderer, input hooks"},
-			{"[DONE] M2  GDL lexer/parser/model + typed state", "       336 kernel properties, 321 tables, 174 lib files validated"},
-			{"[DONE] M3  Historical initialization parity", "       Full layers + exact side views parity on 77 modules"},
-			{"[DONE] M4  Command/action/task/plan framework", "       Typed codecs, rejection taxonomy, headless query API"},
-			{"[DONE] M5  Movement, occupancy, transport, terrain, ZOC", "       Oracle-parity movement, hazards, tasks, transport, fog"},
-			{"[DONE] M6  Combat and combat actions", "       Fire/detonate, capture, protection, model-1, combat tasks"},
-			{"[DONE] M7  Economy, construction, research, supply", "       Model-0/1 distribution, consumption, starvation, parity"},
-			{"[DONE] M8  Turn lifecycle, world simulation, unit fates", "       Environment, weather, people, fates, side addition, end"},
-			{"[DONE] M9  Plans, doctrines, events, scorekeepers, victory", "       Standing orders, doctrines, notices, scorekeepers"},
-			{"[DONE] M10 Per-side visibility, fog, view projection", "       See-chance/LOS/night/people/overwatch + fog canaries"},
-			{"[DONE] M11 Historical AI/mplayer parity and controls", "       Seeded AI full-state parity, fog/controls/resign/budgets"},
-			{"[DONE] M12 Persistence, replay, historical save compatibility", "       MRCSAVE v1, atomic path safety, .xcq import/export parity"},
-			{"[DONE] M13 Server-authoritative networking + headless server", "       Auth/session, rate/size guards, fog snapshots/deltas, reconnect"},
-			{"[DONE] M14 Design mode, authoring, and auxiliary tools", "       Paint/layer/feature/unit edits, map GDL roundtrip, GDL/IMF tools"},
-		}
-		y := 126
-		for row in rows {
-			ui.draw_text(fb, 58, y, row.title, 108, 214, 142, 255, 1.8)
-			ui.draw_text(fb, 58, y + 11, row.detail, 170, 184, 204, 255, 1.35)
-			y += 24
-		}
-
-		draw_panel(fb, 36, 494, 888, 56)
-		ui.draw_text(fb, 58, 501, "CROSS-PLATFORM GUARDRAIL", 235, 193, 96, 255, 1.8)
-		ui.draw_text(fb, 58, 517, "Core and UI use portable Odin core APIs + SDL3; no Linux-only APIs.", 200, 212, 228, 255, 1.4)
-		ui.draw_text(fb, 58, 532, "Windows packaging is deferred, but the code keeps Windows as a target.", 200, 212, 228, 255, 1.4)
-	} else {
-		draw_panel(fb, 36, 100, 888, 452)
-		ui.draw_text(fb, 58, 118, "VERIFICATION DETAILS", 235, 193, 96, 255, 2.0)
-		lines := []string{
-			"Oracle: untouched skelconq in out/mercurius/oracle/build",
-			"Checks: init golden, duel/combat trace determinism, .xcq fields",
-			"Inventory: 24 actions, 17 tasks, 6 plans, 321 tables, 336 props",
-			"Toolchain: Odin dev-2026-12 pinned by SHA-256",
-			"GDL: byte parser, nested comments, dice/fixed numbers, malformed diagnostics",
-			"Model: 174 lib modules resolve/model cleanly; generated .def tables checked",
-			"State/views: typed layers, ordered unit views, history, deterministic roundtrip",
-			"M4: 104 commands / 24 actions / 17 tasks / 6 plans classified + codecs",
-			"M5: oracle-parity movement, transport, ZOC, hazards, tasks, fog replay",
-			"M6: combat, fire/detonation, protection, capture, model-1, tasks",
-			"M7: economy/production/construction/research/supply, full-state parity",
-			"M8: turn lifecycle, environment, people, fates, side addition",
-			"M9: plans/standing orders, doctrines, notices, scorekeepers, setup",
-			"Platform: SDL3 software renderer verified on dummy video + Xvfb X11",
-			"UI: CPU RGBA framebuffer (960x600) letterboxed to resizable window",
-			"Deferred: Windows package smoke, real-desktop IME/DPI sign-off",
-			"M10: visibility matrix, LOS/night/people/overwatch, side projection",
-			"Fog canaries: hidden enemy/world/material/weather/event isolation",
-			"M11: mplayer AI parity, state serialization, fog/defense/resign controls",
-			"AI budgets: bounded search, role failover reserve, turn/action caps",
-			"M12: MRCSAVE v1 save/load/save, replay continuation, atomic paths",
-			"Legacy .xcq: compressed-table import + uncompressed export parity",
-			"M13: MRCNET13 auth/setup/command/snapshot/delta/reconnect server",
-			"Headless --server loopback: fog canaries, fuzz/rate/size/shutdown",
-			"M14: design/edit API, map GDL roundtrip, GDL/IMF inspect/convert",
-			"Design CLI/API: safe paths, malformed/property/fuzz/roundtrip tests",
-		}
-		y := 136
-		for line in lines {
-			ui.draw_text(fb, 58, y, line, 208, 217, 230, 255, 1.45)
-			y += 15
-		}
-		ui.draw_text(fb, 58, 530, "F1 / click: return to dashboard", 170, 184, 204, 255, 1.5)
+map_sdl_key :: proc(key: SDL.Keycode) -> ui.Key_Code {
+	switch key {
+	case SDL.K_ESCAPE: return .Escape
+	case SDL.K_RETURN, SDL.K_KP_ENTER: return .Enter
+	case SDL.K_BACKSPACE: return .Backspace
+	case SDL.K_DELETE: return .Delete
+	case SDL.K_TAB: return .Tab
+	case SDL.K_INSERT: return .Insert
+	case SDL.K_HOME: return .Home
+	case SDL.K_END: return .End
+	case SDL.K_PAGEUP, SDL.K_PAGEDOWN: return .PageUp if key == SDL.K_PAGEUP else .PageDown
+	case SDL.K_UP: return .Up
+	case SDL.K_DOWN: return .Down
+	case SDL.K_LEFT: return .Left
+	case SDL.K_RIGHT: return .Right
+	case SDL.K_F1: return .F1
+	case SDL.K_F2: return .F2
+	case SDL.K_F3: return .F3
+	case SDL.K_F4: return .F4
+	case SDL.K_F5: return .F5
+	case SDL.K_F6: return .F6
+	case SDL.K_F7: return .F7
+	case SDL.K_F8: return .F8
+	case SDL.K_F9: return .F9
+	case SDL.K_F10: return .F10
+	case SDL.K_F11: return .F11
+	case SDL.K_F12: return .F12
+	case SDL.K_PLUS: return .Plus
+	case SDL.K_MINUS: return .Minus
+	case SDL.K_EQUALS: return .Equal
+	case SDL.K_COMMA: return .Comma
+	case SDL.K_PERIOD: return .Period
+	case SDL.K_SLASH: return .Slash
+	case SDL.K_SEMICOLON: return .Semicolon
+	case SDL.K_APOSTROPHE: return .Quote
+	case SDL.K_LEFTBRACKET: return .LeftBracket
+	case SDL.K_RIGHTBRACKET: return .RightBracket
+	case SDL.K_0: return .Digit0
+	case SDL.K_1: return .Digit1
+	case SDL.K_2: return .Digit2
+	case SDL.K_3: return .Digit3
+	case SDL.K_4: return .Digit4
+	case SDL.K_5: return .Digit5
+	case SDL.K_6: return .Digit6
+	case SDL.K_7: return .Digit7
+	case SDL.K_8: return .Digit8
+	case SDL.K_9: return .Digit9
+	case SDL.K_A: return .A
+	case SDL.K_B: return .B
+	case SDL.K_C: return .C
+	case SDL.K_D: return .D
+	case SDL.K_E: return .E
+	case SDL.K_F: return .F
+	case SDL.K_G: return .G
+	case SDL.K_H: return .H
+	case SDL.K_I: return .I
+	case SDL.K_J: return .J
+	case SDL.K_K: return .K
+	case SDL.K_L: return .L
+	case SDL.K_M: return .M
+	case SDL.K_N: return .N
+	case SDL.K_O: return .O
+	case SDL.K_P: return .P
+	case SDL.K_Q: return .Q
+	case SDL.K_R: return .R
+	case SDL.K_S: return .S
+	case SDL.K_T: return .T
+	case SDL.K_U: return .U
+	case SDL.K_V: return .V
+	case SDL.K_W: return .W
+	case SDL.K_X: return .X
+	case SDL.K_Y: return .Y
+	case SDL.K_Z: return .Z
+	case SDL.K_SPACE: return .Space
 	}
-
-	// Footer.
-	ui.framebuffer_fill_rect(fb, 0, 566, CANVAS_WIDTH, 34, 27, 35, 49, 255)
-	ui.draw_text(fb, 36, 574, "Esc or close window: quit   |   F1: toggle details   |   M0-M14 preview build", 170, 184, 204, 255, 1.5)
+	return .Unknown
 }
 
-fit_destination :: proc(fb: ^ui.Framebuffer, window_w, window_h: c.int) -> SDL.FRect {
-	if window_w <= 0 || window_h <= 0 {
-		return SDL.FRect{x = 0, y = 0, w = f32(fb.width), h = f32(fb.height)}
-	}
-	scale_x := f32(window_w) / f32(fb.width)
-	scale_y := f32(window_h) / f32(fb.height)
-	scale := min(scale_x, scale_y)
-	w := f32(fb.width) * scale
-	h := f32(fb.height) * scale
-	return SDL.FRect{
-		x = (f32(window_w) - w) * 0.5,
-		y = (f32(window_h) - h) * 0.5,
-		w = w,
-		h = h,
-	}
+preview_usage :: proc() {
+	fmt.println("Mercurius native UI")
+	fmt.println("Usage: mercurius [--frames N] [--screenshot FILE.ppm] [--module NAME] [--load-save FILE] [--save-root DIR] [--version]")
 }
 
-usage :: proc() {
-	fmt.println("Mercurius progress preview")
-	fmt.println("Usage: mercurius [--frames N] [--screenshot FILE.ppm] [--version]")
+// Convert window mouse coordinates (logical points) to framebuffer logical
+// coordinates using pixel size / DPI scale and letterbox fit.
+window_mouse_to_canvas :: proc(
+	window: ^SDL.Window,
+	fb_w, fb_h: int,
+	x, y: f32,
+) -> (cx, cy: int, ok: bool) {
+	ww, wh: c.int = 0, 0
+	pw, ph: c.int = 0, 0
+	_ = SDL.GetWindowSize(window, &ww, &wh)
+	_ = SDL.GetWindowSizeInPixels(window, &pw, &ph)
+	if ww <= 0 || wh <= 0 || pw <= 0 || ph <= 0 {
+		// Fallback: assume 1:1 pixels.
+		return ui.ui_window_to_canvas(int(x), int(y), fb_w, fb_h, fb_w, fb_h)
+	}
+	px := int(x * f32(pw) / f32(ww))
+	py := int(y * f32(ph) / f32(wh))
+	return ui.ui_window_to_canvas(px, py, int(pw), int(ph), fb_w, fb_h)
 }
 
 main :: proc() {
-	state := preview_state{dirty = true}
+	lib_root := os.get_env("XCONQLIB", context.temp_allocator)
+	if len(lib_root) == 0 { lib_root = "lib" }
+	app, aerr := ui.ui_app_new(lib_root, ".")
+	if aerr != "" {
+		fmt.eprintf("UI init failed: %s\n", aerr)
+		os.exit(1)
+	}
+	defer ui.ui_app_destroy(&app)
+
+	smoke_frames := 0
+	screenshot := ""
+	module := ""
+	load_save := ""
+	save_root_set := false
 
 	for i := 1; i < len(os.args); i += 1 {
 		arg := os.args[i]
 		switch arg {
 		case "--frames":
-			if i + 1 >= len(os.args) {
-				fmt.eprintln("missing value for --frames")
-				os.exit(2)
-			}
+			if i + 1 >= len(os.args) { fmt.eprintln("missing --frames value"); os.exit(2) }
 			i += 1
 			value, ok := strconv.parse_int(os.args[i])
-			if !ok || value < 1 {
-				fmt.eprintf("bad --frames value: %s\n", os.args[i])
-				os.exit(2)
-			}
-			state.smoke_frames = value
+			if !ok || value < 1 { fmt.eprintf("bad --frames value: %s\n", os.args[i]); os.exit(2) }
+			smoke_frames = value
 		case "--screenshot":
-			if i + 1 >= len(os.args) {
-				fmt.eprintln("missing value for --screenshot")
-				os.exit(2)
-			}
+			if i + 1 >= len(os.args) { fmt.eprintln("missing --screenshot value"); os.exit(2) }
 			i += 1
-			state.screenshot = os.args[i]
+			screenshot = os.args[i]
+		case "--module":
+			if i + 1 >= len(os.args) { fmt.eprintln("missing --module value"); os.exit(2) }
+			i += 1
+			module = os.args[i]
+		case "--load-save":
+			if i + 1 >= len(os.args) { fmt.eprintln("missing --load-save value"); os.exit(2) }
+			i += 1
+			load_save = os.args[i]
+		case "--save-root":
+			if i + 1 >= len(os.args) { fmt.eprintln("missing --save-root value"); os.exit(2) }
+			i += 1
+			if len(app.save_root) > 0 { delete(app.save_root) }
+			app.save_root = strings.clone(os.args[i])
+			save_root_set = true
 		case "--version":
-			fmt.println(engine.version_string())
+			fmt.println("Mercurius native UI")
 			os.exit(0)
 		case "--help", "-h":
-			usage()
+			preview_usage()
 			os.exit(0)
 		case:
 			fmt.eprintf("unknown option: %s\n", arg)
-			usage()
+			preview_usage()
 			os.exit(2)
 		}
+	}
+	_ = save_root_set
+	if len(module) > 0 {
+		err := ui.setup_select(&app.setup, module)
+		if err == "" {
+			ui.app_reload_preview(&app)
+			_ = ui.app_start_game(&app, 12345)
+		} else {
+			fmt.eprintf("module select failed: %s\n", err)
+		}
+	}
+	if len(load_save) > 0 {
+		_ = ui.app_load_game_file(&app, load_save)
 	}
 
 	if !SDL.Init(SDL.INIT_VIDEO) {
@@ -195,10 +212,10 @@ main :: proc() {
 	defer SDL.Quit()
 
 	window := SDL.CreateWindow(
-		cstring("Mercurius - M14 preview"),
+		cstring("Mercurius - Xconq"),
 		CANVAS_WIDTH,
 		CANVAS_HEIGHT,
-		SDL.WINDOW_RESIZABLE,
+		SDL.WINDOW_RESIZABLE | SDL.WINDOW_HIGH_PIXEL_DENSITY,
 	)
 	if window == nil {
 		fmt.eprintf("SDL_CreateWindow failed: %s\n", sdl_error())
@@ -213,13 +230,7 @@ main :: proc() {
 	}
 	defer SDL.DestroyRenderer(renderer)
 
-	texture := SDL.CreateTexture(
-		renderer,
-		.RGBA32,
-		.STREAMING,
-		CANVAS_WIDTH,
-		CANVAS_HEIGHT,
-	)
+	texture := SDL.CreateTexture(renderer, .RGBA32, .STREAMING, CANVAS_WIDTH, CANVAS_HEIGHT)
 	if texture == nil {
 		fmt.eprintf("SDL_CreateTexture failed: %s\n", sdl_error())
 		os.exit(1)
@@ -238,6 +249,10 @@ main :: proc() {
 
 	quit := false
 	failed := false
+	clicks := 0
+	preview_keys := 0
+	preview_texts := 0
+	screenshot_written := false
 	for !quit {
 		event: SDL.Event
 		for SDL.PollEvent(&event) {
@@ -245,47 +260,98 @@ main :: proc() {
 			case .QUIT:
 				quit = true
 			case .KEY_DOWN:
-				state.keys += 1
-				if event.key.key == SDL.K_ESCAPE {
-					quit = true
-				} else if event.key.key == SDL.K_F1 {
-					state.details = !state.details
-					state.dirty = true
+				preview_keys += 1
+				key := map_sdl_key(event.key.key)
+				mod := transmute(u16)event.key.mod
+				ctrl := (mod & transmute(u16)SDL.KMOD_CTRL) != 0
+				shift := (mod & transmute(u16)SDL.KMOD_SHIFT) != 0
+				alt := (mod & transmute(u16)SDL.KMOD_ALT) != 0
+				if ctrl && event.key.key == SDL.K_V {
+					ptr := SDL.GetClipboardText()
+					if ptr != nil {
+						clip := cstring_to_string(cstring(ptr))
+						SDL.free(rawptr(ptr))
+						_ = ui.app_handle_event(&app, ui.ui_event_text(clip))
+						preview_texts += 1
+					}
+					continue
+				}
+				ev := ui.ui_event_key_down(key, ctrl, shift, alt)
+				ev.repeat = event.key.repeat
+				_ = ui.app_handle_event(&app, ev)
+				if app.quit_requested { quit = true }
+			case .MOUSE_MOTION:
+				cx, cy, ok := window_mouse_to_canvas(window, fb.width, fb.height, event.motion.x, event.motion.y)
+				if ok {
+					_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Move, x = cx, y = cy})
+				} else {
+					_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Leave, x = -10000, y = -10000})
 				}
 			case .MOUSE_BUTTON_DOWN:
-				state.clicks += 1
-				state.details = !state.details
-				state.dirty = true
-			case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_RESIZED:
-				state.dirty = true
+				clicks += 1
+				cx, cy, ok := window_mouse_to_canvas(window, fb.width, fb.height, event.button.x, event.button.y)
+				if ok {
+					_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Down, x = cx, y = cy, button = u8(event.button.button)})
+				}
+				if app.quit_requested { quit = true }
+			case .MOUSE_BUTTON_UP:
+				cx, cy, ok := window_mouse_to_canvas(window, fb.width, fb.height, event.button.x, event.button.y)
+				if ok {
+					_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Up, x = cx, y = cy, button = u8(event.button.button)})
+				} else {
+					_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Up, x = -10000, y = -10000})
+				}
+			case .MOUSE_WHEEL:
+				// Use accumulated integer wheel ticks when available; fallback to sign.
+				ticks := int(event.wheel.integer_y)
+				if ticks == 0 {
+					if event.wheel.y > 0 { ticks = 1 } else if event.wheel.y < 0 { ticks = -1 }
+				}
+				cx, cy, ok := window_mouse_to_canvas(window, fb.width, fb.height, event.wheel.mouse_x, event.wheel.mouse_y)
+				if !ok { cx = fb.width / 2; cy = fb.height / 2 }
+				_ = ui.app_handle_event(&app, ui.ui_event_wheel(cx, cy, ticks))
+			case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_RESIZED,
+			     .WINDOW_DISPLAY_SCALE_CHANGED, .WINDOW_DISPLAY_CHANGED:
+				_ = ui.app_handle_event(&app, ui.Event{kind = .Dpi_Changed})
+			case .WINDOW_FOCUS_GAINED, .WINDOW_FOCUS_LOST:
+				_ = ui.app_handle_event(&app, ui.Event{kind = .Focus})
+			case .WINDOW_MOUSE_LEAVE:
+				_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Leave, x = -10000, y = -10000})
 			case .TEXT_INPUT:
-				state.text_events += 1
+				txt := cstring_to_string(event.text.text)
+				preview_texts += 1
+				if len(txt) > 0 {
+					_ = ui.app_handle_event(&app, ui.ui_event_text(txt))
+				}
+			case .TEXT_EDITING:
+				// Composition text is committed by SDL via TEXT_INPUT; retain a
+				// deterministic event counter so IME paths are smoke-testable.
+				preview_texts += 1
+			case .TEXT_EDITING_CANDIDATES:
+				// IME candidate updates are handled by the platform input method.
 			}
 		}
 
-		if state.dirty || state.smoke_frames > 0 {
-			draw_dashboard(&fb, &state)
-			if state.screenshot != "" && state.rendered_frames == 0 {
-				if serr := ui.framebuffer_write_ppm(&fb, state.screenshot); serr != "" {
+		if app.dirty || smoke_frames > 0 {
+			ui.ui_app_draw(&app, &fb)
+			if screenshot != "" && !screenshot_written {
+				if serr := ui.framebuffer_write_ppm(&fb, screenshot); serr != "" {
 					fmt.eprintf("screenshot failed: %s\n", serr)
-					state.screenshot = ""
+					screenshot = ""
 				}
+				screenshot_written = true
 			}
-			if !SDL.UpdateTexture(
-				texture,
-				nil,
-				raw_data(fb.pixels),
-				c.int(fb.width * 4),
-			) {
+			if !SDL.UpdateTexture(texture, nil, raw_data(fb.pixels), c.int(fb.width * 4)) {
 				fmt.eprintf("SDL_UpdateTexture failed: %s\n", sdl_error())
 				failed = true
 				break
 			}
 			_ = SDL.SetRenderDrawColor(renderer, 8, 10, 14, 255)
 			_ = SDL.RenderClear(renderer)
-			w, h: c.int
-			_ = SDL.GetWindowSizeInPixels(window, &w, &h)
-			dst := fit_destination(&fb, w, h)
+			pw, ph: c.int = 0, 0
+			_ = SDL.GetWindowSizeInPixels(window, &pw, &ph)
+			fit := ui.ui_fit_rect(int(pw), int(ph), fb.width, fb.height)
+			dst := SDL.FRect{x = f32(fit.x), y = f32(fit.y), w = f32(fit.w), h = f32(fit.h)}
 			if !SDL.RenderTexture(renderer, texture, nil, &dst) {
 				fmt.eprintf("SDL_RenderTexture failed: %s\n", sdl_error())
 				failed = true
@@ -296,22 +362,20 @@ main :: proc() {
 				failed = true
 				break
 			}
-			state.rendered_frames += 1
-			state.dirty = false
-			if state.smoke_frames > 0 && state.rendered_frames >= state.smoke_frames {
+			if smoke_frames > 0 && app.render_frames >= smoke_frames {
 				quit = true
 			}
 		}
+		if app.quit_requested { quit = true }
 		SDL.Delay(16)
 	}
 
-	if failed {
-		os.exit(1)
-	}
-	w, h: c.int
-	_ = SDL.GetWindowSizeInPixels(window, &w, &h)
+	if failed { os.exit(1) }
+	ww, wh: c.int = 0, 0
+	_ = SDL.GetWindowSizeInPixels(window, &ww, &wh)
 	fmt.printf(
-		"Mercurius preview OK frames=%d window=%dx%d details=%v keys=%d clicks=%d text_events=%d\n",
-		state.rendered_frames, w, h, state.details, state.keys, state.clicks, state.text_events,
+		"Mercurius preview OK frames=%d window=%dx%d details=%v keys=%d clicks=%d text_events=%d screen=%s\n",
+		app.render_frames, ww, wh, app.dialog != .None, preview_keys, clicks, preview_texts,
+		app.screen == .Game ? "game" : "setup",
 	)
 }

@@ -17,7 +17,7 @@ mercurius/
   trace/       `.ftrace` parser with malformed-input rejection
   ui/          CPU RGBA framebuffer (no window/GPU dependency)
   spikes/sdl3/ M1 SDL3 window/software-renderer/input/clipboard spike
-  preview/     Launchable progress-preview GUI (CPU framebuffer + SDL3)
+  preview/     Native UI shell (CPU framebuffer + SDL3)
   tools/       Development-time definition generator (`gen_defs`)
   tests/       Fixtures, traces, reviewed goldens
   scripts/     Reproducible build/test/oracle/package/portability helpers
@@ -38,14 +38,15 @@ mercurius/scripts/gen-defs.sh            # regenerate/check generated kernel def
 mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ```
 
-## Launch the progress preview
+## Launch the native UI
 
 ```sh
 ./out/Xconq-mercurius.AppImage
 ```
 
-The AppImage opens the Mercurius M14 progress-preview window (Esc/close quits, F1 toggles
-details). `--cli` dispatches the bundled headless CLI:
+The AppImage opens the Mercurius M15 responsive new-game setup UI (Esc closes
+dialogs/clears selection or quits; F1 opens help; pass `--module duel` to launch
+a game directly). `--cli` dispatches the bundled headless CLI:
 
 ```sh
 ./out/Xconq-mercurius.AppImage --cli version
@@ -74,6 +75,8 @@ out/mercurius/bin/xconq load-state FILE [--dump-full] [--dump-units] [--side-pro
 out/mercurius/bin/xconq import-xcq historical_file.xcq [--dump-full] [--side-projection SIDE] [--save-root DIR]
 out/mercurius/bin/xconq export-xcq --module duel --out FILE [--load-save FILE] [--save-root DIR]
 out/mercurius/bin/xconq design-edit (--module M | --game FILE | --load-save FILE) [--script FILE] [--eval FORM] [--import-map FILE] [--export-map FILE] [--save-out FILE] [--save-root DIR] [--dump-full]
+out/mercurius/bin/xconq ui-script [--lib DIR] [--save-root DIR] [--script FILE | --eval LINE]
+out/mercurius/bin/xconq ui-snapshot [--lib DIR] --module NAME --out FILE.ppm [--size WxH] [--start] [--menu ACTION ...]
 out/mercurius/bin/xconq gdl-inspect FILE [--canonical] [--out FILE] [--root DIR]
 out/mercurius/bin/xconq imf-inspect FILE [--canonical] [--out FILE] [--root DIR]
 out/mercurius/bin/xconq imf-convert FILE [--out FILE] [--root DIR]
@@ -120,6 +123,20 @@ fields (`elapsed-real-time`, `zz-run-serial-number`, `run-serial-number`,
 concatenated-token quirks. Historical oracle reload additionally refreshes some
 view dates, default players, and log-start/restart events; native `.xcq`
 export/reimport is exact.
+
+## Native UI, assets, and snapshots
+
+The native UI runs on the CPU RGBA framebuffer with an SDL3 presentation/input
+shell. It includes the responsive new-game setup ledger (selectable GDL genre
+categories, genre tags, unfinished-game toggle, variants/world size, complete
+module side lists with flags/emblems, random Add Side, clipped classic preview),
+a classic top-down map renderer using IMF/GIF assets with fog/overlay options,
+menus/shortcuts/dialogs, side/unit/notice panels, selection/movement/combat/
+action flows, save/load dialogs, command prompt, and an optional isometric
+billboard view (upright classic sprites; classic top-down remains default).
+`ui-script` drives deterministic headless UI events/actions and `ui-snapshot`
+writes reviewed PPM screenshots; the same UI controller is used by the SDL3
+shell. `mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes.
 
 ## Design/authoring API and GDL/IMF tools
 

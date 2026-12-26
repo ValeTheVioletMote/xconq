@@ -403,13 +403,58 @@ Branch: `mercurius`
 - **Real-display/interactive validation:** headless dummy and Xvfb paths pass;
   real-desktop IME composition, DPI scaling, and manual visual sign-off still
   remain.
-- **UI/game asset rendering parity:** not started (M15); preview currently shows
-  milestone progress rather than the playable map.
+- **UI/game asset rendering parity:** implemented in M15 (native setup/game UI,
+  classic IMF/GIF asset rendering, menus/dialogs/panels/input and snapshots);
+  physical desktop manual sign-off and Windows packaging remain release-gate
+  follow-ups.
+
+- **M15 — Native UI migration and visual/UX parity:**
+  - Added bounded historical IMF/GIF asset pipeline (`ui/gif.odin`,
+    `ui/image.odin`, `ui/assets.odin`): GIF87a/89a LZW/global/local palettes/
+    transparency/interlace decoding, IMF inline palette/mono/mask/file forms,
+    std atlas offsets, historical first-row transparency masking, opaque-icon
+    trimming, deterministic LRU image/GIF caches, coverage validation, and
+    malformed-input rejection. All shipped indexed assets validate cleanly.
+  - Added the native CPU-framebuffer UI and SDL3 shell (`ui/app.odin`,
+    `ui/setup_screen.odin`, `ui/game_screen.odin`, `ui/map_render.odin`,
+    `preview/main.odin`): responsive setup/new-game ledger with selectable GDL
+    genre categories, visible genre tags, unfinished-game toggle, variants and
+    world-size controls, complete module side/player list with flag icons and
+    flags, side identity select list, random Add Side, clipped classic preview,
+    and configured runtime start.
+  - Added playable game screen with classic top-down terrain/unit rendering
+    from original assets, fog/visibility projection, grid/coordinates/power/
+    coverage/elevations/lighting/people/control/temperature/winds/clouds/unit/
+    feature/meridian/AI overlays, unit selection/movement/attack targeting,
+    legal action list, plan/design controls, side/score/research/notice panels,
+    classic menus/shortcuts, help/about/scores/research/find/save/open/chat/
+    command dialogs, safe-path save/load, and status/notification presentation.
+    Added optional isometric billboard presentation (upright classic sprites,
+    classic top-down default) with pan/zoom/click mapping.
+  - Added logical input/window mapping (`ui/input.odin`) with letterbox DPI
+    coordinate conversion, UTF-8 text input/backspace, clipboard paste, IME
+    text-edit event handling, focus/DPI resize handling, and verified clipping
+    via a clipped Canvas API (`ui/canvas.odin`).
+  - Added deterministic headless UI driver commands `ui-script`/`ui-snapshot`,
+    reviewed golden UI flow output and setup/game/dialog/isometric PPM hashes,
+    leak-checked UI/engine tests covering catalog/setup ledger, random Add Side,
+    variants/world overrides, configured side roles, asset decoding/cache,
+    clipping/responsive layouts, input/DPI edge cases, mouse hot regions/menu/
+    dialog clicks, action/move/save/load flows, plan/design flows, and
+    isometric/classic rendering distinction.
+  - Updated AppImage packaging/smoke for setup and game UI launch from the
+    packed artifact plus headless UI script/snapshot smoke; Windows packaging
+    remains deferred, and M16 corpus/release validation is next.
+  - Manual visual review/sign-off notes: see `mercurius/M15-UI-REVIEW.md`
+    (setup 960x600/640x480, duel game map with fog/grid/coordinates, scores
+    dialog, isometric view; classic assets/palette preserved; desktop IME/DPI
+    physical checks and Windows package smoke remain M16 release-gate items).
 
 ## Next chunk
 
-Begin M15 native UI migration and visual/UX parity: map renderer/assets/IMF/GIF
-support, menus, cursors, movement/combat/action presentation, side panels,
-save/load dialogs, setup flow, notifications, keyboard/mouse/DPI/IME behavior,
-and the mandatory setup/module ledger requirements, keeping all legality and
-queries in the headless API.
+Begin M16 full corpus playthrough parity, performance, and release gate:
+extend traces from initialization to scripted playthroughs across all
+`lib/game.dir` modules and `test/*.g`; close residual mismatches; update
+`PARITY.md` per-capability evidence; record performance/memory/frame budgets on
+weak machines; verify Linux/Windows packages/assets/licenses/launch smoke and
+remaining manual UI/network/platform checks.

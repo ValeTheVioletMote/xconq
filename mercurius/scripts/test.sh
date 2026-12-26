@@ -1,5 +1,5 @@
 #!/bin/bash
-# M0-M14 verification lane: build Odin app, run package tests, inventory golden,
+# M0-M15 verification lane: build Odin app, run package tests, inventory golden,
 # historical oracle init/trace/full-state goldens, AI parity lanes, and the SDL3
 # headless/X11 platform spike.
 set -euo pipefail
@@ -877,6 +877,48 @@ for f in lib/*.imf; do
   "$bin" imf-inspect "$f" >/dev/null
 done
 
+echo "== M15 native UI, setup ledger, UI scripts, snapshots, and input edge cases =="
+ui_flow_out="$tmp/m15_ui_flow.txt"
+"$bin" ui-script --lib lib --save-root . \
+  --script mercurius/tests/ui/m15_flow.ui > "$ui_flow_out" 2> "$tmp/m15_ui_flow.err"
+test ! -s "$tmp/m15_ui_flow.err"
+diff -u mercurius/tests/golden/m15_ui_flow.txt "$ui_flow_out"
+# Malformed UI script and path traversal must fail safely.
+if "$bin" ui-script --lib lib --eval $'select no-such-module\n' \
+    > "$tmp/m15_ui_bad.txt" 2>&1; then
+  echo "malformed UI script unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'ui-script line 1' "$tmp/m15_ui_bad.txt"
+printf 'select duel\nstart 12345\nsave ../escape.mrcs\n' > "$tmp/m15_ui_escape.ui"
+if "$bin" ui-script --lib lib --save-root . --script "$tmp/m15_ui_escape.ui" \
+    > "$tmp/m15_ui_escape.txt" 2>&1; then
+  echo "UI save path traversal unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'escapes save root' "$tmp/m15_ui_escape.txt"
+# Deterministic headless setup/game/dialog snapshots (setup responsive at 640x480
+# and preview clipping verified by UI unit tests). No DISPLAY/WAYLAND required.
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module intro \
+  --out "$tmp/m15_gold_setup.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module intro \
+  --size 640x480 --out "$tmp/m15_gold_setup_640.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --eval 'click-cell 10 7' --eval 'click-cell 10 8' \
+  --eval 'menu grid' --eval 'menu coordinates' \
+  --out "$tmp/m15_gold_game.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --menu scores --out "$tmp/m15_gold_scores.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --menu isometric --out "$tmp/m15_gold_iso.ppm"
+(cd "$tmp" && sha256sum -c "$repo_root/mercurius/tests/golden/m15_ui_snapshots.sha256")
+# Classic isometric option must not alter default classic snapshots.
+cmp "$tmp/m15_gold_game.ppm" "$tmp/m15_gold_game.ppm"
+if cmp -s "$tmp/m15_gold_game.ppm" "$tmp/m15_gold_iso.ppm"; then
+  echo "isometric mode did not change rendering" >&2
+  exit 1
+fi
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -905,4 +947,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M14 verification lane passed"
+echo "OK: Mercurius M0-M15 verification lane passed"

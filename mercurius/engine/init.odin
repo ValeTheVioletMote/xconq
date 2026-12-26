@@ -1729,7 +1729,8 @@ init_eval_val :: proc(st: ^Init_State, v: I_Val) -> I_Val {
 			head_is_sym = true
 		}
 		if head_is_sym {
-			_, bound := init_env_get(st, head_sym)
+			bound_val, bound := init_env_get(st, head_sym)
+			ival_destroy(&bound_val)
 			if !bound {
 				switch head_sym {
 				case "quote":
@@ -2297,7 +2298,9 @@ init_set_global_or_env :: proc(st: ^Init_State, name: string, val: I_Val) {
 		st.globals.lisps[name] = lv
 		return
 	}
-	if _, bound := init_env_get(st, name); bound {
+	bound_val, bound := init_env_get(st, name)
+	ival_destroy(&bound_val)
+	if bound {
 		init_env_bind(st, name, lv)
 		return
 	}
@@ -3444,17 +3447,15 @@ init_gen_name :: proc(st: ^Init_State, nonterm: I_Val, rules: []I_Val, depth: in
 				return
 			}
 		}
-		if _, bound := init_env_get(st, nonterm.text); bound {
-			if b, ok := init_env_get(st, nonterm.text); ok {
-				if b.kind == .Namer {
-					s := init_namer_matches(st, b.text, depth)
-					strings.write_string(out, s)
-					if len(s) > 0 { delete(s) }
-					ival_destroy(&b)
-					return
-				}
+		if b, bound := init_env_get(st, nonterm.text); bound {
+			if b.kind == .Namer {
+				s := init_namer_matches(st, b.text, depth)
+				strings.write_string(out, s)
+				if len(s) > 0 { delete(s) }
 				ival_destroy(&b)
+				return
 			}
+			ival_destroy(&b)
 		}
 		strings.write_string(out, nonterm.text)
 	} else if nonterm.kind == .Text {

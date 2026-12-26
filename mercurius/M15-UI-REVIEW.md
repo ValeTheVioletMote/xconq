@@ -1,0 +1,50 @@
+# M15 Native UI visual/interaction review notes
+
+Date: 2026-12-26
+Branch: `mercurius`
+
+## Reviewed artifacts
+
+- Setup screen at 960x600 and responsive 640x480:
+  `out/mercurius/tmp/m15_gold_setup.ppm`,
+  `out/mercurius/tmp/m15_gold_setup_640.ppm`.
+- Classic top-down duel game screen after select/move with grid and coordinates:
+  `out/mercurius/tmp/m15_gold_game.ppm`.
+- Scores data dialog: `out/mercurius/tmp/m15_gold_scores.ppm`.
+- Optional isometric billboard view: `out/mercurius/tmp/m15_gold_iso.ppm`.
+- Golden hashes: `mercurius/tests/golden/m15_ui_snapshots.sha256`.
+- Scripted setup/action/save/load flow:
+  `mercurius/tests/ui/m15_flow.ui` and
+  `mercurius/tests/golden/m15_ui_flow.txt`.
+
+## Visual checklist
+
+- Classic dark blue-grey/amber palette and original IMF/GIF terrain, unit,
+  flag and preview assets are used; all unknown/malformed assets fall back
+  safely without blacking out the map.
+- Setup search, category selector, genre tags, unfinished toggle, clipped
+  preview, variants/world-size controls, complete side/player rows with flags,
+  side-identity list, random Add Side, remove/exchange/role/advantage controls
+  and Start Game fit within the canvas at 960x600 and 640x480; preview content
+  is clipped to its panel.
+- Game screen shows menu bar, clipped map viewport, fog/visibility, selection
+  outline, side/selected-unit/actions/sides/notices panels, and status/footer.
+- Dialogs dim the scene and keep controls inside their panel.
+- Isometric mode uses diamond terrain tiles and upright (unskewed) billboard
+  unit sprites; classic top-down remains the default and its snapshots are
+  unchanged.
+
+## Interaction/input checklist
+
+- Mouse clicks dispatch through rendered hot regions for setup controls,
+  menus/popups, dialogs, map units/cells, actions and End Turn.
+- Keyboard shortcuts cover zoom/grid/coordinates/help/save/open/quit and
+  setup navigation; text fields handle UTF-8 input, backspace/delete, IME
+  edit/commit events and clipboard paste.
+- DPI/pixel-size and letterbox mapping are covered by tests; out-of-bounds
+  points are rejected.
+- Save/open use the shared safe-root/atomic path helpers; traversal fails
+  cleanly.
+- Linux AppImage launch/game/headless UI smoke is automated. Physical desktop
+  manual IME/DPI review and Windows package smoke remain explicitly tracked
+  for the M16 release gate (Windows packaging remains deferred).

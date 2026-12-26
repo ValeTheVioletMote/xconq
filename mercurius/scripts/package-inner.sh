@@ -100,7 +100,7 @@ cat > "$appdir/xconq-mercurius.desktop" <<'DESKTOP_EOF'
 Type=Application
 Version=1.0
 Name=Xconq Mercurius
-Comment=Native Odin migration preview for classic Xconq/remaster
+Comment=Native Odin implementation of classic Xconq/remaster
 Exec=mercurius
 Icon=xconq-mercurius
 Terminal=false
@@ -112,7 +112,7 @@ cat > "$appdir/usr/share/metainfo/xconq-mercurius.appdata.xml" <<'APPDATA_EOF'
 <component type="desktop-application">
   <id>xconq-mercurius.desktop</id>
   <name>Xconq Mercurius</name>
-  <summary>Odin migration preview for classic Xconq/remaster</summary>
+  <summary>Native Odin implementation of classic Xconq/remaster</summary>
   <description>
     <p>Progress preview for the native Odin Mercurius implementation.
     This build demonstrates the pinned Odin toolchain, SDL3/software
@@ -120,8 +120,9 @@ cat > "$appdir/usr/share/metainfo/xconq-mercurius.appdata.xml" <<'APPDATA_EOF'
     oracle-parity movement/transport/ZOC rules, combat, economy/production/
     construction/research/supply, turn lifecycle/world simulation, plans,
     doctrines, scorekeepers, persistence/historical save compatibility, and
-    authoritative headless server networking, and design/authoring/GDL/IMF
-    tools are implemented.</p>
+    authoritative headless server networking, design/authoring/GDL/IMF tools,
+    and the native CPU-framebuffer UI (setup ledger, map renderer, menus,
+    snapshots, input/DPI/IME paths) are implemented.</p>
   </description>
   <launchable type="desktop-id">xconq-mercurius.desktop</launchable>
 </component>
@@ -169,6 +170,21 @@ mkdir -p "$packed_extract"
 SDL_VIDEODRIVER=dummy timeout -k 1 15 \
   "$packed_extract/squashfs-root/AppRun" --frames 1 \
   --screenshot /tmp/mercurius-packed-extract-smoke.ppm | grep -q 'Mercurius preview OK'
+SDL_VIDEODRIVER=dummy timeout -k 1 15 \
+  "$packed_extract/squashfs-root/AppRun" --module duel --frames 1 \
+  --screenshot /tmp/mercurius-packed-extract-game.ppm | tee /tmp/mercurius-packed-extract-game.txt \
+  | grep -q 'screen=game'
+test -s /tmp/mercurius-packed-extract-game.ppm
+# M15 headless UI script/snapshot smoke from extracted AppImage (XCONQLIB set by AppRun).
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli ui-script --save-root . \
+  --eval $'select duel\nstart 12345\nclick-cell 10 7\nclick-cell 10 8\ndump' \
+  > /tmp/mercurius-packed-ui-script.txt 2>&1
+grep -q 'action-done' /tmp/mercurius-packed-ui-script.txt
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli ui-snapshot --module intro \
+  --out /tmp/mercurius-packed-ui-setup.ppm
+test -s /tmp/mercurius-packed-ui-setup.ppm
 
 # M13 headless server/client loopback smoke from the extracted AppImage.
 net_log=/tmp/mercurius-packed-net.log

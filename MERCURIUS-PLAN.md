@@ -350,7 +350,7 @@ alive before rules grow sideways.
 - **Exit:** functional design/authoring/tool parity for the inventoried surface.
 
 ### M15 — Native UI migration and visual/UX parity
-- **Status:** `[ ]` **Depends:** M4–M6, M10, M14 (incremental UI work may run in parallel after M4)
+- **Status:** `[x]` **Depends:** M4–M6, M10, M14 (incremental UI work may run in parallel after M4)
 - **Work:** Build the native UI on the pinned platform backend and CPU
   framebuffer: map renderer/assets/IMF/GIF support, menus, cursors, movement/
   combat/action presentation, side panels, save/load dialogs, setup flow,

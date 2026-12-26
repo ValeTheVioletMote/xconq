@@ -677,6 +677,7 @@ econ_ai_pick_side_research_goal :: proc(st: ^Init_State, side_slot: int) {
 		return
 	}
 	ng := init_globals_get_lisp(st, "ai-initial-research-goals")
+	defer ival_destroy(&ng)
 	if ng.kind != .Nil {
 		chosen := -1
 		if ng.kind == .List {
