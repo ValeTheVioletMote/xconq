@@ -531,6 +531,7 @@ m15_app_game_input_menus_actions_save_load_and_dialog :: proc(t: ^testing.T) {
 	app_open_dialog(&app, .SaveAs, "Save", "", save_path, "")
 	testing.expect_value(t, app.dialog, .SaveAs)
 	app_dialog_confirm(&app)
+	if app.dialog == .Confirm { app_dialog_confirm(&app) }
 	testing.expect_value(t, app.dialog, .None)
 	testing.expect(t, os.exists(save_path))
 	turn_saved := engine.init_globals_get_int(&app.game.rt.st, "turn")

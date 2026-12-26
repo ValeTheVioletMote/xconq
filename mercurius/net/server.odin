@@ -2,6 +2,7 @@ package mnet
 
 import "core:fmt"
 import "core:net"
+import "base:runtime"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -101,6 +102,7 @@ Server :: struct {
 	host_claimed:         bool,
 	requests_handled:     int,
 	secret:               string,
+	chat_log:             [dynamic]string,
 }
 
 net_clone_bytes :: proc(src: []u8) -> []u8 {
@@ -168,6 +170,8 @@ server_new :: proc(rt: ^engine.Runtime, cfg: Server_Config) -> Server {
 	if s.cfg.max_clients <= 0 { s.cfg.max_clients = 16 }
 	if s.cfg.max_sessions <= 0 { s.cfg.max_sessions = 128 }
 	if s.cfg.rate_window_ms <= 0 { s.cfg.rate_window_ms = 1000 }
+	s.cfg.auth_token = strings.clone(cfg.auth_token)
+	s.cfg.host_token = strings.clone(cfg.host_token)
 	secret_src := fmt.aprintf("%s|%s|mercurius-m13", cfg.auth_token, cfg.host_token)
 	s.secret = secret_src
 	return s
@@ -198,6 +202,10 @@ server_destroy :: proc(srv: ^Server) {
 	}
 	delete(srv.snapshots)
 	delete(srv.conns)
+	for &line in srv.chat_log { if len(line) > 0 { delete(line) } }
+	delete(srv.chat_log)
+	if len(srv.cfg.auth_token) > 0 { delete(srv.cfg.auth_token) }
+	if len(srv.cfg.host_token) > 0 { delete(srv.cfg.host_token) }
 	if len(srv.secret) > 0 { delete(srv.secret) }
 	srv^ = {}
 }
@@ -304,6 +312,7 @@ server_side_list_text :: proc(srv: ^Server) -> string {
 	defer engine.runtime_net_side_list_destroy(rows)
 	b := strings.builder_make()
 	defer strings.builder_destroy(&b)
+	fmt.sbprintf(&b, "started=%v turn=%d version=%d\n", srv.started, engine.runtime_net_turn(srv.rt), srv.state_version)
 	for row in rows {
 		fmt.sbprintf(&b, "side %d name=%s player=%d display=%s ai=%s ingame=%v active=%v autofinish=%v finished=%v priority=%d\n",
 			row.id, row.name, row.player_id, row.display_name, row.ai_type,
@@ -845,7 +854,31 @@ server_handle_ping :: proc(srv: ^Server, frame: ^Net_Frame) -> (Net_Op, []u8, bo
 	rep.status = .Ok
 	rep.message = strings.clone("")
 	rep.nonce = req.nonce
-	rep.text = strings.clone(req.text)
+	if strings.has_prefix(req.text, "__chat__:") {
+		msg := strings.trim_space(req.text[len("__chat__:"):])
+		if len(msg) > 512 { msg = msg[:512] }
+		if len(msg) > 0 {
+			line := fmt.aprintf("%s: %s", srv.sessions[sidx].display_name, msg)
+			if len(srv.chat_log) >= 64 {
+				delete(srv.chat_log[0])
+				ordered_remove(&srv.chat_log, 0)
+			}
+			append(&srv.chat_log, line)
+			rep.text = strings.clone(line)
+		} else {
+			rep.text = strings.clone("")
+		}
+	} else if req.text == "__chatlog__" {
+		b := strings.builder_make()
+		defer strings.builder_destroy(&b)
+		for line, i in srv.chat_log {
+			if i > 0 { strings.write_byte(&b, '\n') }
+			strings.write_string(&b, line)
+		}
+		rep.text = strings.clone(strings.to_string(b))
+	} else {
+		rep.text = strings.clone(req.text)
+	}
 	rep.state_version = srv.state_version
 	payload := net_encode_pong(rep)
 	net_pong_destroy(&rep)
@@ -1124,4 +1157,128 @@ server_run :: proc(rt: ^engine.Runtime, cfg_in: Server_Config) -> (int, string) 
 	fmt.printf("MRCNET server shutdown requests=%d sessions=%d\n",
 		srv.requests_handled, len(srv.sessions))
 	return 0, ""
+}
+
+
+// ---- In-process async host API for native UI/lobby and loopback tests ----
+
+Server_Handle :: struct {
+	srv:        ^Server,
+	listener:   net.TCP_Socket,
+	thread:     ^thread.Thread,
+	bound_port: int,
+}
+
+server_async_accept_proc :: proc(data: rawptr) {
+	h := (^Server_Handle)(data)
+	if h == nil || h.srv == nil { return }
+	srv := h.srv
+	for sync.atomic_load(&srv.stop) == 0 {
+		client, _remote, err := net.accept_tcp(h.listener)
+		if err != nil {
+			if err == .Would_Block || err == .Interrupted {
+				time.sleep(5 * time.Millisecond)
+				continue
+			}
+			if sync.atomic_load(&srv.stop) != 0 { break }
+			time.sleep(5 * time.Millisecond)
+			continue
+		}
+		net_set_socket_timeouts(client, 100, 5000)
+		active := sync.atomic_load(&srv.active_clients)
+		if active >= u32(srv.cfg.max_clients) {
+			msg := strings.clone("server client limit reached")
+			pl := net_encode_error(Net_Error{status = .Conflict, message = msg})
+			delete(msg)
+			_ = net_send_frame(client, .Error, 0, pl)
+			delete(pl)
+			net.close(client)
+			continue
+		}
+		job := new(Server_Conn)
+		job.srv = srv
+		job.sock = client
+		sync.atomic_add(&srv.active_clients, u32(1))
+		t := thread.create_and_start_with_data(job, server_worker_proc, nil, .Normal, false, "mercurius-net")
+		if t == nil {
+			sync.atomic_sub(&srv.active_clients, u32(1))
+			net.close(client)
+			free(job)
+			continue
+		}
+		job.thread = t
+		sync.mutex_lock(&srv.mutex)
+		append(&srv.conns, job)
+		sync.mutex_unlock(&srv.mutex)
+	}
+	sync.atomic_store(&srv.stop, u32(1))
+	net.close(h.listener)
+	for i := 0; i < len(srv.conns); i += 1 {
+		if srv.conns[i].thread != nil {
+			thread.destroy(srv.conns[i].thread)
+		}
+		free(srv.conns[i])
+	}
+	clear(&srv.conns)
+}
+
+server_start_async :: proc(rt: ^engine.Runtime, cfg_in: Server_Config) -> (h: ^Server_Handle, err: string) {
+	old_alloc := context.allocator
+	context.allocator = runtime.heap_allocator()
+	defer context.allocator = old_alloc
+	cfg := cfg_in
+	if len(cfg.bind_host) == 0 { cfg.bind_host = "127.0.0.1" }
+	if cfg.max_frame <= 0 || cfg.max_frame > NET_MAX_FRAME_HARD { cfg.max_frame = 256 * 1024 }
+	if cfg.max_clients <= 0 { cfg.max_clients = 16 }
+	if cfg.max_sessions <= 0 { cfg.max_sessions = 128 }
+	if cfg.rate_window_ms <= 0 { cfg.rate_window_ms = 1000 }
+	addr, aerr := server_parse_bind(cfg.bind_host)
+	if aerr != "" { return nil, aerr }
+	ep := net.Endpoint{address = addr, port = cfg.port}
+	listener, lerr := net.listen_tcp(ep, 64)
+	if lerr != nil { return nil, fmt.tprintf("listen %s:%d failed: %v", cfg.bind_host, cfg.port, lerr) }
+	if berr := net.set_blocking(listener, false); berr != nil {
+		net.close(listener)
+		return nil, fmt.tprintf("nonblocking listen socket failed: %v", berr)
+	}
+	bound, berr2 := net.bound_endpoint(listener)
+	bound_port := cfg.port
+	if berr2 == nil { bound_port = bound.port }
+	srv := new(Server)
+	srv^ = server_new(rt, cfg)
+	srv.listener = listener
+	h = new(Server_Handle)
+	h.srv = srv
+	h.listener = listener
+	h.bound_port = bound_port
+	th := thread.create_and_start_with_data(h, server_async_accept_proc, nil, .Normal, false, "mercurius-net-host")
+	if th == nil {
+		net.close(listener)
+		server_destroy(srv)
+		free(srv)
+		free(h)
+		return nil, "cannot start host accept thread"
+	}
+	h.thread = th
+	return h, ""
+}
+
+server_stop_async :: proc(h: ^Server_Handle) {
+	if h == nil { return }
+	old_alloc := context.allocator
+	context.allocator = runtime.heap_allocator()
+	defer context.allocator = old_alloc
+	if h.srv != nil {
+		sync.atomic_store(&h.srv.stop, u32(1))
+	}
+	if h.thread != nil {
+		thread.destroy(h.thread)
+		h.thread = nil
+	}
+	if h.srv != nil {
+		server_destroy(h.srv)
+		free(h.srv)
+		h.srv = nil
+	}
+	free(h)
 }

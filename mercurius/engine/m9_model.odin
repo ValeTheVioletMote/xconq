@@ -813,6 +813,11 @@ m9_parse_text_standing_order :: proc(st: ^Init_State, side_slot: int, spec: stri
 	}
 	order.task = task
 	order.has_task = true
+	return m9_add_standing_order(st, side_slot, order)
+}
+
+m9_add_standing_order :: proc(st: ^Init_State, side_slot: int, order: I_Standing_Order) -> bool {
+	if side_slot < 0 || side_slot >= len(st.sides) { return false }
 	append(&st.sides[side_slot].orders, order)
 	if len(st.sides[side_slot].orders) > 1 {
 		new_order := st.sides[side_slot].orders[len(st.sides[side_slot].orders) - 1]

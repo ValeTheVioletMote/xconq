@@ -12,7 +12,14 @@ Menu_Action :: enum u8 {
 	Save,
 	SaveAs,
 	Preferences,
+	NetHost,
+	NetJoin,
+	NetLobby,
+	NetReconnect,
+	NetDisconnect,
 	DesignMode,
+	DesignPalette,
+	DesignUndo,
 	Quit,
 	FindUnit,
 	Closeup,
@@ -23,6 +30,8 @@ Menu_Action :: enum u8 {
 	Idle,
 	Delay,
 	AttackMode,
+	Embark,
+	Disembark,
 	Produce,
 	Develop,
 	Toolup,
@@ -32,6 +41,10 @@ Menu_Action :: enum u8 {
 	Plan,
 	Doctrine,
 	Agreement,
+	Tasks,
+	StandingOrders,
+	SideControls,
+	Agreements,
 	Research,
 	Scores,
 	ResearchReport,
@@ -75,24 +88,31 @@ CLASSIC_MENU_TITLES := [9]string{
 	"File", "Edit", "Find", "Orders", "More Orders", "Side", "Windows", "View", "Help",
 }
 
-MENU_FILE := [7]MenuItem{
+MENU_FILE := [12]MenuItem{
 	{"New Game", .NewGame, ""},
 	{"Open...", .Open, "Ctrl+O"},
 	{"Chat...", .Chat, ""},
+	{"Host Game...", .NetHost, ""},
+	{"Join Game...", .NetJoin, ""},
+	{"Network Lobby...", .NetLobby, ""},
+	{"Reconnect", .NetReconnect, ""},
+	{"Disconnect", .NetDisconnect, ""},
 	{"Save", .Save, "Ctrl+S"},
 	{"Save As...", .SaveAs, "Ctrl+Shift+S"},
 	{"Preferences...", .Preferences, ""},
 	{"Quit", .Quit, "Ctrl+Q"},
 }
-MENU_EDIT := [2]MenuItem{
+MENU_EDIT := [4]MenuItem{
 	{"Preferences...", .Preferences, ""},
 	{"Design Mode", .DesignMode, ""},
+	{"Design Palette", .DesignPalette, ""},
+	{"Undo Design Edit", .DesignUndo, ""},
 }
 MENU_FIND := [2]MenuItem{
 	{"Find Unit...", .FindUnit, ""},
 	{"Closeup", .Closeup, ""},
 }
-MENU_ORDERS := [7]MenuItem{
+MENU_ORDERS := [10]MenuItem{
 	{"Return", .Return, ""},
 	{"Wake", .Wake, ""},
 	{"Sleep", .Sleep, ""},
@@ -100,8 +120,11 @@ MENU_ORDERS := [7]MenuItem{
 	{"Idle", .Idle, ""},
 	{"Delay", .Delay, ""},
 	{"Attack Mode", .AttackMode, ""},
+	{"Embark", .Embark, ""},
+	{"Disembark", .Disembark, ""},
+	{"Tasks...", .Tasks, ""},
 }
-MENU_MORE_ORDERS := [9]MenuItem{
+MENU_MORE_ORDERS := [11]MenuItem{
 	{"Produce", .Produce, ""},
 	{"Develop", .Develop, ""},
 	{"Toolup", .Toolup, ""},
@@ -109,13 +132,17 @@ MENU_MORE_ORDERS := [9]MenuItem{
 	{"Repair", .Repair, ""},
 	{"Change Type", .ChangeType, ""},
 	{"Plan", .Plan, ""},
+	{"Tasks", .Tasks, ""},
+	{"Standing Orders", .StandingOrders, ""},
 	{"Doctrine", .Doctrine, ""},
 	{"Agreement", .Agreement, ""},
 }
-MENU_SIDE := [3]MenuItem{
+MENU_SIDE := [5]MenuItem{
 	{"Research...", .Research, ""},
 	{"Scores...", .Scores, ""},
 	{"Research Summary", .ResearchReport, ""},
+	{"Side Controls...", .SideControls, ""},
+	{"Agreements...", .Agreements, ""},
 }
 MENU_WINDOWS := [3]MenuItem{
 	{"Closeup", .Closeup, ""},

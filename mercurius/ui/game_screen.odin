@@ -137,10 +137,16 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	// End Turn button + turn/side context.
 	turn := i32(0)
 	if g.has_rt { turn = i32(engine.init_globals_get_int(&g.rt.st, "turn")) }
-	et_label := fmt.tprintf("End Turn (side %d)  T%d", g.viewer_side, turn)
-	ethot := rect_contains(lay.endturn, app.hover_x, app.hover_y)
-	theme_button(c, lay.endturn, et_label, ethot, false, !g.has_rt)
-	app_list_add_hot(app, lay.endturn, .GameEndTurn, 0, 0, "End Turn")
+	if app.net.connected {
+		turn = app.net.turn
+		et_label := fmt.tprintf("End Turn (side %d)  T%d [NET]", app.net.assigned_side, turn)
+		theme_button(c, lay.endturn, et_label, rect_contains(lay.endturn, app.hover_x, app.hover_y), false, !g.has_rt)
+		app_list_add_hot(app, lay.endturn, .GameEndTurn, 0, 0, "End Turn")
+	} else {
+		et_label := fmt.tprintf("End Turn (side %d)  T%d", g.viewer_side, turn)
+		theme_button(c, lay.endturn, et_label, rect_contains(lay.endturn, app.hover_x, app.hover_y), false, !g.has_rt)
+		app_list_add_hot(app, lay.endturn, .GameEndTurn, 0, 0, "End Turn")
+	}
 
 	// Selected unit card.
 	theme_fill(c, lay.card, T_PANEL_LIGHT)
@@ -160,10 +166,16 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			if q.from_view && !q.actor_present {
 				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 48, "foreign/visible view only", T_TEXT_DIM, 1.0)
 			}
-			details := engine.runtime_ui_unit_detail_text(&g.rt, g.viewer_side, g.selected_unit)
-			dy := unit_y + (48 if !q.from_view || q.actor_present else 48)
-			theme_text_clipped(c, lay.card, lay.card.x + 5, dy, details, T_TEXT_DIM, 0.95)
-			delete(details)
+			if app.net.connected {
+				line := fmt.tprintf("net side=%d turn=%d v=%d", app.net.assigned_side,
+					app.net.turn, app.net.state_version)
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 48, line, T_TEXT_DIM, 0.95)
+			} else {
+				details := engine.runtime_ui_unit_detail_text(&g.rt, g.viewer_side, g.selected_unit)
+				dy := unit_y + 48
+				theme_text_clipped(c, lay.card, lay.card.x + 5, dy, details, T_TEXT_DIM, 0.95)
+				delete(details)
+			}
 		}
 	} else {
 		theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y, "Click a unit on the map", T_TEXT_DIM, 1.05)
@@ -172,7 +184,21 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 
 	// Side status summary.
 	theme_text_clipped(c, lay.sideinfo, lay.sideinfo.x, lay.sideinfo.y, "SIDES", T_ACCENT, 1.1)
-	if g.has_rt {
+	if app.net.connected {
+		sy := lay.sideinfo.y + 12
+		net_lines := [5]string{
+			fmt.tprintf("side=%d player=%d", app.net.assigned_side, app.net.player_id),
+			fmt.tprintf("turn=%d version=%d", app.net.turn, app.net.state_version),
+			fmt.tprintf("server=%s:%d", app.net.host, app.net.port),
+			app.net.is_host ? "role=host" : "role=client",
+			len(app.net.resume_token) > 0 ? "resume token saved" : "no resume token",
+		}
+		for line in net_lines {
+			theme_text_clipped(c, lay.sideinfo, lay.sideinfo.x, sy, line,
+				T_TEXT if app.net.is_host else T_TEXT_DIM, 1.0)
+			sy += 11
+		}
+	} else if g.has_rt {
 		rows := engine.runtime_ui_side_statuses(&g.rt)
 		sy := lay.sideinfo.y + 12
 		limit := max(1, (lay.sideinfo.h - 12) / 11)
@@ -191,9 +217,23 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 
 	// Action offers for selected unit (structured engine-offered targets/args).
 	theme_text_clipped(c, lay.actions, lay.actions.x, lay.actions.y,
-		g.target_kind >= 0 ? "CHOOSE TARGET (Esc cancels)" : "ACTIONS", T_ACCENT, 1.1)
+		g.target_kind >= 0 ? "CHOOSE TARGET (Esc cancels)" : (app.net.connected ? "NETWORK PLAY" : "ACTIONS"), T_ACCENT, 1.1)
 	ay := lay.actions.y + 13
-	if g.has_rt && g.selected_unit > 0 {
+	if app.net.connected {
+		hints := [6]string{
+			"Click own unit to select.",
+			"Click cell to move selected unit.",
+			"Click enemy to attack (if able).",
+			"End Turn finishes your side.",
+			"FILE > Chat for network chat.",
+			"FILE > Reconnect uses saved token.",
+		}
+		for line in hints {
+			if ay > lay.actions.y + lay.actions.h - 8 { break }
+			theme_text_clipped(c, lay.actions, lay.actions.x, ay, line, T_TEXT_DIM, 1.0)
+			ay += 12
+		}
+	} else if g.has_rt && g.selected_unit > 0 {
 		if !g.offers_valid { app_refresh_offers(app) }
 		shown := 0
 		max_rows := max(1, (lay.actions.h - 14) / 14)
@@ -265,6 +305,11 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		for l in g.log_lines { append(&lines, l) }
 	}
 	max_lines := max(1, (nr.h - 17) / 10)
+	if app.pref_notice_verbosity == 0 {
+		max_lines = min(max_lines, 4)
+	} else if app.pref_notice_verbosity >= 2 {
+		max_lines = max(1, (nr.h - 17) / 8)
+	}
 	start := max(0, len(lines) - max_lines - app.notice_scroll)
 	for i := start; i < len(lines) && ny < nr.y + nr.h - 4; i += 1 {
 		theme_text_clipped(c, nr, nr.x + 4, ny, lines[i], T_TEXT_DIM, 1.0)
@@ -279,6 +324,22 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		theme_panel(c, overlay, Theme_Color{18, 28, 46, 235})
 		theme_text_clipped(c, overlay, overlay.x + 14, overlay.y + 11,
 			"Resolving turn / AI...", T_ACCENT, 1.2)
+	}
+
+	// Hover tooltip for map cells (only outside modal/menu states).
+	if g.has_rt && g.proj_valid && app.dialog == .None && app.menu_open < 0 &&
+		app.hover_x >= lay.map_rect.x && app.hover_x < lay.map_rect.x + lay.map_rect.w &&
+		app.hover_y >= lay.map_rect.y && app.hover_y < lay.map_rect.y + lay.map_rect.h {
+		tx, ty, ok := app_map_tile_at(app, lay.map_rect, app.hover_x, app.hover_y)
+		if ok {
+			tip := engine.runtime_ui_cell_tooltip(&g.rt, &g.proj, tx, ty)
+			defer delete(tip)
+			tw := min(lay.map_rect.w - 8, max(120, text_width(tip, 1.0) + 16))
+			tr := Rect{x = clamp(app.hover_x + 12, lay.map_rect.x + 2, lay.map_rect.x + lay.map_rect.w - tw - 2),
+				y = clamp(app.hover_y + 18, lay.map_rect.y + 2, lay.map_rect.y + lay.map_rect.h - 22), w = tw, h = 18}
+			theme_panel(c, tr, Theme_Color{20, 30, 46, 235})
+			theme_text_clipped(c, tr, tr.x + 6, tr.y + 5, tip, T_TEXT, 1.0)
+		}
 	}
 
 	// Status/footer.
@@ -308,8 +369,13 @@ ui_app_click_cell :: proc(app: ^UI_App, tx, ty: i32) {
 		px, py = map_view_cell_screen(&app.game.mapview, lr, int(tx), int(ty), wh)
 		if app.game.rt.st.area.xwrap && ww > 0 {
 			period := ww * hw
-			for px < lr.x && period > 0 { px += period }
-			for px >= lr.x + lr.w && period > 0 { px -= period }
+			if period > 0 {
+				off := ((px - lr.x) % period + period) % period
+				if off >= lr.w && lr.w < period && off - period + hw > 0 {
+					off -= period
+				}
+				px = lr.x + off
+			}
 		}
 	}
 	app_game_map_click(app, px, py)

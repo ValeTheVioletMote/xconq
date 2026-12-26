@@ -2557,6 +2557,8 @@ ui_script_menu_action :: proc(name: string) -> (ui.Menu_Action, bool) {
 	case "save-as": return .SaveAs, true
 	case "preferences": return .Preferences, true
 	case "design-mode": return .DesignMode, true
+	case "design-palette": return .DesignPalette, true
+	case "design-undo": return .DesignUndo, true
 	case "quit": return .Quit, true
 	case "find-unit": return .FindUnit, true
 	case "closeup": return .Closeup, true
@@ -2567,6 +2569,12 @@ ui_script_menu_action :: proc(name: string) -> (ui.Menu_Action, bool) {
 	case "idle": return .Idle, true
 	case "delay": return .Delay, true
 	case "attack-mode": return .AttackMode, true
+	case "embark": return .Embark, true
+	case "disembark": return .Disembark, true
+	case "tasks": return .Tasks, true
+	case "standing-orders": return .StandingOrders, true
+	case "side-controls": return .SideControls, true
+	case "agreements": return .Agreements, true
 	case "produce": return .Produce, true
 	case "develop": return .Develop, true
 	case "toolup": return .Toolup, true
@@ -2577,6 +2585,11 @@ ui_script_menu_action :: proc(name: string) -> (ui.Menu_Action, bool) {
 	case "doctrine": return .Doctrine, true
 	case "agreement": return .Agreement, true
 	case "research": return .Research, true
+	case "net-host": return .NetHost, true
+	case "net-join": return .NetJoin, true
+	case "net-lobby": return .NetLobby, true
+	case "net-reconnect": return .NetReconnect, true
+	case "net-disconnect": return .NetDisconnect, true
 	case "scores": return .Scores, true
 	case "research-report": return .ResearchReport, true
 	case "recenter": return .Recenter, true
@@ -2889,6 +2902,14 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		case "research": want = .Research
 		case "gameover": want = .GameOver
 		case "plan": want = .Plan
+		case "design": want = .Design
+		case "sidecontrols": want = .SideControls
+		case "agreements": want = .Agreements
+		case "standingorders": want = .StandingOrders
+		case "confirm": want = .Confirm
+		case "lobby": want = .NetLobby
+		case "chatdlg": want = .Chat
+		case "preferences": want = .Preferences
 		case "save": want = .SaveAs
 		case "open": want = .Open
 		case "command": want = .CommandPrompt
@@ -2943,6 +2964,59 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		case: return "unknown dialog"
 		}
 		return ""
+	case "task":
+		if !app.game.has_rt { return "no game" }
+		if app.game.selected_unit <= 0 { return "select a unit first" }
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) == 0 { return "task requires a task name" }
+		kind, ok := engine.task_lookup(fields[0])
+		if !ok { return "unknown task" }
+		args := make([]i32, len(fields) - 1)
+		defer delete(args)
+		for i := 1; i < len(fields); i += 1 {
+			n, nok := strconv.parse_int(fields[i])
+			if !nok { return "bad task argument" }
+			args[i - 1] = i32(n)
+		}
+		res := engine.runtime_ui_execute_task(&app.game.rt, app.game.viewer_side,
+			app.game.selected_unit, kind, args)
+		ui.app_finish_engine_result(app, &res, "Task queued")
+		return ""
+	case "unit-order":
+		if !app.game.has_rt { return "no game" }
+		if app.game.selected_unit <= 0 { return "select a unit first" }
+		res := engine.runtime_ui_execute_unit_order(&app.game.rt, app.game.viewer_side,
+			app.game.selected_unit, rest)
+		ui.app_finish_engine_result(app, &res, "Order applied")
+		return ""
+	case "design-tool":
+		if !app.game.has_rt { return "no game" }
+		switch rest {
+		case "terrain": app.game.design_tool = .Terrain
+		case "border-add": app.game.design_tool = .BorderAdd
+		case "border-remove": app.game.design_tool = .BorderRemove
+		case "connection-add": app.game.design_tool = .ConnectionAdd
+		case "connection-remove": app.game.design_tool = .ConnectionRemove
+		case "coating": app.game.design_tool = .Coating
+		case "people": app.game.design_tool = .People
+		case "control": app.game.design_tool = .Control
+		case "feature": app.game.design_tool = .Feature
+		case "elevation-set": app.game.design_tool = .ElevationSet
+		case "elevation-add": app.game.design_tool = .ElevationAdd
+		case "temperature": app.game.design_tool = .Temperature
+		case "material": app.game.design_tool = .Material
+		case "clouds": app.game.design_tool = .Clouds
+		case "winds": app.game.design_tool = .Winds
+		case "view": app.game.design_tool = .View
+		case "place-unit": app.game.design_tool = .PlaceUnit
+		case "teleport": app.game.design_tool = .TeleportUnit
+		case: return "unknown design tool"
+		}
+		app.game.design_place = app.game.design_tool == .PlaceUnit
+		return ""
+	case "debug-audio":
+		return fmt.tprintf("audio_events=%d cue=%s", app.audio_events, app.audio_cue)
 	case "dump":
 		ui_script_dump(s)
 		return ""

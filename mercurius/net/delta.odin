@@ -61,6 +61,7 @@ net_delta_encode :: proc(base, target: []u8) -> ([]u8, string) {
 					if ok { break }
 				}
 			}
+			i += 1
 		}
 		n := i - start
 		if n > 0 {

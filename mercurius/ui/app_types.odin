@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:strings"
 
 import "mercurius:engine"
+import mnet "mercurius:net"
 
 // Native UI application controller shared by the SDL3 shell, headless UI
 // script/snapshot tests, and golden-image render lanes.
@@ -28,6 +29,75 @@ UI_Dialog :: enum u8 {
 	GameOver,
 	ActionArgs,
 	SidePrompt,
+	SideControls,
+	Agreements,
+	StandingOrders,
+	Confirm,
+	NetLobby,
+}
+
+Design_Tool :: enum u8 {
+	Terrain,
+	BorderAdd,
+	BorderRemove,
+	ConnectionAdd,
+	ConnectionRemove,
+	Coating,
+	People,
+	Control,
+	Feature,
+	ElevationSet,
+	ElevationAdd,
+	Temperature,
+	Material,
+	Clouds,
+	Winds,
+	View,
+	PlaceUnit,
+	TeleportUnit,
+}
+
+Design_Param :: enum i32 {
+	Tool = 1,
+	Terrain,
+	Direction,
+	Side,
+	Material,
+	Feature,
+	Unit,
+	Radius,
+	Value,
+	Value2,
+	Value3,
+}
+
+Net_Action :: enum i32 {
+	Refresh = 1,
+	AssignSide,
+	DisplayName,
+	CycleAI,
+	Start,
+	Shutdown,
+	Disconnect,
+	Reconnect,
+	Host,
+	Join,
+}
+
+Design_Action :: enum i32 {
+	Undo = 1,
+	WorldSize,
+	ExportMap,
+	ImportMap,
+	CreateFeature,
+	DeleteFeature,
+	RenameFeature,
+	UnitSide,
+	UnitHP,
+	UnitRemove,
+	UnitRename,
+	UnitResupply,
+	Teleport,
 }
 
 Text_Focus :: enum u8 {
@@ -81,6 +151,26 @@ Hot_Kind :: enum u8 {
 	DialogClose,
 	DialogConfirm,
 	PlanChoice,
+	PlanTask,
+	PlanStanding,
+	SideRow,
+	SideAICycle,
+	SideTrust,
+	SideSubmit,
+	SideRelease,
+	SideDraw,
+	SideResign,
+	SideReplan,
+	AgreementRow,
+	AgreementNew,
+	AgreementTerm,
+	AgreementPropose,
+	AgreementSign,
+	StandingOrderAdd,
+	StandingOrderClear,
+	DesignAction,
+	DesignParam,
+	NetAction,
 	DesignTerrain,
 	DesignUnit,
 	DesignPlace,
@@ -91,6 +181,8 @@ Hot_Kind :: enum u8 {
 	PrefAutosave,
 	PrefAudio,
 	PrefVolume,
+	PrefScale,
+	PrefVerbosity,
 }
 
 Hot_Region :: struct {
@@ -130,8 +222,50 @@ Game_Session :: struct {
 	design_terrain: int,
 	design_unit:    int,
 	design_place:   bool,
+	design_tool:    Design_Tool,
+	design_dir:     int,
+	design_side:    i32,
+	design_material: int,
+	design_feature: i32,
+	design_radius:  int,
+	design_value:   int,
+	design_value2:  int,
+	design_value3:  int,
 	// AI/claim display helpers
 	last_result_success: bool,
+}
+
+Net_UI_State :: struct {
+	connected:       bool,
+	started:         bool,
+	client:          mnet.Net_Client,
+	host:            string, // owned
+	port:            int,
+	auth_token:      string, // owned
+	host_token:      string, // owned
+	display_name:    string, // owned
+	resume_token:    string, // owned
+	assigned_side:   i32,
+	selected_side:   i32,
+	player_id:       i32,
+	is_host:         bool,
+	turn:            i32,
+	state_version:   u32,
+	snapshot_version: u32,
+	server_seq:      u32,
+	snapshot_bytes:  []u8,
+	snapshot_hash:   u64,
+	lobby_text:      string, // owned
+	chat_log:        string, // owned
+	error:           string, // owned
+	status:          string, // owned
+	host_handle:     ^mnet.Server_Handle,
+	host_rt:         engine.Runtime,
+	host_rt_live:    bool,
+	host_port:       int,
+	poll_enabled:    bool,
+	poll_counter:    int,
+	net_frames:      int,
 }
 
 UI_App :: struct {
@@ -182,6 +316,23 @@ UI_App :: struct {
 	pending_choice_scroll: int,
 	pending_doctrine_index: int,
 	pending_doctrine_prop:  int,
+	pending_task_kind:      i32,
+	pending_task_args:      [engine.MAX_TASK_ARGS]i32,
+	pending_so_utype:       i32,
+	pending_so_cond:        i32,
+	pending_so_a1:          i32,
+	pending_so_a2:          i32,
+	pending_so_a3:          i32,
+	selected_side_target:   i32,
+	selected_agreement:     i32,
+	pref_window_scale:      int,
+	pref_notice_verbosity:  int,
+	design_undo:            []u8,
+	confirm_text:           string,
+	audio_cue:              string, // owned latest cue name
+	audio_cue_seq:          u64,
+	audio_events:           int,
+	net:                    Net_UI_State,
 	file_entries: [dynamic]string,
 	file_scroll: int,
 	pref_ai_passes: int,
@@ -206,11 +357,36 @@ app_set_status :: proc(app: ^UI_App, msg: string) {
 	g := &app.game
 	if len(g.status) > 0 { delete(g.status) }
 	g.status = strings.clone(msg)
-	// Keep a bounded rolling status/log history.
-	append(&g.log_lines, strings.clone(msg))
-	if len(g.log_lines) > 200 {
-		delete(g.log_lines[0])
-		ordered_remove(&g.log_lines, 0)
+	// Keep a bounded rolling status/log history; quiet preference suppresses
+	// routine selection/ok chatter while preserving status-line feedback.
+	noisy := strings.has_prefix(msg, "Selected ") || strings.has_prefix(msg, "ok ")
+	if app.pref_notice_verbosity > 0 || !noisy {
+		append(&g.log_lines, strings.clone(msg))
+		if len(g.log_lines) > 200 {
+			delete(g.log_lines[0])
+			ordered_remove(&g.log_lines, 0)
+		}
+	}
+	// Optional audio cue dispatch mapped to classic sound cue names.
+	cue := ""
+	if strings.contains(msg, "END OF THE GAME") || strings.contains(msg, "won!") ||
+		strings.contains(msg, "lost!") {
+		cue = "boom"
+	} else if strings.contains(msg, "tries [attack") || strings.contains(msg, "hits") {
+		cue = "laser"
+	} else if strings.contains(msg, "action-error") || strings.contains(msg, "No legal target") ||
+		strings.has_prefix(msg, "reject ") {
+		cue = "bonk-metallic"
+	} else if strings.contains(msg, "action-done") {
+		cue = "pop"
+	} else if strings.contains(msg, "Chat") {
+		cue = "chirr"
+	}
+	if len(cue) > 0 && app.pref_audio_enabled && app.pref_volume > 0 {
+		if len(app.audio_cue) > 0 { delete(app.audio_cue) }
+		app.audio_cue = strings.clone(cue)
+		app.audio_cue_seq += 1
+		app.audio_events += 1
 	}
 }
 

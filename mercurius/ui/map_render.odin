@@ -82,13 +82,10 @@ map_view_center_on :: proc(v: ^Map_View, rect: Rect, cx, cy: f32, world_h: int) 
 map_view_clamp :: proc(v: ^Map_View, rect: Rect, world_w, world_h: int, xwrap: bool) {
 	hw := f32(v.tile_size)
 	hh, hch := map_hex_dims(v.tile_size)
-	world_px_w: f32
-	if xwrap {
-		// Cylindrical worlds repeat horizontally with period width*hw.
-		world_px_w = f32(world_w) * hw
-	} else {
-		world_px_w = f32(world_w) * hw + f32(max(world_h - 1, 0)) * hw * 0.5
-	}
+	// Overall horizontal extent includes the row-offset skew for both flat and
+	// cylindrical worlds, so edge cells on far rows can be centered/panned into
+	// view. Cylindrical copies still repeat with period world_w*hw in drawing.
+	world_px_w := f32(world_w) * hw + f32(max(world_h - 1, 0)) * hw * 0.5
 	world_px_h := f32(max(world_h - 1, 0)) * f32(hch) + f32(hh)
 	if world_px_w <= f32(rect.w) {
 		v.origin_x = (world_px_w - f32(rect.w)) * 0.5

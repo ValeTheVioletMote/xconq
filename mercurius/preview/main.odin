@@ -2,6 +2,7 @@ package main
 
 import "core:c"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -136,6 +137,47 @@ window_mouse_to_canvas :: proc(
 	return ui.ui_window_to_canvas(px, py, int(pw), int(ph), fb_w, fb_h)
 }
 
+preview_audio_samples :: proc(name: string, volume: int, out: ^[8192]i16) -> int {
+	freq := f32(520)
+	dur := f32(0.08)
+	noise := false
+	switch name {
+	case "boom":
+		freq = 70; dur = 0.30; noise = true
+	case "laser":
+		freq = 1100; dur = 0.16
+	case "bonk-metallic":
+		freq = 2400; dur = 0.09
+	case "chirr":
+		freq = 1350; dur = 0.12
+	case "pop":
+		freq = 620; dur = 0.055
+	case "pop-2":
+		freq = 460; dur = 0.06
+	case:
+		freq = 520; dur = 0.08
+	}
+	n := clamp(int(f32(22050) * dur), 64, len(out^))
+	amp := f32(clamp(volume, 0, 100)) / 100.0 * 7000.0
+	phase: f32 = 0
+	for i := 0; i < n; i += 1 {
+		frac := f32(i) / f32(n)
+		env := (1.0 - frac) * (1.0 - frac)
+		t := f32(i) / f32(22050)
+		f := freq
+		if name == "laser" { f = freq * (1.0 - frac * 0.82) }
+		else if name == "chirr" { f = 900 + 500 * f32((i / 90) % 2) }
+		phase += 2.0 * math.PI * f / f32(22050)
+		v := math.sin(phase)
+		if noise {
+			h := u32(i * 1103515245 + 12345)
+			v = (f32(h & 0xffff) / 32767.5 - 1.0) * 0.7 + math.sin(phase) * 0.3
+		}
+		out[i] = i16(clamp(v * env * amp, -32000.0, 32000.0))
+	}
+	return n
+}
+
 main :: proc() {
 	lib_root := os.get_env("XCONQLIB", context.temp_allocator)
 	if len(lib_root) == 0 { lib_root = "lib" }
@@ -194,6 +236,7 @@ main :: proc() {
 	_ = save_root_set
 	if smoke_frames == 0 {
 		ui.app_set_incremental_turns(&app, true)
+		app.net.poll_enabled = true
 	}
 	if len(module) > 0 {
 		err := ui.setup_select(&app.setup, module)
@@ -213,11 +256,24 @@ main :: proc() {
 		os.exit(1)
 	}
 	defer SDL.Quit()
+	audio_stream: ^SDL.AudioStream = nil
+	audio_seq: u64 = 0
+	if smoke_frames == 0 && app.pref_audio_enabled {
+		if SDL.InitSubSystem(SDL.INIT_AUDIO) {
+			spec := SDL.AudioSpec{format = .S16, channels = 1, freq = 22050}
+			audio_stream = SDL.OpenAudioDeviceStream(SDL.AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nil, nil)
+			if audio_stream != nil { _ = SDL.ResumeAudioStreamDevice(audio_stream) }
+		}
+	}
+	defer { if audio_stream != nil { SDL.DestroyAudioStream(audio_stream) } }
 
+	scale := clamp(app.pref_window_scale, 100, 200)
+	win_w := CANVAS_WIDTH * scale / 100
+	win_h := CANVAS_HEIGHT * scale / 100
 	window := SDL.CreateWindow(
 		cstring("Mercurius - Xconq"),
-		CANVAS_WIDTH,
-		CANVAS_HEIGHT,
+		c.int(win_w),
+		c.int(win_h),
 		SDL.WINDOW_RESIZABLE | SDL.WINDOW_HIGH_PIXEL_DENSITY,
 	)
 	if window == nil {
@@ -268,6 +324,14 @@ main :: proc() {
 	screenshot_written := false
 	for !quit {
 		ui.app_tick_turn(&app)
+		if audio_stream != nil && app.audio_cue_seq != audio_seq {
+			audio_seq = app.audio_cue_seq
+			if app.pref_audio_enabled && app.pref_volume > 0 && len(app.audio_cue) > 0 {
+				samples: [8192]i16
+				n := preview_audio_samples(app.audio_cue, app.pref_volume, &samples)
+				_ = SDL.PutAudioStreamData(audio_stream, &samples[0], c.int(n * 2))
+			}
+		}
 		event: SDL.Event
 		for SDL.PollEvent(&event) {
 			#partial switch event.type {

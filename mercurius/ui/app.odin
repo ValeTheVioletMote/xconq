@@ -17,9 +17,10 @@ UI_PREFS_PATH :: "out/mercurius/ui_prefs.cfg"
 app_save_prefs :: proc(app: ^UI_App) {
 	if !app.pref_dirty { return }
 	_ = os.make_directory_all("out/mercurius")
-	text := fmt.tprintf("ai_passes=%d\nautosave=%d\naudio=%d\nvolume=%d\n",
+	text := fmt.tprintf("ai_passes=%d\nautosave=%d\naudio=%d\nvolume=%d\nwindow_scale=%d\nnotice_verbosity=%d\n",
 		app.pref_ai_passes, 1 if app.pref_autosave else 0,
-		1 if app.pref_audio_enabled else 0, app.pref_volume)
+		1 if app.pref_audio_enabled else 0, app.pref_volume,
+		app.pref_window_scale, app.pref_notice_verbosity)
 	_ = os.write_entire_file(UI_PREFS_PATH, text)
 	app.pref_dirty = false
 }
@@ -29,6 +30,8 @@ app_load_prefs :: proc(app: ^UI_App) {
 	app.pref_autosave = false
 	app.pref_audio_enabled = true
 	app.pref_volume = 70
+	app.pref_window_scale = 100
+	app.pref_notice_verbosity = 1
 	data, rerr := os.read_entire_file(UI_PREFS_PATH, context.allocator)
 	if rerr != nil { return }
 	defer delete(data)
@@ -45,8 +48,71 @@ app_load_prefs :: proc(app: ^UI_App) {
 		case "autosave": app.pref_autosave = n != 0
 		case "audio": app.pref_audio_enabled = n != 0
 		case "volume": app.pref_volume = clamp(n, 0, 100)
+		case "window_scale":
+			app.pref_window_scale = 100 if n < 100 else (200 if n > 200 else n)
+		case "notice_verbosity": app.pref_notice_verbosity = clamp(n, 0, 2)
 		}
 	}
+}
+
+app_finish_engine_result :: proc(app: ^UI_App, res: ^engine.Net_Command_Result, fallback: string) {
+	if len(res.display_line) > 0 {
+		app_set_status(app, res.display_line)
+	} else if res.status == .Accepted {
+		app_set_status(app, fallback)
+	} else {
+		app_set_status(app, fmt.tprintf("reject %s", res.command_name))
+	}
+	engine.net_command_result_destroy(res)
+	_ = app_game_refresh(app)
+	app_check_game_over(app)
+	app_maybe_autosave(app)
+	app.dirty = true
+}
+
+app_current_side_ai_type :: proc(app: ^UI_App, side_id: i32) -> string {
+	if !app.game.has_rt { return "none" }
+	rows := engine.runtime_net_side_list(&app.game.rt)
+	defer engine.runtime_net_side_list_destroy(rows)
+	for &r in rows {
+		if r.id == side_id {
+			if len(r.ai_type) > 0 { return r.ai_type }
+			return "none"
+		}
+	}
+	return "none"
+}
+
+app_side_name :: proc(app: ^UI_App, side_id: i32) -> string {
+	if !app.game.has_rt { return fmt.tprintf("Side %d", side_id) }
+	for &s, si in app.game.rt.st.sides {
+		if s.id == side_id { return engine.m9_side_name_str(&app.game.rt.st, si) }
+	}
+	return fmt.tprintf("Side %d", side_id)
+}
+
+app_open_side_controls :: proc(app: ^UI_App) {
+	if !app.game.has_rt { return }
+	if app.selected_side_target <= 0 { app.selected_side_target = app.game.viewer_side }
+	app_open_dialog(app, .SideControls, "Side Controls",
+		"Select a side row, then apply authoritative engine controls.", "", "")
+}
+
+app_open_agreements :: proc(app: ^UI_App) {
+	if !app.game.has_rt { return }
+	if app.selected_agreement <= 0 {
+		rows := engine.runtime_ui_agreement_list(&app.game.rt)
+		if len(rows) > 0 { app.selected_agreement = rows[0].id }
+		engine.runtime_ui_agreement_list_destroy(rows)
+	}
+	app_open_dialog(app, .Agreements, "Agreements",
+		"Select an agreement or create a draft; Enter/term prompts commit safely.", "", "")
+}
+
+app_open_standing_orders :: proc(app: ^UI_App) {
+	if !app.game.has_rt { return }
+	app_open_dialog(app, .StandingOrders, "Standing Orders",
+		"Structured conditional standing orders for the active side.", "", "")
 }
 
 app_resolve_save_arg :: proc(app: ^UI_App, path: string) -> (string, bool) {
@@ -101,18 +167,27 @@ app_pref_update :: proc(app: ^UI_App, kind: Hot_Kind) {
 		idx := 0
 		for v, i in vals { if app.pref_volume == v { idx = i } }
 		app.pref_volume = vals[(idx + 1) % len(vals)]
+	case .PrefScale:
+		vals := [3]int{100, 150, 200}
+		idx := 0
+		for v, i in vals { if app.pref_window_scale == v { idx = i } }
+		app.pref_window_scale = vals[(idx + 1) % len(vals)]
+	case .PrefVerbosity:
+		app.pref_notice_verbosity = (app.pref_notice_verbosity + 1) % 3
 	case:
 		return
 	}
 	app.pref_dirty = true
 	app_save_prefs(app)
-	app_set_status(app, fmt.tprintf("Preferences: AI steps=%d, autosave=%v, audio=%v, volume=%d",
-		app.pref_ai_passes, app.pref_autosave, app.pref_audio_enabled, app.pref_volume))
+	app_set_status(app, fmt.tprintf("Preferences: AI steps=%d, autosave=%v, audio=%v, volume=%d, scale=%d%%, notices=%d",
+		app.pref_ai_passes, app.pref_autosave, app.pref_audio_enabled, app.pref_volume,
+		app.pref_window_scale, app.pref_notice_verbosity))
 	app.dirty = true
 }
 
 app_maybe_autosave :: proc(app: ^UI_App) {
 	g := &app.game
+	if app.net.connected { return }
 	if !app.pref_autosave || !g.has_rt || engine.runtime_net_ended(&g.rt) { return }
 	_ = os.make_directory_all("out/mercurius/tmp")
 	_ = engine.runtime_save_file(&g.rt, "out/mercurius/tmp/ui_autosave.mrcs", ".")
@@ -142,7 +217,12 @@ ui_app_new :: proc(lib_root: string, save_root := ".") -> (app: UI_App, err: str
 		meridian_interval = 30,
 		contour_interval = 100,
 	}
+	app.game.design_tool = .Terrain
+	app.game.design_dir = 1
+	app.game.design_side = 1
+	app.game.design_value = 1
 	app_load_prefs(&app)
+	app_net_load_prefs(&app)
 	app.game.status = strings.clone("Ready")
 	app.game.save_path = strings.clone("out/mercurius/tmp/ui_save.mrcs")
 	app.canvas_w = 960
@@ -156,6 +236,7 @@ ui_app_new :: proc(lib_root: string, save_root := ".") -> (app: UI_App, err: str
 }
 
 ui_app_destroy :: proc(app: ^UI_App) {
+	app_net_destroy(app)
 	if app.game.has_rt { engine.runtime_destroy(&app.game.rt) }
 	if app.game.proj_valid { engine.projection_clear(&app.game.proj) }
 	delete(app.game.status)
@@ -177,9 +258,12 @@ ui_app_destroy :: proc(app: ^UI_App) {
 	delete(app.dialog_command)
 	delete(app.dialog_title)
 	delete(app.dialog_message)
+	delete(app.confirm_text)
+	delete(app.audio_cue)
 	app_save_prefs(app)
 	for f in app.file_entries { delete(f) }
 	delete(app.file_entries)
+	if len(app.design_undo) > 0 { delete(app.design_undo); app.design_undo = nil }
 	delete(app.preview_key)
 	if app.preview_valid { image_destroy(&app.preview_img) }
 	delete(app.hots)
@@ -335,6 +419,7 @@ app_free_dialog_strings :: proc(app: ^UI_App) {
 	if len(app.dialog_command) > 0 { delete(app.dialog_command); app.dialog_command = "" }
 	if len(app.dialog_title) > 0 { delete(app.dialog_title); app.dialog_title = "" }
 	if len(app.dialog_message) > 0 { delete(app.dialog_message); app.dialog_message = "" }
+	if len(app.confirm_text) > 0 { delete(app.confirm_text); app.confirm_text = "" }
 }
 
 app_open_dialog :: proc(app: ^UI_App, dlg: UI_Dialog, title, message: string, initial: string, cmd := "") {
@@ -374,6 +459,7 @@ app_free_game :: proc(app: ^UI_App) {
 	if len(app.game.action_offers) > 0 { delete(app.game.action_offers); app.game.action_offers = nil }
 	app.game.offers_valid = false
 	app.game.design_mode = false
+	if len(app.design_undo) > 0 { delete(app.design_undo); app.design_undo = nil }
 }
 
 app_cancel_targeting :: proc(app: ^UI_App) {
@@ -401,6 +487,13 @@ app_cancel_pending_action :: proc(app: ^UI_App) {
 	app.pending_slot = 0
 	app.pending_argtypes = ""
 	app.pending_cell_slot = -1
+	app.pending_task_kind = 0
+	app.pending_task_args = {}
+	app.pending_so_utype = -1
+	app.pending_so_cond = 1
+	app.pending_so_a1 = 0
+	app.pending_so_a2 = 0
+	app.pending_so_a3 = 1
 	if len(app.pending_choices) > 0 {
 		delete(app.pending_choices)
 		app.pending_choices = nil
@@ -420,6 +513,9 @@ app_action_arg_label :: proc(ch: u8) -> string {
 	case 'x', 'y': return "cell"
 	case 'g': return "doctrine"
 	case 'p': return "property"
+	case 'c': return "flight mode"
+	case 'k': return "condition"
+	case 'T': return "task type"
 	}
 	return "value"
 }
@@ -432,6 +528,7 @@ app_choice_label :: proc(app: ^UI_App, ch: u8, value: i32) -> string {
 			return g.rt.st.materials.rows[value].name
 		}
 	case 'u':
+		if value == -1 { return "all" }
 		if value >= 0 && int(value) < len(g.rt.st.units_def.rows) {
 			return g.rt.st.units_def.rows[value].name
 		}
@@ -449,6 +546,18 @@ app_choice_label :: proc(app: ^UI_App, ch: u8, value: i32) -> string {
 	case 'p':
 		props := [3]string{"resupply", "rearm", "repair"}
 		if value >= 0 && value < 3 { return props[value] }
+	case 'c':
+		modes := [5]string{"eitherway", "left-then-right", "right-then-left", "left-only", "right-only"}
+		if value >= 0 && value < 5 { return modes[value] }
+	case 'k':
+		conds := [4]string{"", "At cell", "In unit", "Near cell"}
+		if value >= 1 && value <= 3 { return conds[value] }
+	case 'T':
+		if value > 0 && int(value) < len(gdl.TASK_DEFS) {
+			d := gdl.TASK_DEFS[value]
+			if len(d.display_name) > 0 { return fmt.tprintf("%s (%s)", d.name, d.display_name) }
+			return d.name
+		}
 	case 'a':
 		if value < 0 { return "nothing" }
 		if value >= 0 && int(value) < len(g.rt.st.advances.rows) {
@@ -475,6 +584,14 @@ app_dialog_action_visible_rows :: proc(canvas_h: int) -> int {
 app_advance_pending_arg :: proc(app: ^UI_App) {
 	if !app.pending_active { return }
 	g := &app.game
+	if app.pending_kind == -4 || app.pending_kind == -6 {
+		app_advance_task_arg(app)
+		return
+	}
+	if app.pending_kind == -5 {
+		app_advance_standing_order(app)
+		return
+	}
 	if app.pending_slot >= len(app.pending_argtypes) {
 		app_finish_pending_action(app)
 		return
@@ -575,6 +692,214 @@ app_advance_pending_arg :: proc(app: ^UI_App) {
 	app_open_dialog(app, .ActionArgs, aname, prompt, "", "")
 	app_clear_text_focus(app)
 	app.dirty = true
+}
+
+app_begin_task_picker :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return }
+	app_cancel_pending_action(app)
+	app.pending_active = true
+	app.pending_kind = -4
+	app.pending_task_kind = 0
+	app.pending_argtypes = "T"
+	app.pending_slot = 0
+	app.pending_cell_slot = -1
+	app.pending_action = {}
+	app_advance_pending_arg(app)
+}
+
+app_begin_standing_order :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt { return }
+	app_cancel_pending_action(app)
+	app.pending_active = true
+	app.pending_kind = -5
+	app.pending_slot = 0
+	app.pending_argtypes = "u"
+	app.pending_cell_slot = -1
+	app.pending_so_utype = -1
+	app.pending_so_cond = 1
+	app.pending_so_a1 = 0
+	app.pending_so_a2 = 0
+	app.pending_so_a3 = 1
+	app.pending_task_kind = 0
+	app.pending_action = {}
+	app_advance_pending_arg(app)
+}
+
+app_advance_task_arg :: proc(app: ^UI_App) {
+	g := &app.game
+	if app.pending_task_kind <= 0 {
+		choices := engine.runtime_ui_task_choices(&g.rt, g.viewer_side, g.selected_unit)
+		any := false
+		for c in choices { if c.legal { any = true; break } }
+		legal := make([dynamic]engine.UI_Choice)
+		for c in choices { if c.legal { append(&legal, c) } }
+		delete(choices)
+		if !any { delete(legal); app_set_status(app, "No tasks available"); app_cancel_pending_action(app); return }
+		app.pending_choices = legal[:]
+		app.pending_choice_scroll = 0
+		app_open_dialog(app, .ActionArgs, "Task",
+			"Choose a task type to queue (wheel scrolls, Esc cancels).", "", "")
+		app_clear_text_focus(app)
+		app.dirty = true
+		return
+	}
+	if app.pending_slot >= len(app.pending_argtypes) {
+		app_finish_pending_action(app)
+		return
+	}
+	ch := app.pending_argtypes[app.pending_slot]
+	task_name := gdl.TASK_DEFS[app.pending_task_kind].name
+	if ch == 'x' || ch == 'y' {
+		app.pending_cell_slot = app.pending_slot
+		app_close_dialog_silent(app)
+		app_set_status(app, fmt.tprintf("Click target cell for task %s (Esc cancels)", task_name))
+		app.dirty = true
+		return
+	}
+	if ch == 'n' || ch == 'z' {
+		if len(app.pending_choices) > 0 { delete(app.pending_choices); app.pending_choices = nil }
+		initial := fmt.tprintf("%d", app.pending_task_args[app.pending_slot])
+		prompt := fmt.tprintf("Enter %s for task %s, then press Enter (Esc cancels).",
+			app_action_arg_label(ch), task_name)
+		app_open_dialog(app, .ActionArgs, task_name, prompt, initial, "")
+		app_focus_text(app, .DialogInput, initial)
+		app.text_select_all = true
+		app.dirty = true
+		return
+	}
+	choices := engine.runtime_ui_task_arg_choices(&g.rt, g.viewer_side, g.selected_unit,
+		app.pending_task_kind, app.pending_slot)
+	if len(choices) == 0 {
+		if len(app.pending_choices) > 0 { delete(app.pending_choices); app.pending_choices = nil }
+		app_open_dialog(app, .ActionArgs, task_name, "No choices available for task argument.", "", "")
+		app_clear_text_focus(app)
+		return
+	}
+	app.pending_choices = choices
+	app.pending_choice_scroll = 0
+	prompt := fmt.tprintf("Choose %s for task %s (%d choices; wheel scrolls, Esc cancels).",
+		app_action_arg_label(ch), task_name, len(app.pending_choices))
+	app_open_dialog(app, .ActionArgs, task_name, prompt, "", "")
+	app_clear_text_focus(app)
+	app.dirty = true
+}
+
+app_advance_standing_order :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt { app_cancel_pending_action(app); return }
+	if len(app.pending_choices) > 0 { delete(app.pending_choices); app.pending_choices = nil }
+	switch app.pending_slot {
+	case 0:
+		choices := make([dynamic]engine.UI_Choice)
+		append(&choices, engine.UI_Choice{value = -1, legal = true})
+		for &d, di in g.rt.st.units_def.rows {
+			append(&choices, engine.UI_Choice{value = i32(di), legal = true})
+			_ = d
+		}
+		app.pending_argtypes = "u"
+		app.pending_choices = choices[:]
+		app.pending_choice_scroll = 0
+		app_open_dialog(app, .ActionArgs, "Standing Order",
+			"Choose unit type for the standing order (all or one type).", "", "")
+		app_clear_text_focus(app)
+		app.dirty = true
+	case 1:
+		app.pending_argtypes = "k"
+		choices := make([dynamic]engine.UI_Choice)
+		append(&choices, engine.UI_Choice{value = 1, legal = true})
+		append(&choices, engine.UI_Choice{value = 2, legal = true})
+		append(&choices, engine.UI_Choice{value = 3, legal = true})
+		app.pending_choices = choices[:]
+		app.pending_choice_scroll = 0
+		app_open_dialog(app, .ActionArgs, "Standing Order",
+			"Choose condition: At cell, In unit, or Near cell.", "", "")
+		app_clear_text_focus(app)
+		app.dirty = true
+	case 2:
+		if app.pending_argtypes == "xy" && app.pending_cell_slot < 0 {
+			app.pending_so_a1 = app.pending_action.args[0]
+			app.pending_so_a2 = app.pending_action.args[1]
+			if app.pending_so_cond == 3 {
+				app.pending_slot = 3
+			} else {
+				app.pending_slot = 4
+			}
+			app.pending_argtypes = ""
+			app_advance_standing_order(app)
+			return
+		}
+		if app.pending_so_cond == 2 {
+			app.pending_argtypes = "U"
+			uids := engine.runtime_ui_own_unit_ids(&g.rt, &g.proj)
+			defer delete(uids)
+			choices := make([dynamic]engine.UI_Choice)
+			for uid in uids { append(&choices, engine.UI_Choice{value = uid, legal = true}) }
+			if len(choices) == 0 {
+				delete(choices)
+				app_open_dialog(app, .ActionArgs, "Standing Order", "No units available for In condition.", "", "")
+				app_clear_text_focus(app)
+				return
+			}
+			app.pending_choices = choices[:]
+			app.pending_choice_scroll = 0
+			app_open_dialog(app, .ActionArgs, "Standing Order", "Choose unit for condition.", "", "")
+			app_clear_text_focus(app)
+			app.dirty = true
+		} else {
+			app.pending_argtypes = "xy"
+			app.pending_cell_slot = 0
+			app.pending_slot = 2
+			app_close_dialog_silent(app)
+			app_set_status(app, "Click condition target cell for standing order (Esc cancels)")
+			app.dirty = true
+		}
+	case 3:
+		app.pending_argtypes = "n"
+		initial := "1"
+		prompt := "Enter range distance for Near condition (Esc cancels)."
+		app_open_dialog(app, .ActionArgs, "Standing Order", prompt, initial, "")
+		app_focus_text(app, .DialogInput, initial)
+		app.text_select_all = true
+		app.dirty = true
+	case 4:
+		choices := engine.runtime_ui_task_choices(&g.rt, g.viewer_side, g.selected_unit)
+		legal := make([dynamic]engine.UI_Choice)
+		for c in choices { if c.legal { append(&legal, c) } }
+		delete(choices)
+		if len(legal) == 0 {
+			delete(legal)
+			app_open_dialog(app, .ActionArgs, "Standing Order", "No tasks available.", "", "")
+			app_clear_text_focus(app)
+			return
+		}
+		app.pending_argtypes = "T"
+		app.pending_choices = legal[:]
+		app.pending_choice_scroll = 0
+		app_open_dialog(app, .ActionArgs, "Standing Order",
+			"Choose task to run when the standing order condition holds.", "", "")
+		app_clear_text_focus(app)
+		app.dirty = true
+	}
+}
+
+app_standing_order_finish :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt { app_cancel_pending_action(app); return }
+	argc := 0
+	if app.pending_task_kind > 0 && int(app.pending_task_kind) < len(gdl.TASK_DEFS) {
+		argc = len(gdl.TASK_DEFS[app.pending_task_kind].argtypes)
+	}
+	task_args := make([]i32, argc)
+	defer delete(task_args)
+	for i := 0; i < argc; i += 1 { task_args[i] = app.pending_task_args[i] }
+	res := engine.runtime_ui_standing_order_add(&g.rt, g.viewer_side,
+		app.pending_so_utype, app.pending_so_cond,
+		app.pending_so_a1, app.pending_so_a2, app.pending_so_a3,
+		app.pending_task_kind, task_args)
+	app_cancel_pending_action(app)
+	app_finish_engine_result(app, &res, "Standing order added")
 }
 
 app_begin_doctrine_select :: proc(app: ^UI_App) {
@@ -678,6 +1003,58 @@ app_begin_action_args :: proc(app: ^UI_App, kind: i32) {
 
 app_choose_arg_value :: proc(app: ^UI_App, value: i32) -> bool {
 	if !app.pending_active { return false }
+	if app.pending_kind == -4 && app.pending_task_kind <= 0 {
+		if value <= 0 || int(value) >= len(gdl.TASK_DEFS) { return false }
+		app.pending_task_kind = value
+		app.pending_argtypes = gdl.TASK_DEFS[value].argtypes
+		app.pending_slot = 0
+		engine.runtime_ui_init_task_defaults(&app.game.rt, app.game.viewer_side,
+			app.game.selected_unit, value, &app.pending_task_args)
+		if len(app.pending_choices) > 0 { delete(app.pending_choices); app.pending_choices = nil }
+		app.pending_choice_scroll = 0
+		app_close_dialog_silent(app)
+		app_advance_pending_arg(app)
+		return true
+	}
+	if app.pending_kind == -5 {
+		g := &app.game
+		switch app.pending_slot {
+		case 0:
+			app.pending_so_utype = value
+			app.pending_slot = 1
+		case 1:
+			app.pending_so_cond = value
+			app.pending_slot = 2
+		case 2:
+			app.pending_so_a1 = value
+			app.pending_so_a2 = 0
+			app.pending_slot = 4
+		case 3:
+			app.pending_so_a3 = clamp(value, 1, 999)
+			app.pending_slot = 4
+		case 4:
+			if value <= 0 || int(value) >= len(gdl.TASK_DEFS) { return false }
+			app.pending_task_kind = value
+			app.pending_kind = -6
+			app.pending_argtypes = gdl.TASK_DEFS[value].argtypes
+			app.pending_slot = 0
+			engine.runtime_ui_init_task_defaults(&g.rt, g.viewer_side,
+				g.selected_unit, value, &app.pending_task_args)
+			if len(app.pending_argtypes) > 0 && app.pending_argtypes[0] == 'U' {
+				app.pending_task_args[0] = g.selected_unit
+			}
+			if len(app.pending_choices) > 0 { delete(app.pending_choices); app.pending_choices = nil }
+			app.pending_choice_scroll = 0
+			app_close_dialog_silent(app)
+			app_advance_pending_arg(app)
+			return true
+		}
+		if len(app.pending_choices) > 0 { delete(app.pending_choices); app.pending_choices = nil }
+		app.pending_choice_scroll = 0
+		app_close_dialog_silent(app)
+		app_advance_pending_arg(app)
+		return true
+	}
 	if app.pending_kind == -2 {
 		g := &app.game
 		app_cancel_pending_action(app)
@@ -732,7 +1109,11 @@ app_choose_arg_value :: proc(app: ^UI_App, value: i32) -> bool {
 		app_advance_pending_arg(app)
 		return true
 	}
-	app.pending_action.args[app.pending_slot] = value
+	if app.pending_kind == -4 || app.pending_kind == -6 {
+		app.pending_task_args[app.pending_slot] = value
+	} else {
+		app.pending_action.args[app.pending_slot] = value
+	}
 	app.pending_slot += 1
 	if len(app.pending_choices) > 0 {
 		delete(app.pending_choices)
@@ -744,10 +1125,28 @@ app_choose_arg_value :: proc(app: ^UI_App, value: i32) -> bool {
 	return true
 }
 
+app_pending_choice_ch :: proc(app: ^UI_App) -> u8 {
+	if app.pending_kind == -5 {
+		switch app.pending_slot {
+		case 0: return 'u'
+		case 1: return 'k'
+		case 2: return 'U' if app.pending_so_cond == 2 else 0
+		case 4: return 'T'
+		}
+		return 0
+	}
+	if (app.pending_kind == -4 || app.pending_kind == -6) && app.pending_task_kind <= 0 {
+		return 'T'
+	}
+	if app.pending_slot >= 0 && app.pending_slot < len(app.pending_argtypes) {
+		return app.pending_argtypes[app.pending_slot]
+	}
+	return 0
+}
+
 app_choose_arg_name :: proc(app: ^UI_App, name: string) -> bool {
 	if !app.pending_active { return false }
-	ch: u8 = app.pending_argtypes[app.pending_slot] if app.pending_slot >= 0 &&
-		app.pending_slot < len(app.pending_argtypes) else 0
+	ch := app_pending_choice_ch(app)
 	for c in app.pending_choices {
 		label := app_choice_label(app, ch, c.value)
 		if label == name || strings.contains(label, name) {
@@ -795,6 +1194,14 @@ app_check_game_over :: proc(app: ^UI_App) {
 app_game_refresh :: proc(app: ^UI_App) -> bool {
 	g := &app.game
 	if !g.has_rt { return false }
+	if app.net.connected {
+		if app.net.assigned_side > 0 { g.viewer_side = app.net.assigned_side }
+		if g.selected_unit > 0 && !app_projection_has_unit(app, g.selected_unit) {
+			g.selected_unit = -1
+			app_cancel_targeting(app)
+		}
+		return true
+	}
 	new_side := engine.runtime_ui_active_side_id(&g.rt)
 	if new_side != g.viewer_side {
 		g.selected_unit = -1
@@ -881,6 +1288,16 @@ app_set_incremental_turns :: proc(app: ^UI_App, enabled: bool) {
 app_tick_turn :: proc(app: ^UI_App) {
 	g := &app.game
 	if !g.has_rt { return }
+	if app.net.connected {
+		if app.net.poll_enabled {
+			app.net.poll_counter += 1
+			if app.net.poll_counter >= 30 {
+				app.net.poll_counter = 0
+				_ = app_net_poll(app)
+			}
+		}
+		return
+	}
 	if !engine.runtime_turn_loop_active(&g.rt) { return }
 	done, _ := engine.runtime_turn_loop_step(&g.rt, clamp(app.pref_ai_passes, 1, 4))
 	if done {
@@ -914,6 +1331,13 @@ app_start_game :: proc(app: ^UI_App, seed: u64 = 12345) -> bool {
 	app.game.attack_mode = false
 	app.game.target_kind = -1
 	app.game.design_mode = false
+	app.game.design_tool = .Terrain
+	app.game.design_radius = 0
+	app.game.design_dir = 1
+	app.game.design_side = 1
+	app.game.design_value = 1
+	app.game.design_value2 = 0
+	app.game.design_value3 = 0
 	// Initialize view and status from live turn/AI state. Incremental UI
 	// sessions step the loop in app_tick_turn instead of blocking here.
 	if app.game.rt.defer_turn_loop {
@@ -983,6 +1407,9 @@ app_save_game_file :: proc(app: ^UI_App, path: string) -> bool {
 
 app_run_command :: proc(app: ^UI_App, line: string) -> bool {
 	g := &app.game
+	if app.net.connected && app.net.started {
+		return app_net_command(app, line)
+	}
 	if !g.has_rt {
 		app_set_status(app, "No game running")
 		return false
@@ -1010,7 +1437,12 @@ app_run_command :: proc(app: ^UI_App, line: string) -> bool {
 app_select_unit :: proc(app: ^UI_App, uid: i32) -> bool {
 	g := &app.game
 	if !g.has_rt || uid <= 0 { g.selected_unit = -1; return false }
-	q := engine.runtime_query_unit_for_side(&g.rt, g.viewer_side, uid)
+	q: engine.Query_Unit_Result
+	if app.net.connected {
+		q = app_projection_query_unit(app, uid)
+	} else {
+		q = engine.runtime_query_unit_for_side(&g.rt, g.viewer_side, uid)
+	}
 	if !q.found || !q.alive { g.selected_unit = -1; return false }
 	app_cancel_targeting(app)
 	g.selected_unit = uid
@@ -1023,6 +1455,7 @@ app_select_unit :: proc(app: ^UI_App, uid: i32) -> bool {
 
 app_selected_query :: proc(app: ^UI_App) -> engine.Query_Unit_Result {
 	if !app.game.has_rt || app.game.selected_unit <= 0 { return {} }
+	if app.net.connected { return app_projection_query_unit(app, app.game.selected_unit) }
 	return engine.runtime_query_unit_for_side(&app.game.rt, app.game.viewer_side, app.game.selected_unit)
 }
 
@@ -1044,6 +1477,10 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 			app.game.save_path, "")
 		return true
 	case .Save:
+		if app.net.connected && app.net.started {
+			app_set_status(app, "Network games are authoritative on the server; use server save or replay cover")
+			return false
+		}
 		if !g.has_rt { app_set_status(app, "No game to save"); return false }
 		if len(g.save_path) == 0 {
 			app_open_dialog(app, .SaveAs, "Save Game As", "Enter destination path.", "", "")
@@ -1056,7 +1493,34 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		app_open_dialog(app, .SaveAs, "Save Game As", "Enter destination path.", g.save_path, "")
 		return true
 	case .Chat:
-		app_open_dialog(app, .Chat, "Chat", "Type a message; Enter commits.", "", "")
+		if app.net.connected {
+			_ = app_net_refresh_chat(app)
+			msg := fmt.tprintf("Network chat:\n%s", app.net.chat_log)
+			app_open_dialog(app, .Chat, "Chat", msg, "", "")
+		} else {
+			app_open_dialog(app, .Chat, "Chat", "Type a message; Enter commits.", "", "")
+		}
+		return true
+	case .NetHost:
+		app_net_action(app, .Host)
+		return true
+	case .NetJoin:
+		app_net_action(app, .Join)
+		return true
+	case .NetLobby:
+		if !app.net.connected {
+			app_net_set_status(app, "Not connected to a network game")
+			return false
+		}
+		_ = app_net_refresh_lobby(app)
+		app_open_dialog(app, .NetLobby, "Network Lobby",
+			"Select side/role, refresh lobby, then host starts the game.", "", "")
+		return true
+	case .NetReconnect:
+		_ = app_net_reconnect(app)
+		return true
+	case .NetDisconnect:
+		app_net_disconnect(app)
 		return true
 	case .Preferences:
 		app_open_dialog(app, .Preferences, "Preferences",
@@ -1065,11 +1529,27 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 	case .DesignMode:
 		if !g.has_rt { return false }
 		g.design_mode = !g.design_mode
+		if g.design_mode {
+			app_open_dialog(app, .Design, "Design Palette",
+				"Select Tool < > and parameters; Close palette then click map to apply.", "", "")
+		} else if app.dialog == .Design {
+			app_close_dialog(app)
+		}
 		app_set_status(app, g.design_mode ? "Design mode enabled" : "Design mode disabled")
 		app.dirty = true
 		return true
+	case .DesignPalette:
+		if !g.has_rt { return false }
+		if !g.design_mode { g.design_mode = true }
+		app_open_dialog(app, .Design, "Design Palette",
+			"Select Tool < > and parameters; Close palette then click map to apply.", "", "")
+		return true
+	case .DesignUndo:
+		if !g.has_rt { return false }
+		app_design_undo(app)
+		return true
 	case .FindUnit:
-		app_open_dialog(app, .FindUnit, "Find Unit", "Enter unit id and press Enter.", "", "")
+		app_open_dialog(app, .FindUnit, "Find Unit", "Enter unit id, name, or type substring and press Enter.", "", "")
 		return true
 	case .Closeup:
 		if g.selected_unit > 0 {
@@ -1084,7 +1564,7 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		return true
 	case .HelpKeys:
 		app_open_dialog(app, .Help, "Quick Help",
-			"F1 help | + / - / 0 zoom | G grid | C coordinates | Tab next unit | F end turn | Ctrl+S save | Ctrl+O open | Ctrl+Q quit | drag middle/right to pan | click unit/select, click cell to move, Attack Mode then click target.", "", "")
+			"F1 help | + / - / 0 zoom | G grid | C coordinates | Tab next unit | F end turn | A attack mode | Enter optional console | Ctrl+S save | Ctrl+O open | Ctrl+Q quit | drag middle/right to pan | click unit/select, click cell to move, Attack Mode then click target.", "", "")
 		return true
 	case .About:
 		app_open_dialog(app, .About, "About Mercurius",
@@ -1186,18 +1666,26 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		}
 		app_set_status(app, "Select a unit first")
 		return false
-	case .Return, .Wake, .Sleep, .Reserve, .Idle, .Delay:
+	case .Return, .Wake, .Sleep, .Reserve, .Idle, .Delay, .Embark, .Disembark:
 		if !g.has_rt || g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return false }
-		cmd := ""
+		name := ""
 		#partial switch action {
-		case .Return: cmd = "return"
-		case .Wake: cmd = "wake"
-		case .Sleep: cmd = "sleep"
-		case .Reserve: cmd = "reserve"
-		case .Idle: cmd = "idle"
-		case .Delay: cmd = "delay"
+		case .Return: name = "return"
+		case .Wake: name = "wake"
+		case .Sleep: name = "sleep"
+		case .Reserve: name = "reserve"
+		case .Idle: name = "idle"
+		case .Delay: name = "delay"
+		case .Embark: name = "embark"
+		case .Disembark: name = "disembark"
 		}
-		return app_run_command(app, fmt.tprintf("(%d %d %s)", g.viewer_side, g.selected_unit, cmd))
+		if app.net.connected && app.net.started {
+			return app_net_command(app, fmt.tprintf("(%d %d %s)", app.net.assigned_side, g.selected_unit, name))
+		}
+		res := engine.runtime_ui_execute_unit_order(&g.rt, g.viewer_side, g.selected_unit, name)
+		ok := res.status == .Accepted
+		app_finish_engine_result(app, &res, fmt.tprintf("ok %s", name))
+		return ok
 	case .Produce:
 		return app_start_offer_action(app, i32(engine.Action_Index.Produce))
 	case .Develop:
@@ -1212,7 +1700,16 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		return app_start_offer_action(app, i32(engine.Action_Index.Change_Type))
 	case .Plan:
 		if !g.has_rt || g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return false }
-		app_open_dialog(app, .Plan, "Unit Plan", "Choose a plan for the selected unit.", "", "")
+		app_open_dialog(app, .Plan, "Unit Plan",
+			"Choose a plan type, add a task, or edit standing orders.", "", "")
+		return true
+	case .Tasks:
+		if !g.has_rt || g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return false }
+		app_begin_task_picker(app)
+		return true
+	case .StandingOrders:
+		if !g.has_rt { return false }
+		app_open_standing_orders(app)
 		return true
 	case .Doctrine:
 		if !g.has_rt { return false }
@@ -1220,7 +1717,15 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		return true
 	case .Agreement:
 		if !g.has_rt { return false }
-		app_open_dialog(app, .SidePrompt, "Agreement", "Enter agreement title; Enter commits.", "", "agreement-draft")
+		app_open_agreements(app)
+		return true
+	case .SideControls:
+		if !g.has_rt { return false }
+		app_open_side_controls(app)
+		return true
+	case .Agreements:
+		if !g.has_rt { return false }
+		app_open_agreements(app)
 		return true
 	}
 	return false
@@ -1259,9 +1764,19 @@ app_dialog_confirm :: proc(app: ^UI_App) {
 	case .SaveAs:
 		if len(text) == 0 {
 			app_set_status(app, "Save cancelled: empty path")
-		} else if app_save_game_file(app, text) {
-			app_close_dialog(app)
-			return
+		} else {
+			resolved, owned := app_resolve_save_arg(app, text)
+			defer if owned { delete(resolved) }
+			if os.exists(resolved) {
+				app_open_confirm(app, "Overwrite Save",
+					fmt.tprintf("Overwrite existing save %s? Enter confirms, Esc cancels.", text),
+					"save-overwrite", text)
+				return
+			}
+			if app_save_game_file(app, text) {
+				app_close_dialog(app)
+				return
+			}
 		}
 		app.dirty = true
 		return
@@ -1274,29 +1789,56 @@ app_dialog_confirm :: proc(app: ^UI_App) {
 		app.dirty = true
 		return
 	case .FindUnit:
-		id_i, ok := strconv.parse_int(text)
-		id := i32(id_i)
-		if !ok || !g.has_rt {
-			app_set_status(app, "Invalid unit id")
-		} else if app_select_unit(app, id) {
+		if !g.has_rt {
+			app_set_status(app, "No game running")
+			app_close_dialog(app)
+			return
+		}
+		matches: []i32
+		if app.net.connected {
+			matches = app_projection_find_units(app, text)
+		} else {
+			matches = engine.runtime_ui_find_units(&g.rt, g.viewer_side, text)
+		}
+		defer delete(matches)
+		if len(matches) == 0 {
+			app_set_status(app, fmt.tprintf("No unit matches %q", strings.trim_space(text)))
+			app.dirty = true
+			return
+		}
+		if app_select_unit(app, matches[0]) {
 			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
 			q := app_selected_query(app)
 			if q.found {
 				app_map_center_on(app, lr, f32(q.x), f32(q.y))
 				app_map_clamp(app, lr)
 			}
+			if len(matches) > 1 {
+				app_set_status(app, fmt.tprintf("Found %d matches; selected #%d", len(matches), matches[0]))
+			}
 			app_close_dialog(app)
 			return
 		}
+		app_set_status(app, "Unit match not selectable")
 		app.dirty = true
 		return
 	case .Chat:
 		if len(strings.trim_space(text)) == 0 {
 			app_set_status(app, "Chat cancelled")
+		} else if app.net.connected {
+			_ = app_net_chat(app, text)
 		} else {
 			app_set_status(app, fmt.tprintf("Chat: %s", text))
 		}
 		app_close_dialog(app)
+		return
+	case .Confirm:
+		cmd := strings.clone(app.dialog_command)
+		ctext := strings.clone(app.confirm_text)
+		app_close_dialog(app)
+		app_confirm_execute(app, cmd, ctext)
+		delete(cmd)
+		delete(ctext)
 		return
 	case .ActionArgs:
 		if !app.pending_active { app_close_dialog(app); return }
@@ -1311,12 +1853,14 @@ app_dialog_confirm :: proc(app: ^UI_App) {
 	case .SidePrompt:
 		cmdn := app.dialog_command
 		spec := strings.trim_space(text)
-		if len(spec) == 0 {
+		allow_empty := cmdn == "net-host-auth" || cmdn == "net-host-hosttoken" || cmdn == "net-join-auth"
+		if len(spec) == 0 && !allow_empty {
 			app_set_status(app, "Cancelled: empty input")
 			app_close_dialog(app)
 			return
 		}
 		app_close_dialog(app)
+		if app_net_prompt_confirm(app, cmdn, spec) { return }
 		if !g.has_rt { return }
 		if cmdn == "agreement-draft" {
 			res := engine.runtime_ui_agreement_draft(&g.rt, g.viewer_side, spec)
@@ -1326,6 +1870,68 @@ app_dialog_confirm :: proc(app: ^UI_App) {
 			_ = app_game_refresh(app)
 			app_check_game_over(app)
 			app.dirty = true
+		} else if cmdn == "agreement-term" {
+			if app.selected_agreement <= 0 {
+				app_set_status(app, "Select an agreement first")
+				return
+			}
+			res := engine.runtime_ui_agreement_term(&g.rt, g.viewer_side, app.selected_agreement, spec)
+			app_finish_engine_result(app, &res, "Agreement term added")
+		} else if cmdn == "design-world" {
+			fields := strings.fields(spec)
+			defer delete(fields)
+			if len(fields) != 3 {
+				app_set_status(app, "Enter three numbers: width height circumference")
+				return
+			}
+			w, wok := strconv.parse_int(fields[0])
+			h, hok := strconv.parse_int(fields[1])
+			c, cok := strconv.parse_int(fields[2])
+			if !wok || !hok || !cok || w < 1 || h < 1 || c < 1 {
+				app_set_status(app, "Invalid world dimensions")
+				return
+			}
+			raw := fmt.tprintf("design-resize %d %d %d", w, h, c)
+			app_open_confirm(app, "Resize World",
+				fmt.tprintf("Resize world to %dx%d (circumference %d)? Enter confirms, Esc cancels.", w, h, c),
+				raw)
+		} else if cmdn == "design-export-map" {
+			derr := engine.design_map_export_file(&g.rt.st, spec, app.save_root)
+			if derr != "" { app_set_status(app, derr) }
+			else { app_set_status(app, fmt.tprintf("Exported map to %s", spec)) }
+		} else if cmdn == "design-import-map" {
+			app_open_confirm(app, "Import Map",
+				fmt.tprintf("Import map from %s and replace current map? Enter confirms, Esc cancels.", spec),
+				"design-import", spec)
+		} else if cmdn == "design-create-feature" {
+			fields := strings.fields(spec)
+			defer delete(fields)
+			if len(fields) < 1 {
+				app_set_status(app, "Enter feature-type and feature-name")
+				return
+			}
+			ftype := fields[0]
+			name := ""
+			if len(fields) > 1 { name = spec[strings.index(spec, " ") + 1:] }
+			app_design_snapshot(app)
+			fid, derr := engine.design_create_feature(&g.rt.st, ftype, name)
+			if derr != "" { app_set_status(app, derr) }
+			else {
+				g.design_feature = fid
+				app_set_status(app, fmt.tprintf("Created feature #%d %s", fid, name))
+			}
+		} else if cmdn == "design-rename-feature" {
+			if g.design_feature <= 0 { app_set_status(app, "Select a feature parameter first"); return }
+			app_design_snapshot(app)
+			derr := engine.design_rename_feature(&g.rt.st, g.design_feature, spec)
+			if derr != "" { app_set_status(app, derr) }
+			else { app_set_status(app, fmt.tprintf("Renamed feature #%d", g.design_feature)) }
+		} else if cmdn == "design-rename-unit" {
+			if g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return }
+			app_design_snapshot(app)
+			derr := engine.design_set_unit_name(&g.rt.st, g.selected_unit, spec)
+			if derr != "" { app_set_status(app, derr) }
+			else { app_set_status(app, fmt.tprintf("Renamed unit #%d", g.selected_unit)) }
 		}
 		return
 	case .CommandPrompt:
@@ -1359,14 +1965,9 @@ app_dialog_confirm :: proc(app: ^UI_App) {
 app_plan_select :: proc(app: ^UI_App, plan_index: int) {
 	g := &app.game
 	if !g.has_rt || g.selected_unit <= 0 { app_close_dialog(app); return }
-	err := engine.runtime_ui_set_plan(&g.rt, g.selected_unit, i32(plan_index))
-	if err != "" {
-		app_set_status(app, err)
-	} else {
-		app_set_status(app, fmt.tprintf("Plan set: %s", gdl.PLAN_DEFS[plan_index]))
-		_ = app_game_refresh(app)
-	}
 	app_close_dialog(app)
+	res := engine.runtime_ui_set_unit_plan(&g.rt, g.viewer_side, g.selected_unit, i32(plan_index))
+	app_finish_engine_result(app, &res, fmt.tprintf("Plan set: %s", gdl.PLAN_DEFS[plan_index]))
 }
 
 app_cycle_own_unit :: proc(app: ^UI_App, delta: int) {
@@ -1533,6 +2134,8 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 	}
 	if ev.key == .G && !ev.ctrl { _ = app_handle_menu_action(app, .Grid); return true }
 	if ev.key == .C && !ev.ctrl { _ = app_handle_menu_action(app, .Coordinates); return true }
+	if ev.key == .F && !ev.ctrl { app_end_turn(app); return true }
+	if ev.key == .A && !ev.ctrl { _ = app_handle_menu_action(app, .AttackMode); return true }
 	return false
 }
 
@@ -1865,7 +2468,127 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 					app.dirty = true
 				}
 				return true
-			case .PrefAI, .PrefAutosave, .PrefAudio, .PrefVolume:
+			case .PlanTask:
+				app_begin_task_picker(app)
+				return true
+			case .PlanStanding:
+				app_open_standing_orders(app)
+				return true
+			case .SideRow:
+				app.selected_side_target = i32(h.a)
+				app.dirty = true
+				return true
+			case .SideAICycle:
+				if app.game.has_rt {
+					cur := app_current_side_ai_type(app, app.selected_side_target)
+					next := "mplayer"
+					if cur == "mplayer" { next = "ai" }
+					else if cur == "ai" { next = "none" }
+					res := engine.runtime_ui_set_side_ai(&app.game.rt, app.selected_side_target, next)
+					app_finish_engine_result(app, &res, fmt.tprintf("Side %d AI=%s", app.selected_side_target, next))
+				}
+				return true
+			case .SideTrust:
+				if app.game.has_rt {
+					viewer := app.game.viewer_side
+					tgt := app.selected_side_target
+					if tgt == viewer {
+						app_set_status(app, "Select another side to trust/distrust")
+					} else {
+						want := !engine.runtime_ui_side_trusted(&app.game.rt, viewer, tgt)
+						res := engine.runtime_ui_side_trust(&app.game.rt, viewer, tgt, want)
+						app_finish_engine_result(app, &res, "Trust updated")
+					}
+				}
+				return true
+			case .SideSubmit:
+				if app.game.has_rt {
+					res := engine.runtime_ui_side_submit(&app.game.rt, app.game.viewer_side, app.selected_side_target, false)
+					app_finish_engine_result(app, &res, "Submitted control")
+				}
+				return true
+			case .SideRelease:
+				if app.game.has_rt {
+					res := engine.runtime_ui_side_submit(&app.game.rt, app.game.viewer_side, app.selected_side_target, true)
+					app_finish_engine_result(app, &res, "Released control")
+				}
+				return true
+			case .SideDraw:
+				if app.game.has_rt {
+					side_slot := engine.m9_side_slot_by_id(&app.game.rt.st, app.game.viewer_side)
+					cur := false
+					if side_slot >= 0 { cur = app.game.rt.st.sides[side_slot].willingtodraw }
+					res := engine.runtime_ui_side_draw(&app.game.rt, app.game.viewer_side, !cur)
+					app_finish_engine_result(app, &res, "Draw willingness updated")
+				}
+				return true
+			case .SideResign:
+				if app.game.has_rt {
+					res := engine.runtime_ui_side_resign(&app.game.rt, app.game.viewer_side)
+					app_finish_engine_result(app, &res, "Resigned")
+				}
+				return true
+			case .SideReplan:
+				if app.game.has_rt {
+					res := engine.runtime_ui_execute_side_command(&app.game.rt, app.game.viewer_side, "replan", "")
+					app_finish_engine_result(app, &res, "Replanned")
+				}
+				return true
+			case .AgreementRow:
+				app.selected_agreement = i32(h.a)
+				app.dirty = true
+				return true
+			case .AgreementNew:
+				app_open_dialog(app, .SidePrompt, "Agreement Draft",
+					"Enter agreement title; Enter commits.", "", "agreement-draft")
+				return true
+			case .AgreementTerm:
+				if app.selected_agreement <= 0 {
+					app_set_status(app, "Select an agreement first")
+				} else {
+					app_open_dialog(app, .SidePrompt, "Agreement Term",
+						"Enter agreement term text; Enter commits.", "", "agreement-term")
+				}
+				return true
+			case .AgreementPropose:
+				if app.game.has_rt && app.selected_agreement > 0 {
+					res := engine.runtime_ui_agreement_propose(&app.game.rt, app.game.viewer_side, app.selected_agreement)
+					app_finish_engine_result(app, &res, "Agreement proposed")
+				} else {
+					app_set_status(app, "Select an agreement first")
+				}
+				return true
+			case .AgreementSign:
+				if app.game.has_rt && app.selected_agreement > 0 {
+					res := engine.runtime_ui_agreement_sign(&app.game.rt, app.game.viewer_side, app.selected_agreement)
+					app_finish_engine_result(app, &res, "Agreement signed")
+				} else {
+					app_set_status(app, "Select an agreement first")
+				}
+				return true
+			case .StandingOrderAdd:
+				if app.dialog == .StandingOrders {
+					app_begin_standing_order(app)
+				} else {
+					app_open_standing_orders(app)
+				}
+				return true
+			case .StandingOrderClear:
+				if app.game.has_rt {
+					res := engine.runtime_ui_clear_standing_orders(&app.game.rt, app.game.viewer_side)
+					app_finish_engine_result(app, &res, "Standing orders cleared")
+				}
+				return true
+			case .DesignParam:
+				app_design_adjust_param(app, Design_Param(h.a), h.b)
+				return true
+			case .DesignAction:
+				app_design_action(app, Design_Action(h.a))
+				return true
+			case .NetAction:
+				app_net_action(app, Net_Action(h.a))
+				return true
+			case .PrefAI, .PrefAutosave, .PrefAudio, .PrefVolume, .PrefScale, .PrefVerbosity:
 				app_pref_update(app, h.kind)
 				return true
 			}
@@ -1954,6 +2677,11 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 app_end_turn :: proc(app: ^UI_App) {
 	g := &app.game
 	if !g.has_rt { return }
+	if app.net.connected && app.net.started {
+		app_cancel_targeting(app)
+		_ = app_net_command(app, fmt.tprintf("(%d 1 fin)", app.net.assigned_side))
+		return
+	}
 	if engine.runtime_turn_loop_active(&g.rt) { return }
 	app_cancel_targeting(app)
 	res := engine.runtime_ui_end_turn(&g.rt, g.viewer_side)
@@ -1995,6 +2723,29 @@ app_execute_structured_action :: proc(app: ^UI_App, kind: i32) -> bool {
 
 app_finish_pending_action :: proc(app: ^UI_App) {
 	if !app.pending_active { return }
+	g := &app.game
+	if app.pending_kind == -6 {
+		app_standing_order_finish(app)
+		return
+	}
+	if app.pending_kind == -4 {
+		argc := 0
+		if app.pending_task_kind > 0 && int(app.pending_task_kind) < len(gdl.TASK_DEFS) {
+			argc = len(gdl.TASK_DEFS[app.pending_task_kind].argtypes)
+		}
+		task_args := make([]i32, argc)
+		defer delete(task_args)
+		for i := 0; i < argc; i += 1 { task_args[i] = app.pending_task_args[i] }
+		task_kind := app.pending_task_kind
+		app_cancel_pending_action(app)
+		res := engine.runtime_ui_execute_task(&g.rt, g.viewer_side, g.selected_unit, task_kind, task_args)
+		app_finish_engine_result(app, &res, "Task queued")
+		return
+	}
+	if app.pending_kind == -5 {
+		app_standing_order_finish(app)
+		return
+	}
 	action := app.pending_action
 	app_cancel_pending_action(app)
 	_ = app_execute_action_state(app, action)
@@ -2054,6 +2805,460 @@ app_choose_action :: proc(app: ^UI_App, name: string) -> bool {
 	return false
 }
 
+app_action_arg_label_design :: proc(param: Design_Param) -> string {
+	switch param {
+	case .Terrain: return "Terrain"
+	case .Direction: return "Direction"
+	case .Side: return "Side"
+	case .Material: return "Material"
+	case .Feature: return "Feature"
+	case .Unit: return "Unit type"
+	case .Radius: return "Radius"
+	case .Value: return "Value"
+	case .Value2: return "Cloud bottom"
+	case .Value3: return "Cloud height"
+	case .Tool: return "Tool"
+	}
+	return "Value"
+}
+
+app_design_tool_label :: proc(t: Design_Tool) -> string {
+	switch t {
+	case .Terrain: return "Terrain"
+	case .BorderAdd: return "Add Border"
+	case .BorderRemove: return "Remove Border"
+	case .ConnectionAdd: return "Add Connection"
+	case .ConnectionRemove: return "Remove Connection"
+	case .Coating: return "Coating"
+	case .People: return "People"
+	case .Control: return "Control"
+	case .Feature: return "Feature"
+	case .ElevationSet: return "Set Elevation"
+	case .ElevationAdd: return "Add Elevation"
+	case .Temperature: return "Temperature"
+	case .Material: return "Material"
+	case .Clouds: return "Clouds"
+	case .Winds: return "Winds"
+	case .View: return "Side View"
+	case .PlaceUnit: return "Place Unit"
+	case .TeleportUnit: return "Teleport Unit"
+	}
+	return "Terrain"
+}
+
+app_design_snapshot :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt { return }
+	if len(app.design_undo) > 0 { delete(app.design_undo) }
+	app.design_undo = engine.runtime_save_bytes(&g.rt)
+}
+
+app_design_undo :: proc(app: ^UI_App) -> bool {
+	g := &app.game
+	if !g.has_rt { return false }
+	if len(app.design_undo) == 0 {
+		app_set_status(app, "No design edit to undo")
+		return false
+	}
+	rt, err := engine.runtime_load_bytes(app.design_undo)
+	if err != "" {
+		app_set_status(app, fmt.tprintf("undo failed: %s", err))
+		return false
+	}
+	rt.defer_turn_loop = app.incremental_turns
+	if g.proj_valid { engine.projection_clear(&g.proj); g.proj_valid = false }
+	engine.runtime_destroy(&g.rt)
+	g.rt = rt
+	g.has_rt = true
+	_ = app_game_refresh(app)
+	app_set_status(app, "Design edit undone")
+	app.dirty = true
+	return true
+}
+
+app_design_param_relevant :: proc(tool: Design_Tool, param: Design_Param) -> bool {
+	switch param {
+	case .Tool: return true
+	case .Terrain: return tool == .Terrain || tool == .BorderAdd || tool == .BorderRemove ||
+		tool == .ConnectionAdd || tool == .ConnectionRemove || tool == .Coating
+	case .Direction: return tool == .BorderAdd || tool == .BorderRemove ||
+		tool == .ConnectionAdd || tool == .ConnectionRemove || tool == .Winds
+	case .Side: return tool == .People || tool == .Control || tool == .View || tool == .PlaceUnit
+	case .Material: return tool == .Material
+	case .Feature: return tool == .Feature
+	case .Unit: return tool == .PlaceUnit
+	case .Radius: return tool == .Terrain || tool == .Coating || tool == .People ||
+		tool == .Control || tool == .Feature || tool == .ElevationSet || tool == .ElevationAdd ||
+		tool == .Temperature || tool == .Material || tool == .Clouds || tool == .Winds ||
+		tool == .View
+	case .Value: return tool == .Coating || tool == .ElevationSet || tool == .ElevationAdd ||
+		tool == .Temperature || tool == .Material || tool == .Clouds || tool == .Winds ||
+		tool == .View
+	case .Value2, .Value3: return tool == .Clouds
+	}
+	return false
+}
+
+app_design_param_text :: proc(app: ^UI_App, param: Design_Param) -> string {
+	g := &app.game
+	switch param {
+	case .Tool: return app_design_tool_label(g.design_tool)
+	case .Terrain:
+		if len(g.rt.st.terrain.rows) == 0 { return "none" }
+		ti := clamp(g.design_terrain, 0, len(g.rt.st.terrain.rows) - 1)
+		return g.rt.st.terrain.rows[ti].name
+	case .Direction:
+		dirs := [8]string{"NE", "E", "SE", "SW", "W", "NW", "N", "S"}
+		if g.design_dir < 0 || g.design_dir >= len(dirs) { return "?" }
+		return dirs[g.design_dir]
+	case .Side:
+		if g.design_side <= 0 { return "nobody" }
+		return app_side_name(app, g.design_side)
+	case .Material:
+		if len(g.rt.st.materials.rows) == 0 { return "none" }
+		mi := clamp(g.design_material, 0, len(g.rt.st.materials.rows) - 1)
+		return g.rt.st.materials.rows[mi].name
+	case .Feature:
+		if g.design_feature <= 0 { return "none" }
+		for &f in g.rt.st.features {
+			if f.id == g.design_feature {
+				if len(f.name) > 0 { return fmt.tprintf("#%d %s", f.id, f.name) }
+				return fmt.tprintf("#%d %s", f.id, f.feattype)
+			}
+		}
+		return "none"
+	case .Unit:
+		if len(g.rt.st.units_def.rows) == 0 { return "none" }
+		ui := clamp(g.design_unit, 0, len(g.rt.st.units_def.rows) - 1)
+		return g.rt.st.units_def.rows[ui].name
+	case .Radius: return fmt.tprintf("%d", g.design_radius)
+	case .Value: return fmt.tprintf("%d", g.design_value)
+	case .Value2: return fmt.tprintf("%d", g.design_value2)
+	case .Value3: return fmt.tprintf("%d", g.design_value3)
+	}
+	return ""
+}
+
+app_design_cycle_tool :: proc(app: ^UI_App, delta: int) {
+	g := &app.game
+	n := int(max(Design_Tool)) + 1
+	idx := (int(g.design_tool) + delta) % n
+	if idx < 0 { idx += n }
+	g.design_tool = Design_Tool(idx)
+	g.design_place = g.design_tool == .PlaceUnit
+	app.dirty = true
+}
+
+app_design_adjust_param :: proc(app: ^UI_App, param: Design_Param, delta: int) {
+	g := &app.game
+	if delta == 0 { return }
+	switch param {
+	case .Tool:
+		app_design_cycle_tool(app, delta)
+	case .Terrain:
+		n := len(g.rt.st.terrain.rows)
+		if n > 0 {
+			g.design_terrain = ((g.design_terrain + delta) % n + n) % n
+		}
+	case .Direction:
+		n := int(engine.NUMDIRS)
+		if g.design_tool == .Winds { n = 8 }
+		g.design_dir = ((g.design_dir + delta) % n + n) % n
+	case .Side:
+		ids := make([dynamic]i32)
+		defer delete(ids)
+		if g.design_tool != .PlaceUnit { append(&ids, 0) }
+		for &s in g.rt.st.sides {
+			if s.id > 0 { append(&ids, s.id) }
+		}
+		if len(ids) == 0 { return }
+		cur := 0
+		for id, i in ids { if id == g.design_side { cur = i; break } }
+		cur = ((cur + delta) % len(ids) + len(ids)) % len(ids)
+		g.design_side = ids[cur]
+	case .Material:
+		n := len(g.rt.st.materials.rows)
+		if n > 0 {
+			g.design_material = ((g.design_material + delta) % n + n) % n
+		}
+	case .Feature:
+		fids := make([dynamic]i32)
+		defer delete(fids)
+		append(&fids, 0)
+		for &f in g.rt.st.features { append(&fids, f.id) }
+		cur := 0
+		for id, i in fids { if id == g.design_feature { cur = i; break } }
+		cur = ((cur + delta) % len(fids) + len(fids)) % len(fids)
+		g.design_feature = fids[cur]
+	case .Unit:
+		n := len(g.rt.st.units_def.rows)
+		if n > 0 {
+			g.design_unit = ((g.design_unit + delta) % n + n) % n
+		}
+	case .Radius:
+		g.design_radius = clamp(g.design_radius + delta, 0, 8)
+	case .Value:
+		g.design_value = clamp(g.design_value + delta, -32768, 32767)
+	case .Value2:
+		g.design_value2 = clamp(g.design_value2 + delta, -32768, 32767)
+	case .Value3:
+		g.design_value3 = clamp(g.design_value3 + delta, -32768, 32767)
+	}
+	app.dirty = true
+}
+
+app_design_apply_cell :: proc(app: ^UI_App, tx, ty: i32) {
+	g := &app.game
+	if !g.has_rt { return }
+	x := tx; y := ty
+	if g.design_place || g.design_tool == .PlaceUnit {
+		if len(g.rt.st.units_def.rows) == 0 { app_set_status(app, "No unit types available"); return }
+		ti := clamp(g.design_unit, 0, len(g.rt.st.units_def.rows) - 1)
+		side_id := g.design_side
+		if side_id <= 0 { side_id = g.viewer_side }
+		ut_name := g.rt.st.units_def.rows[ti].name
+		app_design_snapshot(app)
+		uid, derr := engine.design_create_unit(&g.rt.st, ut_name, side_id, x, y)
+		if derr != "" { app_set_status(app, derr) }
+		else {
+			g.selected_unit = uid
+			app_set_status(app, fmt.tprintf("Placed unit %s #%d at %d,%d", ut_name, uid, tx, ty))
+		}
+		_ = app_game_refresh(app)
+		app.dirty = true
+		return
+	}
+	if g.design_tool == .TeleportUnit {
+		if g.selected_unit <= 0 { app_set_status(app, "Select a unit to teleport"); return }
+		app_design_snapshot(app)
+		derr := engine.design_teleport_unit(&g.rt.st, g.selected_unit, x, y)
+		if derr != "" { app_set_status(app, derr) }
+		else { app_set_status(app, fmt.tprintf("Teleported unit #%d to %d,%d", g.selected_unit, tx, ty)) }
+		_ = app_game_refresh(app)
+		app.dirty = true
+		return
+	}
+	app_design_snapshot(app)
+	derr := ""
+	label := ""
+	switch g.design_tool {
+	case .Terrain:
+		if len(g.rt.st.terrain.rows) == 0 { app_set_status(app, "No terrain types available"); return }
+		ti := clamp(g.design_terrain, 0, len(g.rt.st.terrain.rows) - 1)
+		derr = engine.design_paint_cell(&g.rt.st, x, y, i32(g.design_radius), ti)
+		label = fmt.tprintf("Painted %s at %d,%d", g.rt.st.terrain.rows[ti].name, tx, ty)
+	case .BorderAdd, .BorderRemove:
+		ti := clamp(g.design_terrain, 0, max(0, len(g.rt.st.terrain.rows) - 1))
+		mode: i32 = 1 if g.design_tool == .BorderAdd else 0
+		derr = engine.design_paint_border(&g.rt.st, x, y, i32(g.design_dir), ti, mode)
+		label = fmt.tprintf("Updated border at %d,%d", tx, ty)
+	case .ConnectionAdd, .ConnectionRemove:
+		ti := clamp(g.design_terrain, 0, max(0, len(g.rt.st.terrain.rows) - 1))
+		mode: i32 = 1 if g.design_tool == .ConnectionAdd else 0
+		derr = engine.design_paint_connection(&g.rt.st, x, y, i32(g.design_dir), ti, mode)
+		label = fmt.tprintf("Updated connection at %d,%d", tx, ty)
+	case .Coating:
+		ti := clamp(g.design_terrain, 0, max(0, len(g.rt.st.terrain.rows) - 1))
+		depth := i32(clamp(g.design_value, 0, 100))
+		derr = engine.design_paint_coating(&g.rt.st, x, y, i32(g.design_radius), ti, depth)
+		label = fmt.tprintf("Painted coating %s at %d,%d", g.rt.st.terrain.rows[ti].name, tx, ty)
+	case .People:
+		side_id := g.design_side
+		allow_nobody := side_id <= 0
+		if allow_nobody { side_id = -1 }
+		derr = engine.design_paint_people(&g.rt.st, x, y, i32(g.design_radius), side_id, allow_nobody)
+		label = fmt.tprintf("Updated people at %d,%d", tx, ty)
+	case .Control:
+		side_id := g.design_side
+		allow_nobody := side_id <= 0
+		if allow_nobody { side_id = -1 }
+		derr = engine.design_paint_control(&g.rt.st, x, y, i32(g.design_radius), side_id, allow_nobody)
+		label = fmt.tprintf("Updated control at %d,%d", tx, ty)
+	case .Feature:
+		derr = engine.design_paint_feature(&g.rt.st, x, y, i32(g.design_radius), i32(g.design_feature))
+		label = fmt.tprintf("Painted feature at %d,%d", tx, ty)
+	case .ElevationSet, .ElevationAdd:
+		code := i32(0) if g.design_tool == .ElevationSet else i32(1)
+		derr = engine.design_paint_elevation(&g.rt.st, x, y, i32(g.design_radius), code,
+			i32(g.design_value), 0)
+		label = fmt.tprintf("Updated elevation at %d,%d", tx, ty)
+	case .Temperature:
+		derr = engine.design_paint_temperature(&g.rt.st, x, y, i32(g.design_radius), i32(g.design_value))
+		label = fmt.tprintf("Updated temperature at %d,%d", tx, ty)
+	case .Material:
+		if len(g.rt.st.materials.rows) == 0 { app_set_status(app, "No materials available"); return }
+		mi := clamp(g.design_material, 0, len(g.rt.st.materials.rows) - 1)
+		derr = engine.design_paint_material(&g.rt.st, x, y, i32(g.design_radius), mi,
+			i64(clamp(g.design_value, 0, 1000000)))
+		label = fmt.tprintf("Updated material %s at %d,%d", g.rt.st.materials.rows[mi].name, tx, ty)
+	case .Clouds:
+		derr = engine.design_paint_clouds(&g.rt.st, x, y, i32(g.design_radius),
+			i32(g.design_value), i32(g.design_value2), i32(g.design_value3))
+		label = fmt.tprintf("Updated clouds at %d,%d", tx, ty)
+	case .Winds:
+		derr = engine.design_paint_winds(&g.rt.st, x, y, i32(g.design_radius),
+			i32(g.design_dir % 8), i32(g.design_value))
+		label = fmt.tprintf("Updated winds at %d,%d", tx, ty)
+	case .View:
+		side_id := g.design_side
+		if side_id <= 0 { side_id = g.viewer_side }
+		derr = engine.design_paint_view(&g.rt.st, side_id, x, y, i32(g.design_radius),
+			i32(g.design_value), 1)
+		label = fmt.tprintf("Updated side view at %d,%d", tx, ty)
+	case .PlaceUnit, .TeleportUnit:
+		// Handled above.
+	}
+	if derr != "" { app_set_status(app, derr) }
+	else { app_set_status(app, label) }
+	_ = app_game_refresh(app)
+	app.dirty = true
+}
+
+app_open_confirm :: proc(app: ^UI_App, title, message, cmd: string, text: string = "") {
+	app_open_dialog(app, .Confirm, title, message, "", cmd)
+	if len(text) > 0 { app.confirm_text = strings.clone(text) }
+}
+
+app_design_action :: proc(app: ^UI_App, action: Design_Action) {
+	g := &app.game
+	if !g.has_rt { return }
+	switch action {
+	case .Undo:
+		app_design_undo(app)
+	case .WorldSize:
+		app_open_dialog(app, .SidePrompt, "World Size",
+			"Enter width height circumference; Enter asks for confirmation.", "", "design-world")
+	case .ExportMap:
+		app_open_dialog(app, .SidePrompt, "Export Map",
+			"Enter export path under save root; Enter exports.", "", "design-export-map")
+	case .ImportMap:
+		app_open_dialog(app, .SidePrompt, "Import Map",
+			"Enter map file path under save root; Enter asks for confirmation.", "", "design-import-map")
+	case .CreateFeature:
+		app_open_dialog(app, .SidePrompt, "Create Feature",
+			"Enter feature-type feature-name; Enter creates.", "", "design-create-feature")
+	case .DeleteFeature:
+		if g.design_feature <= 0 {
+			app_set_status(app, "Select a feature parameter first")
+		} else {
+			app_open_confirm(app, "Delete Feature",
+				fmt.tprintf("Delete feature #%d? Enter confirms, Esc cancels.", g.design_feature),
+				fmt.tprintf("design-delete-feature %d", g.design_feature))
+		}
+	case .RenameFeature:
+		if g.design_feature <= 0 {
+			app_set_status(app, "Select a feature parameter first")
+		} else {
+			app_open_dialog(app, .SidePrompt, "Rename Feature",
+				"Enter new feature name; Enter commits.", "", "design-rename-feature")
+		}
+	case .UnitSide:
+		if g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return }
+		side_id := g.design_side
+		if side_id <= 0 { side_id = g.viewer_side }
+		app_design_snapshot(app)
+		derr := engine.design_change_unit_side(&g.rt.st, g.selected_unit, side_id)
+		if derr != "" { app_set_status(app, derr) }
+		else { app_set_status(app, fmt.tprintf("Unit #%d changed to side %d", g.selected_unit, side_id)) }
+		_ = app_game_refresh(app)
+		app.dirty = true
+	case .UnitHP:
+		if g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return }
+		app_design_snapshot(app)
+		derr := engine.design_set_unit_hp(&g.rt.st, g.selected_unit, i32(clamp(g.design_value, 0, 100000)))
+		if derr != "" { app_set_status(app, derr) }
+		else { app_set_status(app, fmt.tprintf("Unit #%d HP set to %d", g.selected_unit, g.design_value)) }
+		_ = app_game_refresh(app)
+		app.dirty = true
+	case .UnitRemove:
+		if g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return }
+		app_open_confirm(app, "Remove Unit",
+			fmt.tprintf("Remove selected unit #%d? Enter confirms, Esc cancels.", g.selected_unit),
+			fmt.tprintf("design-remove-unit %d", g.selected_unit))
+	case .UnitRename:
+		if g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return }
+		app_open_dialog(app, .SidePrompt, "Rename Unit",
+			"Enter new unit name; Enter commits.", "", "design-rename-unit")
+	case .UnitResupply:
+		if g.selected_unit <= 0 { app_set_status(app, "Select a unit first"); return }
+		app_design_snapshot(app)
+		amt := i32(clamp(g.design_value, 0, 10000))
+		target_id, results, derr := engine.design_give_supplies(&g.rt.st, g.selected_unit, amt)
+		if len(results) > 0 { delete(results) }
+		if derr != "" { app_set_status(app, derr) }
+		else if target_id > 0 { app_set_status(app, fmt.tprintf("Supplies given toward unit #%d", target_id)) }
+		else { app_set_status(app, "No supply target found") }
+		_ = app_game_refresh(app)
+		app.dirty = true
+	case .Teleport:
+		g.design_tool = .TeleportUnit
+		g.design_place = false
+		app_set_status(app, "Teleport tool active; close palette and click destination cell")
+		app.dirty = true
+	}
+}
+
+app_confirm_execute :: proc(app: ^UI_App, cmd: string, text: string) {
+	g := &app.game
+	if !g.has_rt { return }
+	if cmd == "save-overwrite" {
+		_ = app_save_game_file(app, text)
+		return
+	}
+	if strings.has_prefix(cmd, "design-resize ") {
+		fields := strings.fields(cmd)
+		defer delete(fields)
+		if len(fields) < 4 { app_set_status(app, "Invalid resize confirmation"); return }
+		w, wok := strconv.parse_int(fields[1])
+		h, hok := strconv.parse_int(fields[2])
+		c, cok := strconv.parse_int(fields[3])
+		if !wok || !hok || !cok { app_set_status(app, "Invalid resize values"); return }
+		app_design_snapshot(app)
+		derr := engine.design_resize_world(&g.rt.st, i32(w), i32(h), i32(c))
+		if derr != "" { app_set_status(app, derr) }
+		else { app_set_status(app, fmt.tprintf("World resized to %dx%d circumference %d", w, h, c)) }
+		_ = app_game_refresh(app)
+		app.dirty = true
+	} else if cmd == "design-import" {
+		app_design_snapshot(app)
+		derr := engine.design_map_import_file(&g.rt.st, text, app.save_root)
+		if derr != "" { app_set_status(app, derr) }
+		else { app_set_status(app, fmt.tprintf("Imported map %s", text)) }
+		_ = app_game_refresh(app)
+		app.dirty = true
+	} else if strings.has_prefix(cmd, "design-delete-feature ") {
+		fields := strings.fields(cmd)
+		defer delete(fields)
+		if len(fields) < 2 { app_set_status(app, "Invalid feature confirmation"); return }
+		fid, ok := strconv.parse_int(fields[1])
+		if !ok { app_set_status(app, "Invalid feature id"); return }
+		app_design_snapshot(app)
+		derr := engine.design_delete_feature(&g.rt.st, i32(fid))
+		if derr != "" { app_set_status(app, derr) }
+		else {
+			if g.design_feature == i32(fid) { g.design_feature = 0 }
+			app_set_status(app, fmt.tprintf("Deleted feature #%d", fid))
+		}
+		_ = app_game_refresh(app)
+		app.dirty = true
+	} else if strings.has_prefix(cmd, "design-remove-unit ") {
+		fields := strings.fields(cmd)
+		defer delete(fields)
+		if len(fields) < 2 { app_set_status(app, "Invalid unit confirmation"); return }
+		uid, ok := strconv.parse_int(fields[1])
+		if !ok { app_set_status(app, "Invalid unit id"); return }
+		app_design_snapshot(app)
+		derr := engine.design_remove_unit(&g.rt.st, i32(uid))
+		if derr != "" { app_set_status(app, derr) }
+		else {
+			if g.selected_unit == i32(uid) { g.selected_unit = -1 }
+			app_set_status(app, fmt.tprintf("Removed unit #%d", uid))
+		}
+		_ = app_game_refresh(app)
+		app.dirty = true
+	}
+}
+
 app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 	g := &app.game
 	if !g.has_rt || !g.proj_valid { return }
@@ -2065,6 +3270,10 @@ app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 	tx, ty, ok := app_map_tile_at(app, lr, px, py)
 	if !ok { return }
 	g.last_x = tx; g.last_y = ty
+	if app.net.connected && app.net.started {
+		_ = app_net_game_click(app, tx, ty)
+		return
+	}
 	if app.pending_active && app.pending_cell_slot >= 0 {
 		info := engine.runtime_ui_cell_info(&g.rt, &g.proj, tx, ty)
 		if !info.in_area {
@@ -2072,9 +3281,17 @@ app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 			return
 		}
 		slot := app.pending_cell_slot
-		app.pending_action.args[slot] = tx
+		if app.pending_kind == -4 || app.pending_kind == -6 {
+			app.pending_task_args[slot] = tx
+		} else {
+			app.pending_action.args[slot] = tx
+		}
 		if slot + 1 < len(app.pending_argtypes) && app.pending_argtypes[slot + 1] == 'y' {
-			app.pending_action.args[slot + 1] = ty
+			if app.pending_kind == -4 || app.pending_kind == -6 {
+				app.pending_task_args[slot + 1] = ty
+			} else {
+				app.pending_action.args[slot + 1] = ty
+			}
 			app.pending_slot = slot + 2
 		} else {
 			app.pending_slot = slot + 1
@@ -2084,27 +3301,9 @@ app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 		app.dirty = true
 		return
 	}
-	// Design mode paints terrain or places units through the M14 headless API.
+	// Design mode applies the selected M14 authoring tool/parameters.
 	if g.design_mode {
-		if g.design_place {
-			if len(g.rt.st.units_def.rows) == 0 { return }
-			ti := clamp(g.design_unit, 0, len(g.rt.st.units_def.rows) - 1)
-			ut_name := g.rt.st.units_def.rows[ti].name
-			uid, derr := engine.design_create_unit(&g.rt.st, ut_name, g.viewer_side, tx, ty)
-			if derr != "" { app_set_status(app, derr) }
-			else {
-				g.selected_unit = uid
-				app_set_status(app, fmt.tprintf("Placed unit %s #%d at %d,%d", ut_name, uid, tx, ty))
-			}
-		} else {
-			if len(g.rt.st.terrain.rows) == 0 { return }
-			ti := clamp(g.design_terrain, 0, len(g.rt.st.terrain.rows) - 1)
-			derr := engine.design_paint_cell(&g.rt.st, tx, ty, 0, ti)
-			if derr != "" { app_set_status(app, derr) }
-			else { app_set_status(app, fmt.tprintf("Painted %s at %d,%d", g.rt.st.terrain.rows[ti].name, tx, ty)) }
-		}
-		_ = app_game_refresh(app)
-		app.dirty = true
+		app_design_apply_cell(app, tx, ty)
 		return
 	}
 	if !engine.runtime_ui_cell_info(&g.rt, &g.proj, tx, ty).visible {
@@ -2196,12 +3395,18 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	canvas_fill_rect(c, 0, 0, c.fb.width, c.fb.height, 4, 8, 14, 150)
 	w := min(560, c.fb.width - 40)
 	h_plan := 0
-	if app.dialog == .Plan { h_plan = 30 + 30 * len(gdl.PLAN_DEFS) + 44 }
+	if app.dialog == .Plan { h_plan = 30 + 30 * len(gdl.PLAN_DEFS) + 72 }
 	h := 190 if h_plan == 0 else h_plan
 	if app.dialog == .Scores || app.dialog == .Research || app.dialog == .ResearchReport { h = 260 }
 	if app.dialog == .ActionArgs { h = min(c.fb.height - 20, 360) }
 	if app.dialog == .Open || app.dialog == .SaveAs { h = min(c.fb.height - 20, 320) }
-	if app.dialog == .Preferences { h = 230 }
+	if app.dialog == .Preferences { h = 270 }
+	if app.dialog == .SideControls || app.dialog == .Agreements || app.dialog == .StandingOrders {
+		h = min(c.fb.height - 20, 360)
+	}
+	if app.dialog == .Design { h = min(c.fb.height - 20, 460) }
+	if app.dialog == .Confirm { h = 200 }
+	if app.dialog == .NetLobby { h = min(c.fb.height - 20, 420) }
 	x := (c.fb.width - w) / 2
 	y := (c.fb.height - h) / 2
 	panel := Rect{x = x, y = y, w = w, h = h}
@@ -2223,6 +3428,12 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		case .Plan: title = "Unit Plan"
 		case .ActionArgs: title = "Action"
 		case .SidePrompt: title = "Side Command"
+		case .SideControls: title = "Side Controls"
+		case .Agreements: title = "Agreements"
+		case .StandingOrders: title = "Standing Orders"
+		case .Confirm: title = "Confirm"
+		case .Design: title = "Design Palette"
+		case .NetLobby: title = "Network Lobby"
 		}
 	}
 	theme_text_clipped(c, Rect{x = x + 12, y = y + 8, w = w - 24, h = 20}, x + 12, y + 8, title, T_ACCENT, 1.6)
@@ -2237,6 +3448,11 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	if app.dialog == .ActionArgs { msg_limit = y + 60 }
 	if app.dialog == .Open || app.dialog == .SaveAs { msg_limit = y + 56 }
 	if app.dialog == .Preferences { msg_limit = y + 60 }
+	if app.dialog == .SideControls || app.dialog == .Agreements || app.dialog == .StandingOrders || app.dialog == .Design {
+		msg_limit = y + 56
+	}
+	if app.dialog == .Confirm { msg_limit = y + 80 }
+	if app.dialog == .NetLobby { msg_limit = y + 56 }
 	// Parse lines/newlines manually.
 	start := 0
 	for i := 0; i <= len(message) && ly < msg_limit; i += 1 {
@@ -2260,6 +3476,97 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			theme_button(c, r, p, hot, false, false)
 			app_list_add_hot(app, r, .PlanChoice, i, 0, p)
 			by += 28
+		}
+		task_r := Rect{x = x + 20, y = by, w = 170, h = 22}
+		theme_button(c, task_r, "Add Task...", rect_contains(task_r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, task_r, .PlanTask, 0, 0, "Add Task")
+		stand_r := Rect{x = x + 200, y = by, w = 190, h = 22}
+		theme_button(c, stand_r, "Standing Orders...", rect_contains(stand_r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, stand_r, .PlanStanding, 0, 0, "Standing Orders")
+	}
+	if app.dialog == .SideControls || app.dialog == .Agreements || app.dialog == .StandingOrders {
+		cy := y + 60
+		if app.dialog == .SideControls {
+			if app.game.has_rt {
+				for &sd, si in app.game.rt.st.sides {
+					if sd.id <= 0 { continue }
+					r := Rect{x = x + 14, y = cy, w = w - 28, h = 14}
+					if app.selected_side_target == sd.id { theme_fill(c, r, T_SELECT) }
+					else if rect_contains(r, app.hover_x, app.hover_y) { theme_fill(c, r, T_HOVER) }
+					ai := app_current_side_ai_type(app, sd.id)
+					line := fmt.tprintf("side %d %s | ingame=%v active=%v AI=%s", sd.id,
+						engine.m9_side_name_str(&app.game.rt.st, si), sd.ingame, sd.active, ai)
+					theme_text_clipped(c, r, r.x + 4, r.y + 2, line, T_TEXT, 1.0)
+					app_list_add_hot(app, r, .SideRow, int(sd.id), 0, line)
+					cy += 15
+				}
+			}
+			target := app.selected_side_target
+			status_line := fmt.tprintf("Selected target side: %d %s | viewer side: %d",
+				target, app_side_name(app, target), app.game.viewer_side)
+			theme_text_clipped(c, Rect{x = x + 14, y = cy + 4, w = w - 28, h = 14},
+				x + 14, cy + 4, status_line, T_TEXT_DIM, 1.0)
+			btns := [8]struct{label: string, kind: Hot_Kind}{
+				{"Cycle AI", .SideAICycle}, {"Toggle Trust", .SideTrust},
+				{"Submit To", .SideSubmit}, {"Release", .SideRelease},
+				{"Toggle Draw", .SideDraw}, {"Resign", .SideResign},
+				{"Replan", .SideReplan}, {"Standing Orders", .StandingOrderAdd},
+			}
+			bx := x + 20
+			by2 := y + h - 108
+			for b, i in btns {
+				if i == 4 { bx = x + 20; by2 += 28 }
+				r := Rect{x = bx, y = by2, w = 118, h = 22}
+				theme_button(c, r, b.label, rect_contains(r, app.hover_x, app.hover_y), false, false)
+				app_list_add_hot(app, r, b.kind, 0, 0, b.label)
+				bx += 124
+			}
+		} else if app.dialog == .Agreements {
+			rows := engine.runtime_ui_agreement_list(&app.game.rt)
+			if len(rows) == 0 {
+				theme_text_clipped(c, Rect{x = x + 14, y = cy, w = w - 28, h = 14},
+					x + 14, cy, "(no agreements yet; use New Draft)", T_TEXT_DIM, 1.0)
+			}
+			for &row, ri in rows {
+				if ri >= 8 { break }
+				r := Rect{x = x + 14, y = cy, w = w - 28, h = 14}
+				if app.selected_agreement == row.id { theme_fill(c, r, T_SELECT) }
+				else if rect_contains(r, app.hover_x, app.hover_y) { theme_fill(c, r, T_HOVER) }
+				line := fmt.tprintf("#%d %s [%s] terms=%d", row.id, row.name, row.state_name, row.term_count)
+				theme_text_clipped(c, r, r.x + 4, r.y + 2, line, T_TEXT, 1.0)
+				app_list_add_hot(app, r, .AgreementRow, int(row.id), 0, line)
+				cy += 15
+			}
+			engine.runtime_ui_agreement_list_destroy(rows)
+			btns := [4]struct{label: string, kind: Hot_Kind}{
+				{"New Draft...", .AgreementNew}, {"Add Term...", .AgreementTerm},
+				{"Propose", .AgreementPropose}, {"Sign", .AgreementSign},
+			}
+			bx := x + 20
+			by2 := y + h - 76
+			for b in btns {
+				r := Rect{x = bx, y = by2, w = 120, h = 22}
+				theme_button(c, r, b.label, rect_contains(r, app.hover_x, app.hover_y), false, false)
+				app_list_add_hot(app, r, b.kind, 0, 0, b.label)
+				bx += 126
+			}
+		} else if app.dialog == .StandingOrders {
+			summary := engine.runtime_ui_standing_orders_summary(&app.game.rt, app.game.viewer_side)
+			defer delete(summary)
+			it := summary
+			sy := cy
+			for line in strings.split_lines_iterator(&it) {
+				if sy > y + h - 84 { break }
+				theme_text_clipped(c, Rect{x = x + 14, y = sy, w = w - 28, h = 14},
+					x + 14, sy, line, T_TEXT, 1.0)
+				sy += 13
+			}
+			add_r := Rect{x = x + 20, y = y + h - 76, w = 150, h = 22}
+			theme_button(c, add_r, "Add Standing Order...", rect_contains(add_r, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, add_r, .StandingOrderAdd, 0, 0, "Add")
+			clr_r := Rect{x = x + 178, y = y + h - 76, w = 120, h = 22}
+			theme_button(c, clr_r, "Clear All", rect_contains(clr_r, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, clr_r, .StandingOrderClear, 0, 0, "Clear")
 		}
 	}
 		if app.dialog == .Open || app.dialog == .SaveAs {
@@ -2288,11 +3595,14 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		}
 	}
 	if app.dialog == .Preferences {
-		prefs := [4]struct{kind: Hot_Kind, label: string}{
+		verb := [3]string{"quiet", "normal", "verbose"}
+		prefs := [6]struct{kind: Hot_Kind, label: string}{
 			{.PrefAI, fmt.tprintf("AI turn steps/frame: %d", app.pref_ai_passes)},
 			{.PrefAutosave, fmt.tprintf("Autosave: %v", app.pref_autosave)},
 			{.PrefAudio, fmt.tprintf("Audio enabled: %v", app.pref_audio_enabled)},
 			{.PrefVolume, fmt.tprintf("Volume: %d%%", app.pref_volume)},
+			{.PrefScale, fmt.tprintf("Window scale (next launch): %d%%", app.pref_window_scale)},
+			{.PrefVerbosity, fmt.tprintf("Notice verbosity: %s", verb[clamp(app.pref_notice_verbosity, 0, 2)])},
 		}
 		py := y + 66
 		for p in prefs {
@@ -2302,13 +3612,91 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			py += 26
 		}
 	}
+	if app.dialog == .Design {
+		cy := y + 54
+		tool_row := Rect{x = x + 14, y = cy, w = w - 28, h = 20}
+		theme_text_clipped(c, tool_row, tool_row.x + 4, tool_row.y + 5,
+			fmt.tprintf("Tool: %s", app_design_tool_label(app.game.design_tool)), T_ACCENT, 1.05)
+		prev_r := Rect{x = tool_row.x + tool_row.w - 78, y = cy, w = 34, h = 20}
+		next_r := Rect{x = tool_row.x + tool_row.w - 40, y = cy, w = 34, h = 20}
+		theme_button(c, prev_r, "<", rect_contains(prev_r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, prev_r, .DesignParam, int(Design_Param.Tool), -1, "ToolPrev")
+		theme_button(c, next_r, ">", rect_contains(next_r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, next_r, .DesignParam, int(Design_Param.Tool), 1, "ToolNext")
+		cy += 24
+		params := [10]Design_Param{.Terrain, .Direction, .Side, .Material, .Feature,
+			.Unit, .Radius, .Value, .Value2, .Value3}
+		for prm in params {
+			if !app_design_param_relevant(app.game.design_tool, prm) { continue }
+			r := Rect{x = x + 14, y = cy, w = w - 28, h = 19}
+			theme_text_clipped(c, r, r.x + 4, r.y + 5,
+				fmt.tprintf("%s: %s", app_action_arg_label_design(prm), app_design_param_text(app, prm)),
+				T_TEXT, 1.0)
+			prev_p := Rect{x = r.x + r.w - 78, y = cy, w = 34, h = 19}
+			next_p := Rect{x = r.x + r.w - 40, y = cy, w = 34, h = 19}
+			theme_button(c, prev_p, "-", rect_contains(prev_p, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, prev_p, .DesignParam, int(prm), -1, "ParamDown")
+			theme_button(c, next_p, "+", rect_contains(next_p, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, next_p, .DesignParam, int(prm), 1, "ParamUp")
+			cy += 22
+		}
+		actions := [13]struct{act: Design_Action, label: string}{
+			{.Undo, "Undo"}, {.WorldSize, "World Size..."},
+			{.ExportMap, "Export Map..."}, {.ImportMap, "Import Map..."},
+			{.CreateFeature, "Create Feature..."}, {.DeleteFeature, "Delete Feature"},
+			{.RenameFeature, "Rename Feature..."}, {.UnitSide, "Unit -> Side"},
+			{.UnitHP, "Unit HP"}, {.UnitRemove, "Remove Unit"},
+			{.UnitRename, "Rename Unit..."}, {.UnitResupply, "Resupply Unit"},
+			{.Teleport, "Teleport Tool"},
+		}
+		ay := y + h - 176
+		ai := 0
+		for a in actions {
+			col := ai % 4
+			row := ai / 4
+			r := Rect{x = x + 14 + col * 132, y = ay + row * 25, w = 128, h = 21}
+			theme_button(c, r, a.label, rect_contains(r, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, r, .DesignAction, int(a.act), 0, a.label)
+			ai += 1
+		}
+	}
+	if app.dialog == .NetLobby {
+		cy := y + 58
+		it := app.net.lobby_text
+		for line in strings.split_lines_iterator(&it) {
+			if cy > y + h - 128 { break }
+			theme_text_clipped(c, Rect{x = x + 14, y = cy, w = w - 28, h = 13},
+				x + 14, cy, line, T_TEXT, 1.0)
+			cy += 12
+		}
+		if len(app.net.lobby_text) == 0 {
+			theme_text_clipped(c, Rect{x = x + 14, y = cy, w = w - 28, h = 14},
+				x + 14, cy, "(no lobby data; Refresh)", T_TEXT_DIM, 1.0)
+		}
+		nb := [8]struct{act: Net_Action, label: string}{
+			{.Refresh, "Refresh"}, {.AssignSide, "Assign Side..."},
+			{.DisplayName, "Display Name..."}, {.CycleAI, "Cycle AI"},
+			{.Start, "Start Game"}, {.Shutdown, "Shutdown Server"},
+			{.Reconnect, "Reconnect"}, {.Disconnect, "Disconnect"},
+		}
+		by := y + h - 112
+		for b, i in nb {
+			col := i % 4
+			row := i / 4
+			r := Rect{x = x + 14 + col * 132, y = by + row * 26, w = 128, h = 22}
+			theme_button(c, r, b.label, rect_contains(r, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, r, .NetAction, int(b.act), 0, b.label)
+		}
+		conn_line := app.net.error if len(app.net.error) > 0 else app.net.status
+		theme_text_clipped(c, Rect{x = x + 14, y = y + h - 58, w = w - 28, h = 14},
+			x + 14, y + h - 58, conn_line, T_TEXT_DIM, 1.0)
+	}
 	if app.dialog == .ActionArgs && len(app.pending_choices) > 0 {
 		rows := max(1, (h - 60 - 40) / 14)
 		max_scroll := max(0, len(app.pending_choices) - rows)
 		if app.pending_choice_scroll > max_scroll { app.pending_choice_scroll = max_scroll }
 		if app.pending_choice_scroll < 0 { app.pending_choice_scroll = 0 }
-		ch: u8 = app.pending_argtypes[app.pending_slot] if app.pending_slot >= 0 &&
-			app.pending_slot < len(app.pending_argtypes) else 0
+		ch := app_pending_choice_ch(app)
 		cy := y + 60
 		for i := 0; i < rows && app.pending_choice_scroll + i < len(app.pending_choices); i += 1 {
 			ci := app.pending_choice_scroll + i
@@ -2342,9 +3730,10 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	// Buttons.
 	close_r := Rect{x = x + w - 96, y = y + h - 32, w = 80, h = 22}
 	hotc := rect_contains(close_r, app.hover_x, app.hover_y)
-	theme_button(c, close_r, "Close", hotc, false, false)
-	app_list_add_hot(app, close_r, .DialogClose, 0, 0, "Close")
-	if app.dialog == .CommandPrompt || app.dialog == .SaveAs || app.dialog == .Open || app.dialog == .Chat || app.dialog == .FindUnit || app.dialog == .SidePrompt ||
+	close_label := "Cancel" if app.dialog == .Confirm else "Close"
+	theme_button(c, close_r, close_label, hotc, false, false)
+	app_list_add_hot(app, close_r, .DialogClose, 0, 0, close_label)
+	if app.dialog == .CommandPrompt || app.dialog == .SaveAs || app.dialog == .Open || app.dialog == .Chat || app.dialog == .FindUnit || app.dialog == .SidePrompt || app.dialog == .Confirm ||
 		(app.dialog == .ActionArgs && app.text_focus == .DialogInput) {
 		ok_r := Rect{x = x + w - 188, y = y + h - 32, w = 80, h = 22}
 		hoto := rect_contains(ok_r, app.hover_x, app.hover_y)
