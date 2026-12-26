@@ -56,10 +56,10 @@ a game directly). `--cli` dispatches the bundled headless CLI:
 present (building the committed `containers/dev.Containerfile` on demand),
 because Odin requires clang/lld and the SDL3 development libraries. The
 AppImage packaging lane uses the separate `containers/package.Containerfile`
-(Ubuntu 20.04/glibc 2.31 floor, minimal pinned SDL3 built with dynamic video
-dependencies) so the artifact runs out of the box on Steam Deck and other
-modern distributions. Set `MERCURIUS_NATIVE=1` to run tests directly on a
-prepared host.
+(Ubuntu 20.04/glibc 2.31 floor, minimal pinned SDL3 built with dynamic
+X11/Wayland/OpenGL/GLES presentation dependencies) so the artifact runs out of
+the box on Steam Deck and other modern distributions. Set `MERCURIUS_NATIVE=1`
+to run tests directly on a prepared host.
 
 ## Current CLI
 

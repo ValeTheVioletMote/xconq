@@ -223,9 +223,14 @@ main :: proc() {
 	}
 	defer SDL.DestroyWindow(window)
 
-	renderer := SDL.CreateRenderer(window, cstring(SDL.SOFTWARE_RENDERER))
+	// Let SDL choose an available renderer: GPU/OpenGL on Wayland (which has
+	// no native software window framebuffer), software on dummy/X11 fallback.
+	renderer := SDL.CreateRenderer(window, nil)
 	if renderer == nil {
-		fmt.eprintf("SDL_CreateRenderer(software) failed: %s\n", sdl_error())
+		renderer = SDL.CreateRenderer(window, cstring(SDL.SOFTWARE_RENDERER))
+	}
+	if renderer == nil {
+		fmt.eprintf("SDL_CreateRenderer failed: %s\n", sdl_error())
 		os.exit(1)
 	}
 	defer SDL.DestroyRenderer(renderer)

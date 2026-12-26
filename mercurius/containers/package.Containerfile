@@ -20,7 +20,10 @@ RUN apt-get update \
       libx11-dev libxext-dev libxrandr-dev libxfixes-dev libxi-dev \
       libxcursor-dev libxss-dev libxtst-dev libxkbcommon-dev \
       libwayland-dev wayland-protocols libegl1-mesa-dev \
+      libgl1-mesa-dev libgles2-mesa-dev \
       libfribidi-dev libthai-dev \
+      libgl1-mesa-dri libgles2-mesa libegl1 \
+      weston xvfb xauth \
       xz-utils gawk \
  && rm -rf /var/lib/apt/lists/*
 
@@ -40,7 +43,7 @@ RUN set -eux; \
       -DSDL_X11=ON -DSDL_X11_SHARED=ON \
       -DSDL_WAYLAND=ON -DSDL_WAYLAND_SHARED=ON -DSDL_WAYLAND_LIBDECOR=OFF \
       -DSDL_KMSDRM=OFF -DSDL_RPI=OFF -DSDL_ROCKCHIP=OFF -DSDL_VIVANTE=OFF \
-      -DSDL_VULKAN=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF \
+      -DSDL_VULKAN=OFF -DSDL_OPENGL=ON -DSDL_OPENGLES=ON \
       -DSDL_GPU=OFF -DSDL_CAMERA=OFF -DSDL_DIALOG=OFF \
       -DSDL_ALSA=OFF -DSDL_PULSEAUDIO=OFF -DSDL_PIPEWIRE=OFF \
       -DSDL_JACK=OFF -DSDL_SNDIO=OFF -DSDL_OSS=OFF \

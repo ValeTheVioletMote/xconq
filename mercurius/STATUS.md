@@ -445,12 +445,15 @@ Branch: `mercurius`
   - Updated AppImage packaging/smoke for setup and game UI launch from the
     packed artifact plus headless UI script/snapshot smoke. Packaging now uses
     a dedicated Ubuntu 20.04/glibc 2.31 image (`containers/package.Containerfile`)
-    that builds a minimal pinned SDL3 3.4.2 (dynamic X11/Wayland, no audio
-    backends) and verifies a <= 2.31 GLIBC symbol floor; the AppImage bundles
-    only `libSDL3.so.0` (max required GLIBC 2.29; runtime floor 2.14) and passes
-    launch/game/headless smoke on Ubuntu 20.04, fixing Steam Deck GLIBC_2.43
-    failures from the previous dev-container SDL bundle. Windows packaging
-    remains deferred, and M16 corpus/release validation is next.
+    that builds a minimal pinned SDL3 3.4.2 (dynamic X11/Wayland/OpenGL/GLES,
+    no audio backends) and verifies a <= 2.31 GLIBC symbol floor; the AppImage
+    bundles only `libSDL3.so.0` (max required GLIBC 2.29; runtime floor 2.14)
+    and passes launch/game/headless smoke on Ubuntu 20.04 as well as real
+    headless Wayland and X11 window-backend smoke, fixing both Steam Deck
+    GLIBC_2.43 failures from the previous dev-container SDL bundle and the
+    Wayland "Window framebuffer support not available" software-renderer error.
+    Windows packaging remains deferred, and M16 corpus/release validation is
+    next.
   - Manual visual review/sign-off notes: see `mercurius/M15-UI-REVIEW.md`
     (setup 960x600/640x480, duel game map with fog/grid/coordinates, scores
     dialog, isometric view; classic assets/palette preserved; desktop IME/DPI

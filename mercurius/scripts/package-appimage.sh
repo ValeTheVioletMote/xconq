@@ -14,10 +14,8 @@ if ! command -v podman >/dev/null 2>&1; then
 fi
 
 image=${MERCURIUS_PACKAGE_IMAGE:-localhost/mercurius-package:latest}
-if ! podman image exists "$image" >/dev/null 2>&1; then
-  echo "building packaging image $image"
-  podman build -t "$image" -f mercurius/containers/package.Containerfile "$repo_root"
-fi
+echo "building packaging image $image"
+podman build -t "$image" -f mercurius/containers/package.Containerfile "$repo_root"
 
 podman run --rm   -v "$repo_root:/src" -w /src   "$image" bash -lc 'bash mercurius/scripts/build.sh && bash mercurius/scripts/package-inner.sh'
 

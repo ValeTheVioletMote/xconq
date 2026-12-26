@@ -198,6 +198,47 @@ SDL_VIDEODRIVER=dummy timeout -k 1 15 \
   --screenshot /tmp/mercurius-packed-extract-game.ppm | tee /tmp/mercurius-packed-extract-game.txt \
   | grep -q 'screen=game'
 test -s /tmp/mercurius-packed-extract-game.ppm
+
+# Wayland does not expose a native software window framebuffer; verify the
+# SDL OpenGL/GLES presentation path and the X11 software path with the minimal
+# bundled libSDL3 against real window backends.
+(
+  set -euo pipefail
+  wayland_dir=/tmp/mercurius-wayland-runtime
+  rm -rf "$wayland_dir"
+  mkdir -p "$wayland_dir"
+  chmod 700 "$wayland_dir"
+  XDG_RUNTIME_DIR="$wayland_dir" weston --backend=headless-backend.so \
+    --socket=mercurius-test --width=1024 --height=768 --idle-time=0 --use-pixman \
+    > /tmp/mercurius-weston.log 2>&1 &
+  weston_pid=$!
+  trap 'kill "$weston_pid" 2>/dev/null || true; wait "$weston_pid" 2>/dev/null || true' EXIT
+  for _ in $(seq 1 100); do
+    [ -S "$wayland_dir/mercurius-test" ] && break
+    sleep 0.1
+  done
+  if [ ! -S "$wayland_dir/mercurius-test" ]; then
+    echo "ERROR: headless Wayland compositor did not start" >&2
+    cat /tmp/mercurius-weston.log >&2
+    exit 1
+  fi
+  XDG_RUNTIME_DIR="$wayland_dir" WAYLAND_DISPLAY=mercurius-test \
+    SDL_VIDEODRIVER=wayland timeout -k 1 15 \
+    "$packed_extract/squashfs-root/AppRun" --frames 1 \
+    --screenshot /tmp/mercurius-packed-wayland.ppm | grep -q 'Mercurius preview OK'
+  test -s /tmp/mercurius-packed-wayland.ppm
+)
+(
+  set -euo pipefail
+  Xvfb :97 -screen 0 1280x1024x24 -nolisten tcp > /tmp/mercurius-xvfb-pack.log 2>&1 &
+  xvfb_pid=$!
+  trap 'kill "$xvfb_pid" 2>/dev/null || true; wait "$xvfb_pid" 2>/dev/null || true' EXIT
+  sleep 1
+  DISPLAY=:97 XDG_RUNTIME_DIR=/tmp SDL_VIDEODRIVER=x11 \
+    timeout -k 1 15 "$packed_extract/squashfs-root/AppRun" --frames 1 \
+    --screenshot /tmp/mercurius-packed-x11.ppm | grep -q 'Mercurius preview OK'
+  test -s /tmp/mercurius-packed-x11.ppm
+)
 # M15 headless UI script/snapshot smoke from extracted AppImage (XCONQLIB set by AppRun).
 env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
   "$packed_extract/squashfs-root/AppRun" --cli ui-script --save-root . \

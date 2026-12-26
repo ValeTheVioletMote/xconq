@@ -47,6 +47,7 @@ Branch: `mercurius`
   cleanly.
 - Linux AppImage launch/game/headless UI smoke is automated on the dedicated
   glibc 2.31 packaging floor (Steam Deck compatible; bundled libSDL3 max
-  GLIBC 2.29, AppImage runtime 2.14). Physical desktop manual IME/DPI review
-  and Windows package smoke remain explicitly tracked for the M16 release gate
-  (Windows packaging remains deferred).
+  GLIBC 2.29, AppImage runtime 2.14), including real headless Wayland
+  (OpenGL/GLES presentation) and X11 software-framebuffer smoke. Physical
+  desktop manual IME/DPI review and Windows package smoke remain explicitly
+  tracked for the M16 release gate (Windows packaging remains deferred).
