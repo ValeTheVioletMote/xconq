@@ -177,6 +177,244 @@ runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_
 	return out[:]
 }
 
+UI_Action_Target_Mode :: enum u8 {
+	None,
+	Cell,
+	Unit,
+}
+
+UI_Action_Offer :: struct {
+	kind:              i32,
+	name:              string, // borrowed from gdl.ACTION_DEFS
+	argtypes:          string, // borrowed from gdl.ACTION_DEFS
+	target_mode:       UI_Action_Target_Mode,
+	result:            i32,
+	available:         bool,
+	check_implemented: bool,
+	do_implemented:    bool,
+}
+
+UI_Target :: struct {
+	x:       i32,
+	y:       i32,
+	unit_id: i32, // 0 for cell targets
+}
+
+UI_Turn_State :: struct {
+	turn:           i32,
+	active_side_id: i32,
+	game_over:      bool,
+}
+
+ui_action_target_mode :: proc(kind: i32) -> UI_Action_Target_Mode {
+	#partial switch Action_Index(kind) {
+	case .Move, .Overrun, .Detonate:
+		return .Cell
+	case .Enter, .Attack, .Capture:
+		return .Unit
+	}
+	return .None
+}
+
+ui_make_target_action :: proc(kind: i32, target: UI_Target) -> Action_State {
+	a := Action_State{kind = kind}
+	#partial switch Action_Index(kind) {
+	case .Move:
+		a.args[0] = target.x
+		a.args[1] = target.y
+		a.args[2] = 0
+	case .Overrun:
+		a.args[0] = target.x
+		a.args[1] = target.y
+		a.args[2] = 0
+		a.args[3] = 100
+	case .Detonate:
+		a.args[0] = target.x
+		a.args[1] = target.y
+		a.args[2] = 0
+	case .Enter, .Capture:
+		a.args[0] = target.unit_id
+	case .Attack:
+		a.args[0] = target.unit_id
+		a.args[1] = 100
+	}
+	return a
+}
+
+runtime_ui_turn_state :: proc(rt: ^Runtime) -> UI_Turn_State {
+	return UI_Turn_State{
+		turn = runtime_net_turn(rt),
+		active_side_id = runtime_ui_active_side_id(rt),
+		game_over = runtime_net_ended(rt),
+	}
+}
+
+runtime_ui_execute_action :: proc(
+	rt: ^Runtime,
+	acting_side_id: i32,
+	unit_id: i32,
+	action: Action_State,
+) -> Net_Command_Result {
+	if action.kind < 0 || int(action.kind) >= len(gdl.ACTION_DEFS) {
+		res: Net_Command_Result
+		res.side_id = acting_side_id
+		res.turn = runtime_net_turn(rt)
+		res.status = .Rejected
+		res.reason = .UnknownAction
+		res.display_line = fmt_reject_line(.UnknownAction)
+		return res
+	}
+	def := gdl.ACTION_DEFS[action.kind]
+	cmd := Command_State{
+		side_id = acting_side_id,
+		unit_id = unit_id,
+		verb_kind = .Action,
+		name = strings.clone(def.name),
+		prefix = -1,
+		arg_count = i32(len(def.argtypes)),
+		class = .Core_Action,
+		verb_index = action.kind,
+	}
+	for i := 0; i < MAX_ACTION_ARGS; i += 1 { cmd.args[i] = action.args[i] }
+	return runtime_net_execute_command_state(rt, &cmd, acting_side_id, true, true, true)
+}
+
+runtime_ui_execute_target_action :: proc(
+	rt: ^Runtime,
+	acting_side_id: i32,
+	unit_id: i32,
+	kind: i32,
+	target_uid: i32,
+	x, y: i32,
+) -> Net_Command_Result {
+	target := UI_Target{x = x, y = y, unit_id = target_uid}
+	action := ui_make_target_action(kind, target)
+	return runtime_ui_execute_action(rt, acting_side_id, unit_id, action)
+}
+
+runtime_ui_end_turn :: proc(rt: ^Runtime, acting_side_id: i32) -> Net_Command_Result {
+	cmd := Command_State{
+		side_id = acting_side_id,
+		unit_id = -1,
+		verb_kind = .Builtin,
+		name = strings.clone("fin"),
+		prefix = -1,
+		class = .System_Only,
+		verb_index = -1,
+	}
+	return runtime_net_execute_command_state(rt, &cmd, acting_side_id, true, true, true)
+}
+
+runtime_ui_action_targets :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+	kind: i32,
+) -> []UI_Target {
+	out := make([dynamic]UI_Target)
+	st := &rt.st
+	slot := action_find_unit_alive(st, unit_id)
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if slot < 0 || side_slot < 0 || !action_side_controls_unit(st, side_slot, slot) {
+		return out[:]
+	}
+	mode := ui_action_target_mode(kind)
+	if mode == .None { return out[:] }
+	actor := &st.units[slot]
+
+	if mode == .Cell {
+		r := i32(i_u_prop_int(st, int(actor.utype), "move-range"))
+		if r < 2 { r = 2 }
+		if r > 64 { r = 64 }
+		seen := make(map[u64]bool)
+		defer delete(seen)
+		for dy := -r; dy <= r; dy += 1 {
+			for dx := -r; dx <= r; dx += 1 {
+				x := i_wrapx(st, actor.x + dx)
+				y := actor.y + dy
+				if !i_in_area(st, x, y) { continue }
+				if i_distance(st, actor.x, actor.y, x, y) > r { continue }
+				key := (u64(u32(x)) << 32) | u64(u32(y))
+				if seen[key] { continue }
+				seen[key] = true
+				target := UI_Target{x = x, y = y}
+				q := action_query(st, slot, ui_make_target_action(kind, target))
+				if q.result == RESULT_OK {
+					append(&out, target)
+				}
+			}
+		}
+		return out[:]
+	}
+
+	// Unit targets are derived from the side's visibility projection so hidden
+	// enemy units are not offered before they are visible.
+	p, ok := projection_build(st, side_id)
+	if !ok { return out[:] }
+	defer projection_clear(&p)
+	seen := make(map[i32]bool)
+	defer delete(seen)
+	try_unit :: proc(st: ^Init_State, slot: int, kind: i32, uid, x, y: i32,
+		seen: ^map[i32]bool, out: ^[dynamic]UI_Target) {
+		if uid <= 0 || seen[uid] { return }
+		seen[uid] = true
+		target := UI_Target{x = x, y = y, unit_id = uid}
+		q := action_query(st, slot, ui_make_target_action(kind, target))
+		if q.result == RESULT_OK { append(out, target) }
+	}
+	#partial switch Action_Index(kind) {
+	case .Enter:
+		for &ou in p.own_units {
+			if ou.id == unit_id { continue }
+			try_unit(st, slot, kind, ou.id, ou.x, ou.y, &seen, &out)
+		}
+	case .Attack, .Capture:
+		for &e in p.unit_views {
+			if e.siden == side_id { continue }
+			try_unit(st, slot, kind, e.uid, e.x, e.y, &seen, &out)
+		}
+	}
+	return out[:]
+}
+
+runtime_ui_resolve_target :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+	kind: i32,
+	x, y: i32,
+	preferred_uid: i32,
+) -> (UI_Target, bool) {
+	targets := runtime_ui_action_targets(rt, side_id, unit_id, kind)
+	defer delete(targets)
+	if preferred_uid > 0 {
+		for t in targets {
+			if t.unit_id == preferred_uid { return t, true }
+		}
+	}
+	for t in targets {
+		if t.x == x && t.y == y { return t, true }
+	}
+	return {}, false
+}
+
+runtime_ui_action_target_result :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+	kind: i32,
+	target_uid: i32,
+	x, y: i32,
+) -> i32 {
+	st := &rt.st
+	slot := action_find_unit_alive(st, unit_id)
+	if slot < 0 { return RESULT_ERROR }
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if side_slot < 0 || !action_side_controls_unit(st, side_slot, slot) { return RESULT_ERROR }
+	target := UI_Target{x = x, y = y, unit_id = target_uid}
+	return action_query(st, slot, ui_make_target_action(kind, target)).result
+}
+
 runtime_ui_active_side_id :: proc(rt: ^Runtime) -> i32 {
 	st := &rt.st
 	// Prefer an unfinished ingame side with a human display.
@@ -252,18 +490,18 @@ UI_Action_Candidate :: struct {
 	legal:             bool,
 }
 
+// Compatibility wrapper for older UI code/tests. New controller code uses
+// runtime_ui_action_offers so argument/target requirements are explicit.
 runtime_ui_action_candidates :: proc(rt: ^Runtime, unit_id: i32) -> []UI_Action_Candidate {
 	out := make([dynamic]UI_Action_Candidate)
-	for def, i in gdl.ACTION_DEFS {
-		if i == 0 { continue }
-		kind := i32(i)
-		if !action_check_implemented(kind) && !action_do_implemented(kind) { continue }
-		action := Action_State{kind = kind}
-		q := runtime_query_action(rt, unit_id, action)
+	offers := runtime_ui_action_offers(rt, runtime_ui_active_side_id(rt), unit_id)
+	defer delete(offers)
+	for o in offers {
 		append(&out, UI_Action_Candidate{
-			kind = kind, name = def.name, result = q.result,
-			check_implemented = q.check_implemented, do_implemented = q.do_implemented,
-			legal = q.result == RESULT_OK,
+			kind = o.kind, name = o.name, result = o.result,
+			check_implemented = o.check_implemented,
+			do_implemented = o.do_implemented,
+			legal = o.available,
 		})
 	}
 	return out[:]
@@ -271,6 +509,50 @@ runtime_ui_action_candidates :: proc(rt: ^Runtime, unit_id: i32) -> []UI_Action_
 
 runtime_ui_action_candidates_destroy :: proc(cands: []UI_Action_Candidate) {
 	delete(cands)
+}
+
+runtime_ui_action_offers :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+) -> []UI_Action_Offer {
+	out := make([dynamic]UI_Action_Offer)
+	st := &rt.st
+	slot := action_find_unit_alive(st, unit_id)
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if slot < 0 || side_slot < 0 || !action_side_controls_unit(st, side_slot, slot) {
+		return out[:]
+	}
+	for def, i in gdl.ACTION_DEFS {
+		if i == 0 { continue }
+		kind := i32(i)
+		if !action_check_implemented(kind) && !action_do_implemented(kind) { continue }
+		mode := ui_action_target_mode(kind)
+		available := false
+		result := RESULT_ERROR
+		if mode != .None {
+			targets := runtime_ui_action_targets(rt, side_id, unit_id, kind)
+			available = len(targets) > 0
+			result = RESULT_OK if available else RESULT_CANNOT_DO
+			delete(targets)
+		} else {
+			action := Action_State{kind = kind}
+			q := action_query(st, slot, action)
+			available = q.result == RESULT_OK
+			result = q.result
+		}
+		append(&out, UI_Action_Offer{
+			kind = kind, name = def.name, argtypes = def.argtypes,
+			target_mode = mode, result = result, available = available,
+			check_implemented = action_check_implemented(kind),
+			do_implemented = action_do_implemented(kind),
+		})
+	}
+	return out[:]
+}
+
+runtime_ui_action_offers_destroy :: proc(offers: []UI_Action_Offer) {
+	delete(offers)
 }
 
 // Find a visible unit at a map cell (own units preferred, then first view).
@@ -285,6 +567,39 @@ runtime_ui_unit_at_cell :: proc(rt: ^Runtime, p: ^Side_Projection, x, y: i32) ->
 	return -1
 }
 
+
+runtime_ui_units_at_cell :: proc(
+	rt: ^Runtime,
+	p: ^Side_Projection,
+	x, y: i32,
+) -> []i32 {
+	out := make([dynamic]i32)
+	seen := make(map[i32]bool)
+	defer delete(seen)
+	for &ou in p.own_units {
+		if ou.alive && ou.x == x && ou.y == y && !seen[ou.id] {
+			seen[ou.id] = true
+			append(&out, ou.id)
+		}
+	}
+	for &e in p.unit_views {
+		if e.x == x && e.y == y && !seen[e.uid] {
+			seen[e.uid] = true
+			append(&out, e.uid)
+		}
+	}
+	_ = rt
+	return out[:]
+}
+
+runtime_ui_own_unit_ids :: proc(rt: ^Runtime, p: ^Side_Projection) -> []i32 {
+	out := make([dynamic]i32)
+	for &ou in p.own_units {
+		if ou.alive { append(&out, ou.id) }
+	}
+	_ = rt
+	return out[:]
+}
 
 runtime_ui_side_emblem :: proc(rt: ^Runtime, side_id: i32) -> string {
 	for &s in rt.st.sides {

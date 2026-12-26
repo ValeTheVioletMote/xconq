@@ -185,28 +185,32 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		engine.runtime_ui_side_statuses_destroy(rows)
 	}
 
-	// Action candidates for selected unit.
-	theme_text_clipped(c, lay.actions, lay.actions.x, lay.actions.y, "ACTIONS", T_ACCENT, 1.1)
+	// Action offers for selected unit (structured engine-offered targets/args).
+	theme_text_clipped(c, lay.actions, lay.actions.x, lay.actions.y,
+		g.target_kind >= 0 ? "CHOOSE TARGET (Esc cancels)" : "ACTIONS", T_ACCENT, 1.1)
 	ay := lay.actions.y + 13
 	if g.has_rt && g.selected_unit > 0 {
-		cands := engine.runtime_ui_action_candidates(&g.rt, g.selected_unit)
+		if !g.offers_valid { app_refresh_offers(app) }
 		shown := 0
 		max_rows := max(1, (lay.actions.h - 14) / 14)
-		for &cand, i in cands {
-			if !cand.legal { continue }
+		for &offer, i in g.action_offers {
+			if !offer.available { continue }
 			if shown >= max_rows { break }
 			ar := Rect{x = lay.actions.x, y = ay, w = lay.actions.w, h = 13}
 			hot := rect_contains(ar, app.hover_x, app.hover_y)
 			if hot { theme_fill(c, ar, T_HOVER) }
-			if cand.kind == i32(engine.Action_Index.Attack) && g.attack_mode {
+			if g.target_kind == offer.kind {
 				theme_fill(c, ar, T_SELECT)
 			}
-			theme_text_clipped(c, ar, ar.x + 3, ar.y + 3, cand.name, T_GREEN if hot else T_TEXT, 1.0)
-			app_list_add_hot(app, ar, .GameAction, i, 0, cand.name)
+			label := offer.name
+			if offer.target_mode != .None && g.target_kind == offer.kind {
+				label = fmt.tprintf("%s ...", offer.name)
+			}
+			theme_text_clipped(c, ar, ar.x + 3, ar.y + 3, label, T_GREEN if hot else T_TEXT, 1.0)
+			app_list_add_hot(app, ar, .GameAction, i, 0, offer.name)
 			ay += 14
 			shown += 1
 		}
-		engine.runtime_ui_action_candidates_destroy(cands)
 		if shown == 0 {
 			theme_text_clipped(c, lay.actions, lay.actions.x, ay, "(no legal actions)", T_TEXT_DIM, 1.0)
 		}
@@ -271,7 +275,7 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	status_line := g.status
 	if len(status_line) == 0 { status_line = "Ready" }
 	theme_text_clipped(c, lay.status, 6, lay.status.y + 6, status_line, T_TEXT, 1.1)
-	help := "F1 help | G grid | C coords | +/- zoom | F end turn | Esc cancel"
+	help := "F1 help | G grid | C coords | +/- zoom | Tab unit | F end turn | Esc cancel"
 	theme_text_clipped(c, lay.status, max(320, lay.status.w - text_width(help, 1.0) - 8), lay.status.y + 6, help, T_TEXT_DIM, 1.0)
 }
 

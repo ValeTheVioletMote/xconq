@@ -26,6 +26,7 @@ ui_app_new :: proc(lib_root: string, save_root := ".") -> (app: UI_App, err: str
 	app.menu_hover = -1
 	app.dialog = .None
 	app.game.selected_unit = -1
+	app.game.target_kind = -1
 	app.game.viewer_side = 1
 	app.game.mapview = map_view_default()
 	app.game.options = Map_Options{
@@ -49,6 +50,8 @@ ui_app_destroy :: proc(app: ^UI_App) {
 	if app.game.proj_valid { engine.projection_clear(&app.game.proj) }
 	delete(app.game.status)
 	delete(app.game.save_path)
+	delete(app.game.targets)
+	delete(app.game.action_offers)
 	for s in app.game.log_lines { delete(s) }
 	delete(app.game.log_lines)
 	if app.assets_ok { asset_library_destroy(&app.assets) }
@@ -250,13 +253,69 @@ app_free_game :: proc(app: ^UI_App) {
 	app.game.selected_unit = -1
 	app.game.attack_mode = false
 	app.game.selected_action = 0
+	app.game.target_kind = -1
+	if len(app.game.targets) > 0 { delete(app.game.targets); app.game.targets = nil }
+	if len(app.game.action_offers) > 0 { delete(app.game.action_offers); app.game.action_offers = nil }
+	app.game.offers_valid = false
 	app.game.design_mode = false
+}
+
+app_cancel_targeting :: proc(app: ^UI_App) {
+	app.game.target_kind = -1
+	app.game.attack_mode = false
+	if len(app.game.targets) > 0 { delete(app.game.targets); app.game.targets = nil }
+}
+
+app_refresh_offers :: proc(app: ^UI_App) {
+	g := &app.game
+	if len(g.action_offers) > 0 { delete(g.action_offers); g.action_offers = nil }
+	if !g.has_rt || g.selected_unit <= 0 {
+		g.offers_valid = true
+		return
+	}
+	g.action_offers = engine.runtime_ui_action_offers(&g.rt, g.viewer_side, g.selected_unit)
+	g.offers_valid = true
+}
+
+app_begin_targeting :: proc(app: ^UI_App, kind: i32) {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return }
+	app_cancel_targeting(app)
+	g.target_kind = kind
+	g.attack_mode = kind == i32(engine.Action_Index.Attack)
+	if len(g.targets) > 0 { delete(g.targets); g.targets = nil }
+	g.targets = engine.runtime_ui_action_targets(&g.rt, g.viewer_side, g.selected_unit, kind)
+	if len(g.action_offers) > 0 {
+		for &o in g.action_offers {
+			if o.kind == kind {
+				app_set_status(app, fmt.tprintf("Choose target for %s (%d legal)", o.name, len(g.targets)))
+				break
+			}
+		}
+	}
+	app.dirty = true
+}
+
+app_check_game_over :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt || !engine.runtime_net_ended(&g.rt) { return }
+	if app.dialog != .None { return }
+	rep := app_side_report(app, true)
+	app_open_dialog(app, .GameOver, "Game Over", rep, "")
+	delete(rep)
+	app_cancel_targeting(app)
+	app_set_status(app, "Game over")
 }
 
 app_game_refresh :: proc(app: ^UI_App) -> bool {
 	g := &app.game
 	if !g.has_rt { return false }
-	g.viewer_side = engine.runtime_ui_active_side_id(&g.rt)
+	new_side := engine.runtime_ui_active_side_id(&g.rt)
+	if new_side != g.viewer_side {
+		g.selected_unit = -1
+		app_cancel_targeting(app)
+	}
+	g.viewer_side = new_side
 	if g.proj_valid { engine.projection_clear(&g.proj); g.proj_valid = false }
 	p, ok := engine.runtime_side_projection(&g.rt, g.viewer_side)
 	if ok {
@@ -266,7 +325,16 @@ app_game_refresh :: proc(app: ^UI_App) -> bool {
 	// Selection validity: keep selected id if still visible/owned.
 	if g.selected_unit > 0 {
 		q := engine.runtime_query_unit_for_side(&g.rt, g.viewer_side, g.selected_unit)
-		if !q.found || !q.alive { g.selected_unit = -1 }
+		if !q.found || !q.alive {
+			g.selected_unit = -1
+			app_cancel_targeting(app)
+		}
+	}
+	app_refresh_offers(app)
+	// Target lists depend on current state/projection; refresh an armed mode.
+	if g.target_kind >= 0 && g.selected_unit > 0 {
+		if len(g.targets) > 0 { delete(g.targets); g.targets = nil }
+		g.targets = engine.runtime_ui_action_targets(&g.rt, g.viewer_side, g.selected_unit, g.target_kind)
 	}
 	return ok
 }
@@ -335,6 +403,7 @@ app_start_game :: proc(app: ^UI_App, seed: u64 = 12345) -> bool {
 	app.menu_open = -1
 	app.notice_scroll = 0
 	app.game.attack_mode = false
+	app.game.target_kind = -1
 	app.game.design_mode = false
 	// Initialize view and status from live turn/AI state.
 	_ = engine.runtime_run_turn(&app.game.rt)
@@ -409,6 +478,7 @@ app_run_command :: proc(app: ^UI_App, line: string) -> bool {
 	}
 	engine.net_command_result_destroy(&res)
 	_ = app_game_refresh(app)
+	app_check_game_over(app)
 	app.dirty = true
 	return ok
 }
@@ -418,7 +488,9 @@ app_select_unit :: proc(app: ^UI_App, uid: i32) -> bool {
 	if !g.has_rt || uid <= 0 { g.selected_unit = -1; return false }
 	q := engine.runtime_query_unit_for_side(&g.rt, g.viewer_side, uid)
 	if !q.found || !q.alive { g.selected_unit = -1; return false }
+	app_cancel_targeting(app)
 	g.selected_unit = uid
+	app_refresh_offers(app)
 	app_set_status(app, fmt.tprintf("Selected %s #%d at %d,%d (hp=%d acp=%d)",
 		q.utype_name, q.id, q.x, q.y, q.hp, q.acp))
 	app.dirty = true
@@ -488,7 +560,7 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		return true
 	case .HelpKeys:
 		app_open_dialog(app, .Help, "Quick Help",
-			"F1 help | + / - / 0 zoom | G grid | C coordinates | F end turn | Ctrl+S save | Ctrl+O open | Ctrl+Q quit | drag middle/right to pan | click unit/select, click cell to move, Attack Mode then click target.", "", "")
+			"F1 help | + / - / 0 zoom | G grid | C coordinates | Tab next unit | F end turn | Ctrl+S save | Ctrl+O open | Ctrl+Q quit | drag middle/right to pan | click unit/select, click cell to move, Attack Mode then click target.", "", "")
 		return true
 	case .About:
 		app_open_dialog(app, .About, "About Mercurius",
@@ -573,8 +645,14 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		return true
 	case .AttackMode:
 		if g.has_rt && g.selected_unit > 0 {
-			g.attack_mode = !g.attack_mode
-			app_set_status(app, g.attack_mode ? "Attack mode: click a target unit/cell" : "Attack mode off")
+			if g.target_kind == i32(engine.Action_Index.Attack) {
+				app_cancel_targeting(app)
+				app_set_status(app, "Attack mode off")
+			} else {
+				app_begin_targeting(app, i32(engine.Action_Index.Attack))
+				g.attack_mode = true
+				app_set_status(app, "Attack mode: click a target unit/cell")
+			}
 			app.dirty = true
 			return true
 		}
@@ -745,6 +823,29 @@ app_plan_select :: proc(app: ^UI_App, plan_index: int) {
 	app_close_dialog(app)
 }
 
+app_cycle_own_unit :: proc(app: ^UI_App, delta: int) {
+	g := &app.game
+	if !g.has_rt || !g.proj_valid || delta == 0 { return }
+	ids := engine.runtime_ui_own_unit_ids(&g.rt, &g.proj)
+	defer delete(ids)
+	if len(ids) == 0 { return }
+	cur := -1
+	for id, i in ids {
+		if id == g.selected_unit { cur = i; break }
+	}
+	next := (cur + delta + len(ids)) % len(ids)
+	if cur < 0 && delta < 0 { next = len(ids) - 1 }
+	if app_select_unit(app, ids[next]) {
+		q := app_selected_query(app)
+		if q.found {
+			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+			app_map_center_on(app, lr, f32(q.x), f32(q.y))
+			app_map_clamp(app, lr)
+		}
+		app.dirty = true
+	}
+}
+
 app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 	// Dialog input handling first.
 	if app.dialog != .None {
@@ -822,7 +923,7 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 	#partial switch ev.key {
 	case .F:
 		if !ev.ctrl {
-			_ = app_run_command(app, fmt.tprintf("(%d fin)", g.viewer_side))
+			app_end_turn(app)
 			return true
 		}
 	case .Up, .K:
@@ -842,9 +943,9 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 		app_map_clamp(app, lr)
 		app.dirty = true; return true
 	case .Escape:
-		if g.attack_mode {
-			g.attack_mode = false
-			app_set_status(app, "Attack mode off")
+		if g.target_kind >= 0 || g.attack_mode {
+			app_cancel_targeting(app)
+			app_set_status(app, "Targeting cancelled")
 		} else if g.design_mode {
 			g.design_mode = false
 			app_set_status(app, "Design mode disabled")
@@ -854,6 +955,9 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 			app.quit_requested = true
 		}
 		app.dirty = true; return true
+	case .Tab:
+		app_cycle_own_unit(app, -1 if ev.shift else 1)
+		return true
 	case .Enter:
 		app_open_dialog(app, .CommandPrompt, "Command", "Enter a command or script line.", "", "")
 		return true
@@ -1204,9 +1308,7 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 			app_setup_hot_click(app, h)
 			return true
 		case .GameEndTurn:
-			if app.game.has_rt {
-				_ = app_run_command(app, fmt.tprintf("(%d fin)", app.game.viewer_side))
-			}
+			if app.game.has_rt { app_end_turn(app) }
 			return true
 		case .GameAction:
 			app_game_action_click(app, h.a)
@@ -1248,31 +1350,84 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 
 // ---- Game hot actions ----
 
+app_end_turn :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt { return }
+	app_cancel_targeting(app)
+	res := engine.runtime_ui_end_turn(&g.rt, g.viewer_side)
+	if len(res.display_line) > 0 {
+		app_set_status(app, res.display_line)
+	} else {
+		app_set_status(app, fmt.tprintf("%s %s", res.status == .Accepted ? "ok" : "reject", res.command_name))
+	}
+	engine.net_command_result_destroy(&res)
+	_ = app_game_refresh(app)
+	app_check_game_over(app)
+	app.dirty = true
+}
+
+app_execute_structured_action :: proc(app: ^UI_App, kind: i32) -> bool {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return false }
+	app_cancel_targeting(app)
+	action := engine.Action_State{kind = kind}
+	res := engine.runtime_ui_execute_action(&g.rt, g.viewer_side, g.selected_unit, action)
+	ok := res.status == .Accepted
+	if len(res.display_line) > 0 {
+		app_set_status(app, res.display_line)
+	} else {
+		app_set_status(app, fmt.tprintf("%s %s", ok ? "ok" : "reject", res.command_name))
+	}
+	engine.net_command_result_destroy(&res)
+	_ = app_game_refresh(app)
+	app_check_game_over(app)
+	app.dirty = true
+	return ok
+}
+
 app_game_action_click :: proc(app: ^UI_App, index: int) {
 	g := &app.game
 	if !g.has_rt || g.selected_unit <= 0 { return }
-	cands := engine.runtime_ui_action_candidates(&g.rt, g.selected_unit)
-	defer engine.runtime_ui_action_candidates_destroy(cands)
-	if index < 0 || index >= len(cands) { return }
-	c := &cands[index]
-	if !c.legal {
-		app_set_status(app, fmt.tprintf("%s: %s", c.name, engine.action_result_name(c.result)))
+	if !g.offers_valid { app_refresh_offers(app) }
+	if index < 0 || index >= len(g.action_offers) { return }
+	offer := &g.action_offers[index]
+	if !offer.available {
+		app_set_status(app, fmt.tprintf("%s: %s", offer.name, engine.action_result_name(offer.result)))
 		return
 	}
-	// Parameterless actions can execute directly; target actions arm map input.
-	#partial switch engine.Action_Index(c.kind) {
-	case .None:
-		_ = app_run_command(app, fmt.tprintf("(%d %d none)", g.viewer_side, g.selected_unit))
-	case .Disband:
-		_ = app_run_command(app, fmt.tprintf("(%d %d disband)", g.viewer_side, g.selected_unit))
-	case .Attack:
-		g.attack_mode = true
-		app_set_status(app, "Attack mode: click target cell/unit")
+	if offer.target_mode != .None {
+		app_begin_targeting(app, offer.kind)
+		return
+	}
+	// Core parameterless actions execute through the structured engine API.
+	// Remaining parameterized actions still use the command-prompt fallback
+	// until their picker/dialog surfaces land.
+	#partial switch engine.Action_Index(offer.kind) {
+	case .None, .Disband:
+		_ = app_execute_structured_action(app, offer.kind)
 	case:
-		app_open_dialog(app, .CommandPrompt, fmt.tprintf("Action: %s", c.name),
-			c.name, "", c.name)
+		app_open_dialog(app, .CommandPrompt, fmt.tprintf("Action: %s", offer.name),
+			offer.name, "", offer.name)
 	}
 	app.dirty = true
+}
+
+app_choose_action :: proc(app: ^UI_App, name: string) -> bool {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return false }
+	if !g.offers_valid { app_refresh_offers(app) }
+	for i := 0; i < len(g.action_offers); i += 1 {
+		if g.action_offers[i].name == name {
+			if !g.action_offers[i].available {
+				app_set_status(app, fmt.tprintf("%s: %s", name, engine.action_result_name(g.action_offers[i].result)))
+				return false
+			}
+			app_game_action_click(app, i)
+			return true
+		}
+	}
+	app_set_status(app, fmt.tprintf("Action not available: %s", name))
+	return false
 }
 
 app_game_map_click :: proc(app: ^UI_App, px, py: int) {
@@ -1309,23 +1464,60 @@ app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 		app_set_status(app, "Cell is not visible")
 		return
 	}
-	uid_at := engine.runtime_ui_unit_at_cell(&g.rt, &g.proj, tx, ty)
-	// Attack mode targets a unit at clicked cell, else attacks cell occupant.
-	if g.attack_mode && g.selected_unit > 0 {
-		target_id := uid_at
-		if target_id <= 0 {
-			app_set_status(app, fmt.tprintf("No target at %d,%d", tx, ty))
+	stack := engine.runtime_ui_units_at_cell(&g.rt, &g.proj, tx, ty)
+	defer delete(stack)
+	uid_at: i32 = stack[0] if len(stack) > 0 else -1
+	// Structured target mode: resolve target from engine-offered targets and
+	// execute the exact action through the same authoritative pipeline.
+	if g.target_kind >= 0 && g.selected_unit > 0 {
+		kind := g.target_kind
+		target, found := engine.runtime_ui_resolve_target(&g.rt, g.viewer_side,
+			g.selected_unit, kind, tx, ty, uid_at)
+		if !found {
+			rslt := engine.runtime_ui_action_target_result(&g.rt, g.viewer_side,
+				g.selected_unit, kind, uid_at, tx, ty)
+			app_set_status(app, fmt.tprintf("No legal target at %d,%d: %s",
+				tx, ty, engine.action_result_name(rslt)))
 			return
 		}
-		_ = app_run_command(app, fmt.tprintf("(%d %d attack %d 100)", g.viewer_side, g.selected_unit, target_id))
-		g.attack_mode = false
+		res := engine.runtime_ui_execute_target_action(&g.rt, g.viewer_side,
+			g.selected_unit, kind, target.unit_id, target.x, target.y)
+		if len(res.display_line) > 0 {
+			app_set_status(app, res.display_line)
+		} else {
+			app_set_status(app, fmt.tprintf("%s action", res.status == .Accepted ? "ok" : "reject"))
+		}
+		engine.net_command_result_destroy(&res)
+		app_cancel_targeting(app)
+		_ = app_game_refresh(app)
+		app_check_game_over(app)
+		app.dirty = true
 		return
 	}
-	if uid_at > 0 {
-		if app_select_unit(app, uid_at) { return }
+	if len(stack) > 0 {
+		chosen := stack[0]
+		if len(stack) > 1 {
+			for id, i in stack {
+				if id == g.selected_unit {
+					chosen = stack[(i + 1) % len(stack)]
+					break
+				}
+			}
+		}
+		if app_select_unit(app, chosen) { return }
 	}
 	if g.selected_unit > 0 {
-		_ = app_run_command(app, fmt.tprintf("(%d %d move %d %d 0)", g.viewer_side, g.selected_unit, tx, ty))
+		res := engine.runtime_ui_execute_target_action(&g.rt, g.viewer_side,
+			g.selected_unit, i32(engine.Action_Index.Move), 0, tx, ty)
+		if len(res.display_line) > 0 {
+			app_set_status(app, res.display_line)
+		} else {
+			app_set_status(app, fmt.tprintf("%s move", res.status == .Accepted ? "ok" : "reject"))
+		}
+		engine.net_command_result_destroy(&res)
+		_ = app_game_refresh(app)
+		app_check_game_over(app)
+		app.dirty = true
 	} else {
 		app_set_status(app, fmt.tprintf("Cell %d,%d selected (no unit)", tx, ty))
 	}

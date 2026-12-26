@@ -928,6 +928,12 @@ grep -q 'M16 tests: 32 total, 23 full-state MATCH, 1 documented reshape-OOB exce
 grep -q 'OK: M16 corpus parity lane passed' "$m16_out"
 python3 "$script_dir/m16_perf_check.py" --bin "$bin"
 
+echo "== M17 structured UI action interaction proof =="
+"$bin" ui-script --lib lib --save-root . \
+  --eval $'select duel\nstart 12345\nselect-unit 1\nchoose-action move\ntarget-cell 10 8\nassert-status action-done\nend-turn\nassert-status ok fin\n' \
+  > "$tmp/m17_ui_script.txt"
+test -f "$tmp/m17_ui_script.txt"
+
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '
   set -euo pipefail
@@ -956,4 +962,4 @@ run_in_container '
   trap - EXIT
 '
 
-echo "OK: Mercurius M0-M16 verification lane passed"
+echo "OK: Mercurius M0-M17 verification lane passed"

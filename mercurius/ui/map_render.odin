@@ -488,6 +488,14 @@ render_map_iso_to_canvas :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
 				fb := map_terrain_fallback_color(terr)
 				canvas_fill_diamond(c, sx, sy, tile, th, fb[0], fb[1], fb[2], 255)
 			}
+			if g.target_kind >= 0 {
+				for &t in g.targets {
+					if t.x == i32(xx) && t.y == i32(yy) {
+						canvas_fill_diamond(c, sx, sy, tile, th, 90, 220, 140, 64)
+						break
+					}
+				}
+			}
 			if opt.coverage {
 				if info.covered { canvas_fill_diamond(c, sx, sy, tile, th, 90, 150, 235, 28) }
 				else { canvas_fill_diamond(c, sx, sy, tile, th, 20, 30, 60, 60) }
@@ -743,6 +751,15 @@ render_map_to_canvas :: proc(
 				canvas_fill_hex(c, sx, sy, hw, hh, hch, fb[0], fb[1], fb[2], 255)
 			}
 			draw_cell_overlays(c, app, p, opt, xx, yy, sx, sy, hw, hh, hch, info, xx, yy)
+			if g.target_kind >= 0 {
+				for &t in g.targets {
+					if t.x == i32(xx) && t.y == i32(yy) {
+						canvas_fill_hex(c, sx, sy, hw, hh, hch, 90, 220, 140, 64)
+						canvas_stroke_hex(c, sx, sy, hw, hh, hch, 1, 130, 230, 160, 210)
+						break
+					}
+				}
+			}
 
 			if opt.grid {
 				canvas_stroke_hex(c, sx, sy, hw, hh, hch, 1, 190, 200, 214, 70)

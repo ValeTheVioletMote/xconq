@@ -515,6 +515,24 @@ Branch: `mercurius`
     floor; `PARITY.md` records remaining manual UI/IME/DPI desktop sign-off,
     Windows package smoke deferral, and internet-facing TLS deployment notes.
 
+- **Post-M16 playable roadmap (P0/P1 first slice):**
+  - Added `mercurius/PLAYABLE-PLAN.md` and started the structured interaction
+    work needed to make the game playable without hidden command syntax.
+  - Added engine UI action offers/targets/structured execution/end-turn APIs
+    sharing the authoritative command/turn pipeline, plus visibility-filtered
+    unit targets and cell movement/overrun/detonate targets.
+  - UI now uses structured offers, legal-target highlighting on classic and
+    isometric maps, target-mode cancel, structured move/attack/end-turn,
+    stack cycling, Tab/Shift+Tab own-unit cycling, active-side selection reset,
+    and a game-over dialog trigger; UI script gained semantic action/assertion
+    commands.
+  - Added M17 UI tests (move parity with scripted commands, target cancellation,
+    turn progression, attack and transport-enter target resolution/execution,
+    unit cycling) and an M17 CLI script lane; M15 golden game/scores/iso
+    snapshots updated for the new action list/footer. Next: incremental AI
+    pacing, full action parameter pickers/dialogs, richer unit/stack details,
+    and remaining P1/P2 surface.
+
 ## Release notes and remaining manual checks
 
 - M0–M16 automated verification passes (`mercurius/scripts/test.sh`), M16

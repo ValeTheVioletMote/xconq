@@ -169,9 +169,9 @@ runtime_net_command_class :: proc(c: Command_Class) -> string {
 	return command_class_name(c)
 }
 
-runtime_net_execute_command :: proc(
+runtime_net_execute_command_state :: proc(
 	rt: ^Runtime,
-	line: string,
+	cmd: ^Command_State,
 	acting_side_id: i32,
 	is_host: bool,
 	require_started: bool,
@@ -180,13 +180,6 @@ runtime_net_execute_command :: proc(
 	res: Net_Command_Result
 	res.side_id = acting_side_id
 	res.turn = runtime_net_turn(rt)
-	cmd, perr := parse_command_text(&rt.st, line)
-	if perr != "" {
-		res.status = .Rejected
-		res.reason = .Malformed
-		res.display_line = fmt_alloc_error_line(perr)
-		return res
-	}
 	res.command_name = strings.clone(cmd.name)
 	res.command_class = cmd.class
 
@@ -207,43 +200,43 @@ runtime_net_execute_command :: proc(
 		}
 	}
 	if host_only && !is_host {
-		return reject_cmd(&cmd, &res, .NotHost)
+		return reject_cmd(cmd, &res, .NotHost)
 	}
 
 	if acting_side_id >= 0 {
 		side_slot := runtime_net_find_side_slot(rt, acting_side_id)
 		if side_slot < 0 {
-			return reject_cmd(&cmd, &res, .Unauthorized)
+			return reject_cmd(cmd, &res, .Unauthorized)
 		}
 		if cmd.side_id >= 0 && cmd.side_id != acting_side_id {
-			return reject_cmd(&cmd, &res, .Unauthorized)
+			return reject_cmd(cmd, &res, .Unauthorized)
 		}
 		if !host_only {
 			s := &rt.st.sides[side_slot]
 			if rt.st.endofgame {
-				return reject_cmd(&cmd, &res, .GameOver)
+				return reject_cmd(cmd, &res, .GameOver)
 			}
 			if !s.ingame || s.finished_turn || s.finished_by_user {
-				return reject_cmd(&cmd, &res, .OutOfTurn)
+				return reject_cmd(cmd, &res, .OutOfTurn)
 			}
 			if init_globals_get_int(&rt.st, "use-side-priority") != 0 &&
 				s.priority != rt.st.curpriority {
-				return reject_cmd(&cmd, &res, .OutOfTurn)
+				return reject_cmd(cmd, &res, .OutOfTurn)
 			}
 			if require_started && !server_started {
-				return reject_cmd(&cmd, &res, .SetupClosed)
+				return reject_cmd(cmd, &res, .SetupClosed)
 			}
 		}
 		cmd.side_id = acting_side_id
 	} else if !is_host {
-		return reject_cmd(&cmd, &res, .Unauthorized)
+		return reject_cmd(cmd, &res, .Unauthorized)
 	}
 
 	if rt.st.endofgame && cmd.verb_kind != .Builtin {
-		return reject_cmd(&cmd, &res, .GameOver)
+		return reject_cmd(cmd, &res, .GameOver)
 	}
 
-	out := runtime_execute_parsed(rt, &cmd)
+	out := runtime_execute_parsed(rt, cmd)
 	res.status = out.status
 	res.reason = out.reason
 	res.result_code = out.result_code
@@ -264,11 +257,32 @@ runtime_net_execute_command :: proc(
 	// Mirror the historical post-input run_game loop for pending work, AI and
 	// turn progression exactly like the single-player script path.
 	_ = runtime_run_turn(rt)
-	command_destroy(&cmd)
+	command_destroy(cmd)
 	res.turn = runtime_net_turn(rt)
 	return res
 }
 
+runtime_net_execute_command :: proc(
+	rt: ^Runtime,
+	line: string,
+	acting_side_id: i32,
+	is_host: bool,
+	require_started: bool,
+	server_started: bool,
+) -> Net_Command_Result {
+	res: Net_Command_Result
+	res.side_id = acting_side_id
+	res.turn = runtime_net_turn(rt)
+	cmd, perr := parse_command_text(&rt.st, line)
+	if perr != "" {
+		res.status = .Rejected
+		res.reason = .Malformed
+		res.display_line = fmt_alloc_error_line(perr)
+		return res
+	}
+	return runtime_net_execute_command_state(rt, &cmd, acting_side_id, is_host,
+		require_started, server_started)
+}
 fmt_alloc_error_line :: proc(perr: string) -> string {
 	b := strings.builder_make()
 	defer strings.builder_destroy(&b)

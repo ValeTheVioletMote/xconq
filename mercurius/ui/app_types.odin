@@ -25,6 +25,7 @@ UI_Dialog :: enum u8 {
 	CommandPrompt,
 	Plan,
 	Design,
+	GameOver,
 }
 
 Text_Focus :: enum u8 {
@@ -106,6 +107,10 @@ Game_Session :: struct {
 	selected_unit:  i32,
 	attack_mode:    bool,
 	selected_action: int, // index into candidates / armed action kind
+	target_kind:     i32, // -1 inactive, else Action_Index
+	targets:         []engine.UI_Target,
+	action_offers:   []engine.UI_Action_Offer,
+	offers_valid:    bool,
 	status:         string, // owned
 	save_path:      string, // owned
 	log_lines:      [dynamic]string, // owned local log/status history

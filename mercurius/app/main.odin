@@ -2836,9 +2836,61 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		if !ok { return "bad unit id" }
 		_ = ui.app_select_unit(app, i32(uid))
 		return ""
+	case "choose-action":
+		if !app.game.has_rt { return "no game" }
+		if !ui.app_choose_action(app, rest) {
+			return fmt.tprintf("action unavailable: %s (status=%s)", rest, app.game.status)
+		}
+		return ""
+	case "target-cell":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) != 2 { return "target-cell requires x y" }
+		x, xok := strconv.parse_int(fields[0])
+		y, yok := strconv.parse_int(fields[1])
+		if !xok || !yok { return "bad target coords" }
+		if app.game.target_kind < 0 { return "not in target mode" }
+		ui.ui_app_click_cell(app, i32(x), i32(y))
+		return ""
+	case "target-unit":
+		uid, ok := strconv.parse_i64(rest)
+		if !ok { return "bad target unit id" }
+		if app.game.target_kind < 0 { return "not in target mode" }
+		if !app.game.has_rt { return "no game" }
+		q := engine.runtime_query_unit_for_side(&app.game.rt, app.game.viewer_side, i32(uid))
+		if !q.found { return "target unit not found" }
+		ui.ui_app_click_cell(app, q.x, q.y)
+		return ""
+	case "assert-dialog":
+		want: ui.UI_Dialog = .None
+		switch rest {
+		case "none": want = .None
+		case "help": want = .Help
+		case "about": want = .About
+		case "scores": want = .Scores
+		case "research": want = .Research
+		case "gameover": want = .GameOver
+		case "plan": want = .Plan
+		case "save": want = .SaveAs
+		case "open": want = .Open
+		case "command": want = .CommandPrompt
+		case: return fmt.tprintf("unknown dialog name %s", rest)
+		}
+		if app.dialog != want {
+			return fmt.tprintf("expected dialog %s, got %d", rest, int(app.dialog))
+		}
+		return ""
+	case "assert-status":
+		if !strings.contains(app.game.status, rest) {
+			return fmt.tprintf("status %q does not contain %q", app.game.status, rest)
+		}
+		return ""
+	case "wait-ai":
+		_ = ui.app_game_refresh(app)
+		return ""
 	case "end-turn":
 		if !app.game.has_rt { return "no game" }
-		_ = ui.app_run_command(app, fmt.tprintf("(%d fin)", app.game.viewer_side))
+		ui.app_end_turn(app)
 		return ""
 	case "confirm":
 		ui.app_dialog_confirm(app)
