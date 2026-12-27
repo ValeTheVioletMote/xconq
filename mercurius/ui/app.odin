@@ -1334,11 +1334,21 @@ app_game_refresh :: proc(app: ^UI_App) -> bool {
 		g.proj = p
 		g.proj_valid = true
 	}
-	// Selection validity: keep selected id if still visible/owned.
+	// Selection validity: keep selected id if still visible/owned. If there is
+	// no current unit, auto-select the authoritative next ready actor.
 	if g.selected_unit > 0 {
 		q := engine.runtime_query_unit_for_side(&g.rt, g.viewer_side, g.selected_unit)
 		if !q.found || !q.alive {
 			g.selected_unit = -1
+			app_cancel_targeting(app)
+		}
+	}
+	if g.selected_unit <= 0 {
+		next_uid := engine.runtime_ui_next_own_unit(&g.rt, g.viewer_side)
+		if next_uid > 0 {
+			g.selected_unit = next_uid
+			g.selected_unit_type = -1
+			g.dynamic_page = 0
 			app_cancel_targeting(app)
 		}
 	}
@@ -4441,6 +4451,23 @@ app_select_own_from_stack :: proc(app: ^UI_App, stack: []i32) -> bool {
 		if app_unit_is_own(app, uid) { append(&own, uid) }
 	}
 	if len(own) == 0 { return false }
+	// Put the engine's authoritative next ready actor first so an occupant
+	// sharing a cell with its transport is directly selectable, while repeated
+	// clicks still cycle deterministically through the rest of the stack.
+	next_uid := engine.runtime_ui_next_own_unit(&g.rt, g.viewer_side)
+	if len(own) > 1 && next_uid > 0 {
+		for id, i in own {
+			if id == next_uid {
+				if i > 0 {
+					// Swap to front without disturbing relative order of others.
+					tmp := own[0]
+					own[0] = own[i]
+					own[i] = tmp
+				}
+				break
+			}
+		}
+	}
 	chosen := own[0]
 	if len(own) > 1 {
 		for id, i in own {
@@ -4491,8 +4518,12 @@ app_try_clicked_unit_targets :: proc(app: ^UI_App, tx, ty: i32, stack: []i32) ->
 			return true
 		}
 	}
+	sq := app_selected_query(app)
 	for uid in stack {
 		if uid == g.selected_unit || !app_unit_is_own(app, uid) { continue }
+		// Clicking the transport that already carries the selected unit is a
+		// stack selection click, not a redundant Enter order into the same hull.
+		if sq.transport_uid == uid { continue }
 		target, found := engine.runtime_ui_resolve_target(&g.rt, side,
 			g.selected_unit, i32(engine.Action_Index.Enter), tx, ty, uid)
 		if !found { continue }

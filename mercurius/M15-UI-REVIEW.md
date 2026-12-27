@@ -49,7 +49,8 @@ Branch: `mercurius`
 - Game screen shows menu bar, clipped map viewport using historical pointy-top
   hex cells (width/height/chord spacing from the kernel cell tables) with
   hex-shaped terrain/overlay clipping, hex outline grid, hex feature boundaries,
-  hex selection outline, and matching hex center/picking/pan/zoom/clamp math;
+  selected-sprite marquee/health bar, and matching hex center/picking/pan/zoom/
+  clamp math;
   fog/visibility, side/selected-unit/actions/sides/notices panels, and
   status/footer follow classic layout.
 - Modal dialogs dim the scene and keep controls inside their panel; the P6 design palette is intentionally non-modal and docked at the right edge so map painting remains clickable.
@@ -126,3 +127,21 @@ Branch: `mercurius`
 - Selection now uses the classic animated black-background/white-dashed
   marquee, and the selected unit displays a color-coded health bar both in the
   unit card and beneath its map sprite.
+
+## Intro startup/selection regression follow-up
+
+- Interactive UI starts keep classic Tk autofinish on human sides and auto-
+  select the authoritative next ready actor through engine UI APIs. A fresh
+  `intro` game therefore advances setup turns to turn 4 with the completed 1st
+  infantry selected inside Jinod, moves on the first destination click, and
+  auto-ends the turn once its ACP is spent.
+- Stack clicks prioritize the engine's ready actor (the nested infantry)
+  instead of the immobile town, cycle deterministically on repeated clicks,
+  and no longer issue a redundant Enter order into the transport already
+  carrying the selected unit.
+- Classic map selection frames only the selected sprite with the animated
+  marquee and places its health bar beneath that sprite; nested cargo keeps a
+  muted IN badge/inset sprite so town and occupant no longer read as jointly
+  selected. Regression coverage: `m17_intro_nested_infantry_autostart_selection_and_move`
+  (sync/incremental startup, real pointer select/cycle/move); refreshed
+  M15/P6 snapshot hashes and M15 flow golden.

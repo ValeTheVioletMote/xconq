@@ -440,6 +440,56 @@ runtime_ui_action_target_result :: proc(
 	return action_query(st, slot, ui_make_target_action(kind, target)).result
 }
 
+runtime_ui_set_side_autofinish :: proc(rt: ^Runtime, side_id: i32, enabled: bool) -> bool {
+	si := runtime_net_find_side_slot(rt, side_id)
+	if si < 0 { return false }
+	rt.st.sides[si].autofinish = enabled
+	return true
+}
+
+// Historical kernel/ui.c could_be_next_unit: an active owned actor with ACP
+// remaining whose plan is awake and waiting for orders.
+runtime_ui_could_be_next_unit :: proc(st: ^Init_State, side_slot, unit_slot: int) -> bool {
+	if unit_slot < 0 || unit_slot >= len(st.units) { return false }
+	if !action_side_controls_unit(st, side_slot, unit_slot) { return false }
+	if !runtime_unit_is_active(st, unit_slot) { return false }
+	if !runtime_unit_has_acp_left(st, unit_slot) { return false }
+	u := &st.units[unit_slot]
+	if !u.plan_present || u.plan_asleep || u.plan_reserve || u.plan_delayed ||
+		!u.plan_wait {
+		return false
+	}
+	return true
+}
+
+// Authoritative autonext result used by the UI when no current unit is
+// selected. Mirrors historical autonext_unit scan order over the side action
+// vector (falling back to the side unit list for restored/partial states).
+runtime_ui_next_own_unit :: proc(rt: ^Runtime, side_id: i32) -> i32 {
+	st := &rt.st
+	si := runtime_net_find_side_slot(rt, side_id)
+	if si < 0 || si >= len(st.sides) { return -1 }
+	s := &st.sides[si]
+	if !s.ingame || s.finished_turn { return -1 }
+	if si < len(st.action_vectors) {
+		for s32 in st.action_vectors[si] {
+			slot := int(s32)
+			if runtime_ui_could_be_next_unit(st, si, slot) {
+				return st.units[slot].id
+			}
+		}
+	}
+	if si < len(st.side_lists) {
+		for s32 in st.side_lists[si] {
+			slot := int(s32)
+			if runtime_ui_could_be_next_unit(st, si, slot) {
+				return st.units[slot].id
+			}
+		}
+	}
+	return -1
+}
+
 runtime_ui_active_side_id :: proc(rt: ^Runtime) -> i32 {
 	st := &rt.st
 	// Prefer an unfinished ingame side with a human display.

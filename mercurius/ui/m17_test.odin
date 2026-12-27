@@ -1610,6 +1610,9 @@ m17_visible_map_controls_minimap_hover_and_autoscroll :: proc(t: ^testing.T) {
 	testing.expect_value(t, aerr, "")
 	defer ui_app_destroy(&app)
 	testing.expect(t, app_load_game_file(&app, econ_save))
+	// Clear the auto-selected current unit to exercise the no-selection state.
+	app.game.selected_unit = -1
+	app_refresh_offers(&app)
 	fb, ferr := framebuffer_create(960, 600)
 	testing.expect_value(t, ferr, "")
 	defer framebuffer_destroy(&fb)
@@ -2697,4 +2700,69 @@ m17_log_wrap_expand_select_copy_and_transport_visibility :: proc(t: ^testing.T) 
 	testing.expect_value(t, fb.pixels[i_bar], u8(104))
 	testing.expect_value(t, fb.pixels[i_bar + 1], u8(214))
 	testing.expect_value(t, fb.pixels[i_bar + 2], u8(112))
+}
+
+
+@(test)
+m17_intro_nested_infantry_autostart_selection_and_move :: proc(t: ^testing.T) {
+	// Fresh introductory game: human autofinish mirrors classic Tk behavior and
+	// advances setup turns until the first infantry is completed and actionable.
+	app, err := ui_app_new("lib", ".")
+	testing.expect_value(t, err, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "intro")
+	testing.expect_value(t, app.setup.preview_error, "")
+	testing.expect(t, app_start_game(&app, 12345))
+	rt := &app.game.rt
+	testing.expect_value(t, engine.init_globals_get_int(&rt.st, "turn"), i64(4))
+	testing.expect_value(t, app.game.selected_unit, i32(14))
+
+	q := app_selected_query(&app)
+	testing.expect(t, q.found && q.alive)
+	testing.expect_value(t, q.utype_name, "infantry")
+	testing.expect_value(t, q.transport_uid, i32(12))
+	testing.expect_value(t, q.occupant_count, i32(0))
+	testing.expect(t, q.acp > 0 && q.actor_present && q.has_plan)
+	testing.expect_value(t, q.hp, i32(1))
+	testing.expect_value(t, q.hp_max, i32(1))
+
+	// Real pointer clicks: clicking the shared cell cycles town then infantry
+	// (without issuing a redundant Enter), and clicking a destination moves the
+	// selected infantry rather than erroring on the town.
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	ui_app_draw(&app, &fb)
+	m17_test_pointer_click_cell(&app, &fb, 12, 10, 1)
+	testing.expect_value(t, app.game.selected_unit, i32(12))
+	testing.expect(t, strings.contains(app.game.status, "Selected town #12"))
+	m17_test_pointer_click_cell(&app, &fb, 12, 10, 1)
+	testing.expect_value(t, app.game.selected_unit, i32(14))
+	testing.expect(t, strings.contains(app.game.status, "Selected infantry #14"))
+	m17_test_pointer_click_cell(&app, &fb, 13, 10, 1)
+	testing.expect(t, strings.contains(app.game.status, "move 13 10 0"))
+	testing.expect(t, strings.contains(app.game.status, "action-done"))
+	testing.expect(t, !strings.contains(app.game.status, "action-error"))
+	testing.expect(t, strings.contains(app.game.status, "tries [move"))
+	moved := app_selected_query(&app)
+	testing.expect(t, moved.found && moved.alive)
+	testing.expect_value(t, moved.x, i32(13))
+	testing.expect_value(t, moved.y, i32(10))
+	testing.expect_value(t, moved.transport_uid, i32(-1))
+
+	// Incremental preview path resolves the same startup turns and auto-selects.
+	app_inc, ierr := ui_app_new("lib", ".")
+	testing.expect_value(t, ierr, "")
+	defer ui_app_destroy(&app_inc)
+	app_set_incremental_turns(&app_inc, true)
+	app_setup_select_module(&app_inc, "intro")
+	testing.expect(t, app_start_game(&app_inc, 12345))
+	steps := 0
+	for engine.runtime_turn_loop_active(&app_inc.game.rt) && steps < 5000 {
+		app_tick_turn(&app_inc)
+		steps += 1
+	}
+	testing.expect(t, !engine.runtime_turn_loop_active(&app_inc.game.rt))
+	testing.expect_value(t, engine.init_globals_get_int(&app_inc.game.rt.st, "turn"), i64(4))
+	testing.expect_value(t, app_inc.game.selected_unit, i32(14))
 }

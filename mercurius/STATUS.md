@@ -572,6 +572,17 @@ Branch: `mercurius`
     galaxy/ww2s-42 plus combat/transport/economy/research fixtures, refreshed
     P6 snapshot goldens, panel/minimap/autoscroll frame budget test, and
     packaged AppImage pointer/menu/zoom/build smoke.
+  - **Intro startup/selection regression fix:** interactive UI starts now keep
+    classic Tk autofinish enabled for human sides and auto-select the engine's
+    next ready actor (`runtime_ui_next_own_unit`/`runtime_ui_set_side_autofinish`),
+    so a fresh `intro` game resolves to the completed 1st infantry at turn 4
+    with it selected and movable. Stack clicks prioritize ready occupants via
+    the authoritative auto-next result, redundant Enter orders into the current
+    transport are skipped, and classic map selection/health visuals frame only
+    the selected sprite (nested cargo retains a muted IN badge). Added
+    `m17_intro_nested_infantry_autostart_selection_and_move` covering sync and
+    incremental startup plus real pointer selection/movement; refreshed M15/P6
+    snapshot hashes (45 UI tests pass; full M0-M17/P5/P6 lane green).
 
 ## Release notes and remaining manual checks
 
@@ -579,8 +590,8 @@ Branch: `mercurius`
   M16 corpus parity lane passes with classified oracle limitations,
   performance/frame budgets pass, and Linux AppImage launch/UI/network/design/
   audio/pointer/headless smoke passes on the glibc 2.31 floor
-  (`out/Xconq-mercurius.AppImage`, P6 build 8,750,272 bytes, sha256
-  `8188524c6f0f59a17476e36701545c06ced6846c8aba448d8b47a82ce2a94c66`).
+  (`out/Xconq-mercurius.AppImage`, P6 follow-up build 8,754,368 bytes,
+  sha256 `06525757f01b024586766d9ad4e19e6637008b55afaa2e1e942e8fdce585d736`).
 - Manual physical-desktop IME/DPI/visual sign-off remains tracked in
   `mercurius/PARITY.md` and `M15-UI-REVIEW.md`.
 - Windows packaging remains deferred by explicit user decision; portability

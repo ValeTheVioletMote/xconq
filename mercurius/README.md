@@ -185,10 +185,13 @@ mouse-complete setup/dialogs/file browser; `ui-script` supports pointer events
 plus deterministic `mouse-hot`/`mouse-cell` helpers for replay. Long notices
 wrap in the side log; clicking Expand opens a larger modal viewer with mouse
 drag text selection, Ctrl+A/Ctrl+C and Copy/Select All clipboard actions.
-Selected units use an animated black/white dashed marquee and display a health
-bar; units inside transports show an IN badge/inset and containing transports
-show a cargo count badge, with inside/cargo details repeated in the selected
-unit card.
+Selected units use an animated black/white dashed marquee and health bar
+anchored to the selected sprite; units inside transports show a muted IN
+badge/inset and containing transports show a cargo count badge, with
+inside/cargo details repeated in the selected unit card. Starting an
+interactive UI game keeps classic autofinish enabled and auto-selects the next
+ready actor, so the introductory game resolves to the completed 1st infantry
+on turn 4, selected and movable.
 `mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes;
 `mercurius/PARITY.md` records per-capability evidence and `mercurius/PERF.md`
 records measured weak-machine budgets.

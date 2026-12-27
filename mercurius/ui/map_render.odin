@@ -632,10 +632,10 @@ render_map_iso_to_canvas :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
 				canvas_fill_rect(c, bx + inset, by + inset, s - inset * 2, s - inset * 2, col[0], col[1], col[2], 255)
 			}
 			if sp.inside_transport {
-				canvas_stroke_rect(c, bx, by, s, s, 1, 104, 168, 232, 235)
-				ig_r := Rect{x = bx, y = by, w = 16, h = 9}
-				theme_fill(c, ig_r, Theme_Color{42, 86, 132, 240})
-				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{245, 250, 255, 255}, 0.75)
+				canvas_stroke_rect(c, bx, by, s, s, 1, 82, 128, 176, 190)
+				ig_r := Rect{x = bx, y = by, w = 15, h = 8}
+				theme_fill(c, ig_r, Theme_Color{32, 62, 98, 230})
+				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{232, 242, 252, 235}, 0.72)
 			}
 			if sp.occupant_count > 0 {
 				canvas_stroke_rect(c, bx, by, s, s, 1, 235, 193, 96, 220)
@@ -987,10 +987,11 @@ render_map_to_canvas :: proc(
 				canvas_fill_rect(c, sx + 1, sy + hh - 2, hw - 2, 1, 108, 214, 142, 160)
 			}
 			if sp.inside_transport && hw >= 12 {
-				canvas_stroke_rect(c, ux, uy, usize, usize, 1, 104, 168, 232, 235)
-				ig_r := Rect{x = ux, y = uy, w = 15, h = 9}
-				theme_fill(c, ig_r, Theme_Color{42, 86, 132, 240})
-				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{245, 250, 255, 255}, 0.75)
+				// Muted nesting marker (distinct from the bright selected marquee).
+				canvas_stroke_rect(c, ux, uy, usize, usize, 1, 82, 128, 176, 190)
+				ig_r := Rect{x = ux, y = uy, w = 14, h = 8}
+				theme_fill(c, ig_r, Theme_Color{32, 62, 98, 230})
+				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{232, 242, 252, 235}, 0.72)
 			}
 			if sp.occupant_count > 0 && hw >= 12 {
 				canvas_stroke_rect(c, ux, uy, usize, usize, 1, 235, 193, 96, 220)
@@ -1010,12 +1011,12 @@ render_map_to_canvas :: proc(
 				theme_text_clipped(c, map_rect, sx + 1, sy + hh - 9, sp.utype_name, Theme_Color{235, 240, 248, 230}, 1.0)
 			}
 			if sp.is_own && sp.uid == g.selected_unit {
-				map_draw_marquee_hex(c, sx, sy, hw, hh, hch, app.marquee_phase)
-				if sp.inside_transport && hw >= 12 {
-					map_draw_marquee_rect(c, Rect{x = ux - 1, y = uy - 1, w = usize + 2, h = usize + 2}, app.marquee_phase)
-				}
+				// Frame only the selected unit's own sprite; nested cargo keeps
+				// its compact IN badge without looking like a second selection.
+				map_draw_marquee_rect(c, Rect{x = ux - 2, y = uy - 2, w = usize + 4, h = usize + 4}, app.marquee_phase)
 				if sp.hp_max > 0 {
-					map_draw_health_bar(c, sx + 2, sy + hh - 5, hw - 4, 4, sp.hp, sp.hp_max)
+					bar_w := clamp(usize, 12, 24)
+					map_draw_health_bar(c, ux + (usize - bar_w) / 2, uy + usize + 1, bar_w, 4, sp.hp, sp.hp_max)
 				}
 			}
 		}

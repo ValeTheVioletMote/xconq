@@ -761,6 +761,14 @@ setup_configured_runtime :: proc(m: ^Setup_Model, seed: u64) -> (engine.Runtime,
 		_ = engine.runtime_setup_set_side_active(&rt, side_id, p.active)
 	}
 	_, _ = engine.runtime_net_prepare_start(&rt)
+	// Classic Tk UI leaves autofinish enabled for displayed human sides, so
+	// turns with no remaining actor automatically resolve until a unit is
+	// ready for orders (for example the introductory game's first infantry).
+	for &p in m.players {
+		if p.human {
+			_ = engine.runtime_ui_set_side_autofinish(&rt, p.side_id, true)
+		}
+	}
 	return rt, ""
 }
 
