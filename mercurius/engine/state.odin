@@ -213,16 +213,18 @@ Side_Layer :: struct {
 }
 
 Unit_View_Entry :: struct {
-	utype:      i32,
-	siden:      i32,
-	size:       i32,
-	x:          i32,
-	y:          i32,
-	complete:   i32,
-	date:       i32,
-	uid:        i32,
-	name:       string, // owned
-	image_name: string, // owned
+	utype:          i32,
+	siden:          i32,
+	size:           i32,
+	x:              i32,
+	y:              i32,
+	complete:       i32,
+	date:           i32,
+	uid:            i32,
+	transport_uid:  i32, // -1 if top-level
+	occupant_count: i32,
+	name:           string, // owned
+	image_name:     string, // owned
 }
 
 Unit_View :: struct {

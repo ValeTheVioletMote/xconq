@@ -699,21 +699,39 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		if q.found {
 			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y, fmt.tprintf("#%d %s", q.id, q.utype_name), T_TEXT, 1.15)
 			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 12, fmt.tprintf("side=%d x=%d y=%d z=%d", q.side_id, q.x, q.y, q.z), T_TEXT_DIM, 1.0)
-			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 24, fmt.tprintf("hp=%d acp=%d/%d", q.hp, q.acp, q.init_acp), T_TEXT, 1.0)
+			// Selected-unit health bar view (classic selected unit display).
+			hp_y := unit_y + 25
+			if q.hp_max > 0 && q.hp >= 0 {
+				theme_text_clipped(c, Rect{x = lay.card.x + 5, y = hp_y - 1, w = 18, h = 10},
+					lay.card.x + 5, hp_y, "HP", T_TEXT_DIM, 0.85)
+				bar_w := max(20, lay.card.w - 38)
+				map_draw_health_bar(c, lay.card.x + 24, hp_y + 1, bar_w, 8, q.hp, q.hp_max)
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 37,
+					fmt.tprintf("hp=%d/%d acp=%d/%d", q.hp, q.hp_max, q.acp, q.init_acp), T_TEXT, 1.0)
+			} else {
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 25,
+					fmt.tprintf("hp=%d acp=%d/%d", q.hp, q.acp, q.init_acp), T_TEXT, 1.0)
+			}
 			plan_name := q.plan_type_name
 			if len(plan_name) == 0 { plan_name = "?" }
-			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 36, fmt.tprintf("plan=%s tasks=%d %s", plan_name, q.task_count,
-				q.asleep ? "asleep" : ""), T_TEXT_DIM, 1.0)
+			extra := ""
+			if q.transport_uid > 0 { extra = fmt.tprintf(" inside=#%d", q.transport_uid) }
+			if q.occupant_count > 0 {
+				extra = fmt.tprintf("%s cargo=%d", extra, q.occupant_count)
+			}
+			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 49,
+				fmt.tprintf("plan=%s tasks=%d %s%s", plan_name, q.task_count,
+					q.asleep ? "asleep" : "", extra), T_TEXT_DIM, 1.0)
 			if q.from_view && !q.actor_present {
-				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 48, "foreign/visible view only", T_TEXT_DIM, 1.0)
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 61, "foreign/visible view only", T_TEXT_DIM, 1.0)
 			}
 			if app.net.connected {
 				line := fmt.tprintf("net side=%d turn=%d v=%d", app.net.assigned_side,
 					app.net.turn, app.net.state_version)
-				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 48, line, T_TEXT_DIM, 0.95)
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 61, line, T_TEXT_DIM, 0.95)
 			} else {
 				details := engine.runtime_ui_unit_detail_text(&g.rt, g.viewer_side, g.selected_unit)
-				dy := unit_y + 48
+				dy := unit_y + 61
 				theme_text_clipped(c, lay.card, lay.card.x + 5, dy, details, T_TEXT_DIM, 0.95)
 				delete(details)
 			}
@@ -885,35 +903,43 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		// Reposition notices downward to avoid overlap when design panel visible.
 	}
 
-	// Notices / event log.
+	// Notices / event log: word-wrapped, expandable modal viewer with text
+	// selection/copy support.
 	nr := lay.notices
 	theme_fill(c, nr, Theme_Color{18, 24, 36, 255})
 	canvas_stroke_rect(c, nr.x, nr.y, nr.w, nr.h, 1, T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
-	theme_text_clipped(c, nr, nr.x + 4, nr.y + 3, "NOTICES / LOG", T_ACCENT, 1.0)
-	ny := nr.y + 15
+	theme_text_clipped(c, Rect{x = nr.x + 4, y = nr.y + 2, w = max(10, nr.w - 50), h = 12},
+		nr.x + 4, nr.y + 3, "NOTICES / LOG", T_ACCENT, 1.0)
+	exp_r := Rect{x = nr.x + nr.w - 48, y = nr.y + 2, w = 44, h = 12}
+	theme_button(c, exp_r, "Expand", rect_contains(exp_r, app.hover_x, app.hover_y), false, false)
+	app_list_add_hot(app, exp_r, .NoticeExpand, 0, 0, "Open expanded log viewer (wrap, select, copy)")
+	ny := nr.y + 16
 	lines: [dynamic]string
 	defer delete(lines)
-	if g.has_rt {
-		if g.proj_valid {
-			for n in g.proj.notices { append(&lines, n) }
-		}
-		for l in g.log_lines { append(&lines, l) }
-	}
-	max_lines := max(1, (nr.h - 17) / 10)
+	if g.has_rt { app_log_source_lines(app, &lines) }
+	wrapped: [dynamic]Log_Display_Line
+	defer delete(wrapped)
+	app_log_wrap_lines(lines[:], max(8, nr.w - 20), 0.95, &wrapped)
+	max_lines := max(1, (nr.h - 18) / 10)
 	if app.pref_notice_verbosity == 0 {
 		max_lines = min(max_lines, 4)
 	} else if app.pref_notice_verbosity >= 2 {
-		max_lines = max(1, (nr.h - 17) / 8)
+		max_lines = max(1, (nr.h - 18) / 8)
 	}
-	app.notice_max_scroll = max(0, len(lines) - max_lines)
+	app.notice_max_scroll = max(0, len(wrapped) - max_lines)
 	app.notice_scroll = clamp(app.notice_scroll, 0, app.notice_max_scroll)
-	start := max(0, len(lines) - max_lines - app.notice_scroll)
-	for i := start; i < len(lines) && ny < nr.y + nr.h - 4; i += 1 {
-		theme_text_clipped(c, Rect{x = nr.x + 4, y = ny, w = nr.w - 16, h = 10}, nr.x + 4, ny, lines[i], T_TEXT_DIM, 1.0)
+	start := max(0, len(wrapped) - max_lines - app.notice_scroll)
+	for i := 0; i < max_lines && start + i < len(wrapped); i += 1 {
+		dl := wrapped[start + i]
+		if dl.src_index < 0 || dl.src_index >= len(lines) { continue }
+		src := lines[dl.src_index]
+		text := src[dl.start_off:dl.end_off]
+		theme_text_clipped(c, Rect{x = nr.x + 4, y = ny, w = nr.w - 18, h = 10},
+			nr.x + 4, ny, text, T_TEXT_DIM, 0.95)
 		ny += 10
 	}
 	if app.notice_max_scroll > 0 {
-		sb_up := Rect{x = nr.x + nr.w - 14, y = nr.y + 16, w = 12, h = 11}
+		sb_up := Rect{x = nr.x + nr.w - 14, y = nr.y + 17, w = 12, h = 11}
 		sb_dn := Rect{x = nr.x + nr.w - 14, y = nr.y + nr.h - 13, w = 12, h = 11}
 		theme_button(c, sb_up, "^", rect_contains(sb_up, app.hover_x, app.hover_y), false, app.notice_scroll >= app.notice_max_scroll)
 		theme_button(c, sb_dn, "v", rect_contains(sb_dn, app.hover_x, app.hover_y), false, app.notice_scroll <= 0)
@@ -921,7 +947,7 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		app_list_add_hot(app, sb_dn, .NoticeScrollDown, 0, 0, "Scroll notices forward")
 		track := Rect{x = nr.x + nr.w - 10, y = sb_up.y + sb_up.h + 1, w = 4, h = max(1, sb_dn.y - sb_up.y - sb_up.h - 2)}
 		theme_fill(c, track, Theme_Color{40, 52, 72, 255})
-		track_h := max(8, track.h * max_lines / max(len(lines), 1))
+		track_h := max(8, track.h * max_lines / max(len(wrapped), 1))
 		track_y := track.y + (track.h - track_h) * app.notice_scroll / max(app.notice_max_scroll, 1)
 		theme_fill(c, Rect{x = track.x, y = track_y, w = track.w, h = track_h}, T_ACCENT)
 		app_list_add_hot(app, Rect{x = nr.x + nr.w - 14, y = track.y, w = 12, h = track.h}, .NoticeScrollTrack, 0, 0, "Drag/click notice scroll")

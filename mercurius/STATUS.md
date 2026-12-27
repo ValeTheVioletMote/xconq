@@ -579,8 +579,8 @@ Branch: `mercurius`
   M16 corpus parity lane passes with classified oracle limitations,
   performance/frame budgets pass, and Linux AppImage launch/UI/network/design/
   audio/pointer/headless smoke passes on the glibc 2.31 floor
-  (`out/Xconq-mercurius.AppImage`, P6 build 8,729,792 bytes, sha256
-  `70e47c77d05f98e50b1c1077245ca183d3d93d8b19b8a016e23612be951bb2e9`).
+  (`out/Xconq-mercurius.AppImage`, P6 build 8,750,272 bytes, sha256
+  `8188524c6f0f59a17476e36701545c06ced6846c8aba448d8b47a82ce2a94c66`).
 - Manual physical-desktop IME/DPI/visual sign-off remains tracked in
   `mercurius/PARITY.md` and `M15-UI-REVIEW.md`.
 - Windows packaging remains deferred by explicit user decision; portability

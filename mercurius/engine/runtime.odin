@@ -632,6 +632,9 @@ Query_Unit_Result :: struct {
 	view_date:         i32,
 	view_complete:     bool,
 	view_size:         i32,
+	hp_max:            i32,
+	transport_uid:     i32,
+	occupant_count:    i32,
 }
 
 runtime_query_unit :: proc(rt: ^Runtime, unit_id: i32) -> Query_Unit_Result {
@@ -653,6 +656,17 @@ runtime_query_unit :: proc(rt: ^Runtime, unit_id: i32) -> Query_Unit_Result {
 	}
 	q.x = u.x; q.y = u.y; q.z = u.z
 	q.hp = u.hp; q.acp = u.acp; q.init_acp = u.initacp
+	q.hp_max = i32(i_u_prop_int(&rt.st, int(u.utype), "hp-max"))
+	q.transport_uid = -1
+	q.occupant_count = 0
+	if int(u.transport_id) >= 0 && int(u.transport_id) < len(rt.st.units) {
+		tr := &rt.st.units[int(u.transport_id)]
+		if tr.used && tr.alive { q.transport_uid = tr.id }
+	}
+	for &other, oi in rt.st.units {
+		if !other.used || !other.alive || oi == slot { continue }
+		if int(other.transport_id) == slot { q.occupant_count += 1 }
+	}
 	q.alive = u.alive
 	q.actor_present = u.act_present
 	q.has_plan = u.plan_present
@@ -815,6 +829,9 @@ runtime_query_unit_for_side :: proc(rt: ^Runtime, viewer_side_id: i32, unit_id: 
 		q.view_date = e.date
 		q.view_complete = e.complete != 0
 		q.view_size = e.size
+		q.hp_max = i32(i_u_prop_int(&rt.st, int(e.utype), "hp-max"))
+		q.transport_uid = e.transport_uid
+		q.occupant_count = e.occupant_count
 		return q
 	}
 	return Query_Unit_Result{}

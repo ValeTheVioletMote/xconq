@@ -9,6 +9,14 @@ mouse-cell 4 3
 assert-status action-done
 assert-status attack
 dump
+# Expanded wrapped log viewer: open via mouse, select all, copy, close.
+mouse-hot noticeexpand
+assert-dialog log
+mouse-hot logselectall
+mouse-hot logcopy
+assert-status Copied
+mouse-hot dialogclose
+assert-dialog none
 
 # Open next fixture through File > Open menu click path.
 mouse-hot menubar File

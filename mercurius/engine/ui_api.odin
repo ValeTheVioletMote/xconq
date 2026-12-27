@@ -46,11 +46,16 @@ UI_Unit_Sprite :: struct {
 	utype_name: string, // borrowed
 	image_name: string, // borrowed from runtime/image prop; may be owned when explicit
 	image_owned: bool,
-	x:          i32,
-	y:        i32,
-	side_id:    i32,
-	is_own:     bool,
-	visible:    bool,
+	x:             i32,
+	y:             i32,
+	side_id:       i32,
+	is_own:        bool,
+	visible:       bool,
+	inside_transport: bool,
+	transport_uid: i32,
+	occupant_count: i32,
+	hp:            i32,
+	hp_max:        i32,
 }
 
 ui_unit_image_name :: proc(st: ^Init_State, utype: i32) -> string {
@@ -158,12 +163,30 @@ runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_
 			image_name = img, image_owned = owned,
 			x = e.x, y = e.y, side_id = e.siden,
 			is_own = own_ids[e.uid], visible = true,
+			inside_transport = e.transport_uid > 0, transport_uid = e.transport_uid,
+			occupant_count = e.occupant_count,
+			hp = -1, hp_max = i32(i_u_prop_int(&rt.st, int(e.utype), "hp-max")),
 		})
 	}
 	// Ensure own units appear even if their view was not stored (e.g. map view
-	// disabled during setup).
+	// disabled during setup). Fill authoritative own-unit detail fields.
 	for &ou in p.own_units {
-		if seen[ou.id] { continue }
+		found := -1
+		if seen[ou.id] {
+			for &sp, si in out {
+				if sp.uid == ou.id { found = si; break }
+			}
+		}
+		if found >= 0 {
+			sp := &out[found]
+			sp.is_own = true
+			sp.inside_transport = ou.transport_uid > 0
+			sp.transport_uid = ou.transport_uid
+			sp.occupant_count = ou.occupant_count
+			sp.hp = ou.hp
+			sp.hp_max = ou.hp_max
+			continue
+		}
 		seen[ou.id] = true
 		img := ou.image_name
 		if len(img) == 0 { img = ui_unit_image_name(&rt.st, ou.utype) }
@@ -172,6 +195,8 @@ runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_
 			utype_name = rt.st.units_def.rows[ou.utype].name if ou.utype >= 0 && int(ou.utype) < len(rt.st.units_def.rows) else "",
 			image_name = img, x = ou.x, y = ou.y, side_id = ou.side_id,
 			is_own = true, visible = true,
+			inside_transport = ou.transport_uid > 0, transport_uid = ou.transport_uid,
+			occupant_count = ou.occupant_count, hp = ou.hp, hp_max = ou.hp_max,
 		})
 	}
 	return out[:]
@@ -1013,6 +1038,16 @@ runtime_ui_unit_detail_text :: proc(
 			wrote = true
 		}
 		if !wrote { strings.write_string(&b, " none") }
+		if int(u.transport_id) >= 0 && int(u.transport_id) < len(st.units) {
+			tr := &st.units[int(u.transport_id)]
+			if tr.used && tr.alive {
+				tname := "?"
+				if int(tr.utype) >= 0 && int(tr.utype) < len(st.units_def.rows) {
+					tname = st.units_def.rows[tr.utype].name
+				}
+				fmt.sbprintf(&b, " | inside: #%d %s", tr.id, tname)
+			}
+		}
 		strings.write_string(&b, " | cargo:")
 		wrote = false
 		for &other, oi in st.units {

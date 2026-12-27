@@ -196,6 +196,9 @@ app_projection_query_unit :: proc(app: ^UI_App, uid: i32) -> engine.Query_Unit_R
 		q.side_id = ou.side_id
 		q.x = ou.x; q.y = ou.y; q.z = ou.z
 		q.hp = ou.hp; q.acp = ou.acp; q.init_acp = ou.init_acp
+		q.hp_max = ou.hp_max
+		q.transport_uid = ou.transport_uid
+		q.occupant_count = ou.occupant_count
 		q.alive = ou.alive
 		q.actor_present = ou.actor_present
 		q.has_plan = ou.plan_type > 0 || ou.task_count > 0
@@ -226,6 +229,11 @@ app_projection_query_unit :: proc(app: ^UI_App, uid: i32) -> engine.Query_Unit_R
 		q.view_date = e.date
 		q.view_complete = e.complete != 0
 		q.view_size = e.size
+		if e.utype >= 0 && int(e.utype) < len(g.rt.st.units_def.rows) {
+			q.hp_max = i32(engine.i_u_prop_int(&g.rt.st, int(e.utype), "hp-max"))
+		}
+		q.transport_uid = e.transport_uid
+		q.occupant_count = e.occupant_count
 		return q
 	}
 	return q

@@ -352,8 +352,30 @@ main :: proc() {
 	preview_keys := 0
 	preview_texts := 0
 	screenshot_written := false
+	last_clipboard_seq: u64 = 0
+	anim_tick := 0
 	for !quit {
 		ui.app_tick_turn(&app)
+		if app.clipboard_seq != last_clipboard_seq {
+			last_clipboard_seq = app.clipboard_seq
+			if len(app.clipboard_text) > 0 {
+				buf := make([]u8, len(app.clipboard_text) + 1)
+				defer delete(buf)
+				for i := 0; i < len(app.clipboard_text); i += 1 { buf[i] = app.clipboard_text[i] }
+				buf[len(app.clipboard_text)] = 0
+				_ = SDL.SetClipboardText(cstring(raw_data(buf)))
+			}
+		}
+		if app.screen == .Game && app.game.selected_unit > 0 {
+			anim_tick += 1
+			if anim_tick >= 6 {
+				anim_tick = 0
+				app.marquee_phase += 1
+				app.dirty = true
+			}
+		} else {
+			anim_tick = 0
+		}
 		ck := ui.ui_app_cursor_kind(&app)
 		if ck != last_cursor_kind {
 			last_cursor_kind = ck

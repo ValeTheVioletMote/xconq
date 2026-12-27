@@ -345,6 +345,8 @@ ui_app_destroy :: proc(app: ^UI_App) {
 	delete(app.dialog_message)
 	delete(app.confirm_text)
 	delete(app.audio_cue)
+	delete(app.clipboard_text)
+	delete(app.log_all_lines)
 	app_save_prefs(app)
 	for f in app.file_entries { delete(f) }
 	delete(app.file_entries)
@@ -515,6 +517,12 @@ app_open_dialog :: proc(app: ^UI_App, dlg: UI_Dialog, title, message: string, in
 	app.dialog_title = strings.clone(title)
 	app.dialog_message = strings.clone(message)
 	app.dialog_command = strings.clone(cmd)
+	if dlg == .Log {
+		app.log_scroll = 0
+		app.log_max_scroll = 0
+		app.log_selecting = false
+		app.log_sel_valid = false
+	}
 	if dlg == .SaveAs || dlg == .Open || dlg == .Chat || dlg == .FindUnit || dlg == .CommandPrompt || dlg == .SidePrompt {
 		app_focus_text(app, .DialogInput, initial)
 	} else {
@@ -525,6 +533,7 @@ app_open_dialog :: proc(app: ^UI_App, dlg: UI_Dialog, title, message: string, in
 
 app_close_dialog :: proc(app: ^UI_App) {
 	app.dialog = .None
+	app.log_selecting = false
 	app_free_dialog_strings(app)
 	app_clear_text_focus(app)
 	app.dirty = true
@@ -2204,6 +2213,33 @@ app_cycle_own_unit :: proc(app: ^UI_App, delta: int) {
 }
 
 app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
+	// Expanded log viewer keyboard shortcuts (copy/select/scroll/close).
+	if app.dialog == .Log {
+		if ev.ctrl && ev.key == .C {
+			_ = app_log_copy_selection(app)
+			return true
+		}
+		if ev.ctrl && ev.key == .A {
+			app_log_select_all(app)
+			return true
+		}
+		#partial switch ev.key {
+		case .Escape:
+			app_close_dialog(app); return true
+		case .Up:
+			app.log_scroll = clamp(app.log_scroll + 1, 0, max(app.log_max_scroll, 0))
+			app.dirty = true; return true
+		case .Down:
+			app.log_scroll = clamp(app.log_scroll - 1, 0, max(app.log_max_scroll, 0))
+			app.dirty = true; return true
+		case .PageUp:
+			app.log_scroll = clamp(app.log_scroll + 10, 0, max(app.log_max_scroll, 0))
+			app.dirty = true; return true
+		case .PageDown:
+			app.log_scroll = clamp(app.log_scroll - 10, 0, max(app.log_max_scroll, 0))
+			app.dirty = true; return true
+		}
+	}
 	// Dialog input handling first.
 	if app.dialog != .None {
 		if app.text_focus == .DialogInput {
@@ -2406,6 +2442,10 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 	case .Mouse_Move:
 		app.hover_x = ev.x
 		app.hover_y = ev.y
+		if app.dialog == .Log && app.log_selecting {
+			app_log_selection_update(app, ev.x, ev.y)
+			return true
+		}
 		if app.design_dragging && app.screen == .Game && app.game.has_rt && app.game.design_mode {
 			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
 			if rect_contains(lr, ev.x, ev.y) {
@@ -2501,6 +2541,13 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 		app.dirty = true
 		return handled
 	case .Mouse_Up:
+		if app.dialog == .Log && app.log_selecting {
+			app_log_selection_update(app, ev.x, ev.y)
+			app.log_selecting = false
+			app.mouse_down = false
+			app.dirty = true
+			return true
+		}
 		was_candidate := app.drag_candidate
 		was_pan := app.drag_pan
 		button := app.drag_button if app.drag_button > 0 else ev.button
@@ -2519,6 +2566,11 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 		}
 		return false
 	case .Mouse_Wheel:
+		if app.dialog == .Log {
+			app.log_scroll = clamp(app.log_scroll - ev.wheel_y * 3, 0, max(app.log_max_scroll, 0))
+			app.dirty = true
+			return true
+		}
 		if (app.dialog == .Open || app.dialog == .SaveAs) && len(app.file_entries) > 0 {
 			h := min(app.canvas_h - 20, 320)
 			rows := max(1, (h - 56 - 72) / 14)
@@ -2752,6 +2804,204 @@ app_dialog_choice_scroll :: proc(app: ^UI_App, delta: int) {
 	app.dirty = true
 }
 
+// ---- Wrapped, selectable log helpers ----
+
+app_log_source_lines :: proc(app: ^UI_App, out: ^[dynamic]string) {
+	g := &app.game
+	if g.has_rt && g.proj_valid {
+		for n in g.proj.notices { append(out, n) }
+	}
+	for l in g.log_lines { append(out, l) }
+}
+
+app_log_wrap_lines :: proc(lines: []string, max_px: int, scale: f32, out: ^[dynamic]Log_Display_Line) {
+	limit_px := max(max_px, 8)
+	for line, si in lines {
+		if len(line) == 0 {
+			append(out, Log_Display_Line{src_index = si, start_off = 0, end_off = 0})
+			continue
+		}
+		n := len(line)
+		pos := 0
+		for pos <= n {
+			nl := pos
+			for nl < n && line[nl] != '\n' { nl += 1 }
+			para_start := pos
+			para_end := nl
+			if para_start == para_end {
+				append(out, Log_Display_Line{src_index = si, start_off = para_start, end_off = para_end})
+			} else {
+				col := para_start
+				for col < para_end {
+					if col > para_start {
+						for col < para_end && line[col] == ' ' { col += 1 }
+						if col >= para_end { break }
+					}
+					if text_width(line[col:para_end], scale) <= limit_px {
+						append(out, Log_Display_Line{src_index = si, start_off = col, end_off = para_end})
+						break
+					}
+					end := col
+					last_space := -1
+					for end < para_end {
+						if text_width(line[col:end+1], scale) > limit_px { break }
+						if line[end] == ' ' { last_space = end }
+						end += 1
+					}
+					if end == col { end = col + 1 }
+					wrap_end := end
+					if end < para_end && last_space > col { wrap_end = last_space }
+					if wrap_end <= col { wrap_end = min(col + 1, para_end) }
+					append(out, Log_Display_Line{src_index = si, start_off = col, end_off = wrap_end})
+					col = wrap_end
+				}
+			}
+			if nl >= n { break }
+			pos = nl + 1
+			if pos == n {
+				append(out, Log_Display_Line{src_index = si, start_off = pos, end_off = pos})
+				break
+			}
+		}
+	}
+}
+
+app_log_build_display :: proc(app: ^UI_App, max_px: int, scale: f32) -> []string {
+	lines := make([dynamic]string)
+	app_log_source_lines(app, &lines)
+	clear(&app.log_all_lines)
+	app_log_wrap_lines(lines[:], max_px, scale, &app.log_all_lines)
+	return lines[:]
+}
+
+app_log_reset_selection :: proc(app: ^UI_App) {
+	app.log_sel_valid = false
+	app.log_selecting = false
+	app.log_sel_start_src = 0
+	app.log_sel_start_off = 0
+	app.log_sel_end_src = 0
+	app.log_sel_end_off = 0
+}
+
+app_log_select_all :: proc(app: ^UI_App) {
+	lines := make([dynamic]string)
+	defer delete(lines)
+	app_log_source_lines(app, &lines)
+	if len(lines) == 0 { app_log_reset_selection(app); return }
+	app.log_sel_valid = true
+	app.log_sel_start_src = 0
+	app.log_sel_start_off = 0
+	app.log_sel_end_src = len(lines) - 1
+	app.log_sel_end_off = len(lines[len(lines) - 1])
+	app.dirty = true
+}
+
+app_log_sel_normalized :: proc(app: ^UI_App) -> (ss, so, es, eo: int, ok: bool) {
+	if !app.log_sel_valid { return 0, 0, 0, 0, false }
+	ss = app.log_sel_start_src; so = app.log_sel_start_off
+	es = app.log_sel_end_src; eo = app.log_sel_end_off
+	if ss > es || (ss == es && so > eo) {
+		ss, es = es, ss
+		so, eo = eo, so
+	}
+	return ss, so, es, eo, true
+}
+
+app_log_pos_at :: proc(app: ^UI_App, x_in, y_in: int) -> (src_idx, off: int, ok: bool) {
+	tr := app.log_text_rect
+	if tr.w <= 0 || tr.h <= 0 || len(app.log_all_lines) == 0 { return 0, 0, false }
+	x := x_in
+	y := y_in
+	if x < tr.x { x = tr.x }
+	if x >= tr.x + tr.w { x = tr.x + tr.w - 1 }
+	if y < tr.y { y = tr.y }
+	if y >= tr.y + tr.h { y = tr.y + tr.h - 1 }
+	line_h := max(app.log_line_h, 1)
+	visible := max(1, tr.h / line_h)
+	max_scroll := max(0, len(app.log_all_lines) - visible)
+	scroll := clamp(app.log_scroll, 0, max_scroll)
+	top := max(0, len(app.log_all_lines) - visible - scroll)
+	row := top + (y - tr.y) / line_h
+	if row < 0 { row = 0 }
+	if row >= len(app.log_all_lines) { row = len(app.log_all_lines) - 1 }
+	dl := app.log_all_lines[row]
+	lines := make([dynamic]string)
+	defer delete(lines)
+	app_log_source_lines(app, &lines)
+	if dl.src_index < 0 || dl.src_index >= len(lines) { return 0, 0, false }
+	line := lines[dl.src_index]
+	start_off := clamp(dl.start_off, 0, len(line))
+	end_off := clamp(dl.end_off, start_off, len(line))
+	scale := app.log_scale if app.log_scale > 0 else 1.0
+	rel_x := x - tr.x
+	chosen := start_off
+	for j := start_off; j < end_off; j += 1 {
+		if text_width(line[start_off:j+1], scale) <= rel_x { chosen = j + 1 } else { break }
+	}
+	return dl.src_index, chosen, true
+}
+
+app_log_selection_begin :: proc(app: ^UI_App, x, y: int) -> bool {
+	src, off, ok := app_log_pos_at(app, x, y)
+	if !ok { return false }
+	app.log_sel_valid = true
+	app.log_sel_start_src = src; app.log_sel_start_off = off
+	app.log_sel_end_src = src; app.log_sel_end_off = off
+	app.log_selecting = true
+	app.dirty = true
+	return true
+}
+
+app_log_selection_update :: proc(app: ^UI_App, x, y: int) {
+	if !app.log_selecting { return }
+	src, off, ok := app_log_pos_at(app, x, y)
+	if !ok { return }
+	app.log_sel_end_src = src; app.log_sel_end_off = off
+	app.dirty = true
+}
+
+app_log_copy_selection :: proc(app: ^UI_App) -> bool {
+	lines := make([dynamic]string)
+	defer delete(lines)
+	app_log_source_lines(app, &lines)
+	if len(lines) == 0 { return false }
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	ss, so, es, eo, has_sel := app_log_sel_normalized(app)
+	use_sel := has_sel && (ss != es || so != eo)
+	first := true
+	if use_sel {
+		if ss < 0 { ss = 0; so = 0 }
+		if es >= len(lines) { es = len(lines) - 1; eo = len(lines[es]) }
+		for i := ss; i <= es && i < len(lines); i += 1 {
+			if i < 0 { continue }
+			line := lines[i]
+			lo := 0
+			hi := len(line)
+			if i == ss { lo = clamp(so, 0, len(line)) }
+			if i == es { hi = clamp(eo, 0, len(line)) }
+			if hi < lo { lo, hi = hi, lo }
+			if !first { strings.write_byte(&b, '\n') }
+			if hi > lo { strings.write_string(&b, line[lo:hi]) }
+			first = false
+		}
+	} else {
+		for line in lines {
+			if !first { strings.write_byte(&b, '\n') }
+			strings.write_string(&b, line)
+			first = false
+		}
+	}
+	if len(app.clipboard_text) > 0 { delete(app.clipboard_text) }
+	app.clipboard_text = strings.clone(strings.to_string(b))
+	app.clipboard_seq += 1
+	msg := fmt.tprintf("Copied %d characters to clipboard", len(app.clipboard_text))
+	if len(app.game.status) > 0 { delete(app.game.status) }
+	app.game.status = strings.clone(msg)
+	app.dirty = true
+	return len(app.clipboard_text) > 0
+}
+
 app_notice_scroll_step :: proc(app: ^UI_App, delta: int) {
 	app.notice_scroll = clamp(app.notice_scroll + delta, 0, max(app.notice_max_scroll, 0))
 	app.dirty = true
@@ -2783,6 +3033,9 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 	// outside closes. The design palette is intentionally non-modal so map
 	// painting remains clickable while the palette stays open.
 	if app.dialog != .None {
+		if app.dialog == .Log && rect_contains(app.log_text_rect, x, y) {
+			return app_log_selection_begin(app, x, y)
+		}
 		for i := len(app.hots) - 1; i >= 0; i -= 1 {
 			h := app.hots[i]
 			if !rect_contains(h.rect, x, y) { continue }
@@ -2860,6 +3113,25 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 					res := engine.runtime_ui_set_research_topic(&app.game.rt, app.game.viewer_side, i32(h.a))
 					app_finish_engine_result(app, &res, "Research topic selected")
 				}
+				return true
+			case .LogScrollUp:
+				app.log_scroll = clamp(app.log_scroll + 3, 0, max(app.log_max_scroll, 0))
+				app.dirty = true; return true
+			case .LogScrollDown:
+				app.log_scroll = clamp(app.log_scroll - 3, 0, max(app.log_max_scroll, 0))
+				app.dirty = true; return true
+			case .LogScrollTrack:
+				if app.log_max_scroll > 0 {
+					frac := f32(y - h.rect.y) / f32(max(h.rect.h, 1))
+					app.log_scroll = int(clamp(1.0 - clamp(frac, 0, 1), 0, 1) * f32(app.log_max_scroll))
+					app.dirty = true
+				}
+				return true
+			case .LogCopy:
+				_ = app_log_copy_selection(app)
+				return true
+			case .LogSelectAll:
+				app_log_select_all(app)
 				return true
 			case .NoticeScrollUp: app_notice_scroll_step(app, -3); return true
 			case .NoticeScrollDown: app_notice_scroll_step(app, 3); return true
@@ -3111,6 +3383,28 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 				app_open_dialog(app, .SidePrompt, "Rename Side",
 					"Enter a new side/player name; Enter commits.", app.setup.players[app.setup.selected_player].name, "setup-rename")
 			}
+			return true
+		case .NoticeExpand:
+			app_open_dialog(app, .Log, "Notices / Log", "", "", "")
+			return true
+		case .LogScrollUp:
+			app.log_scroll = clamp(app.log_scroll + 3, 0, max(app.log_max_scroll, 0))
+			app.dirty = true; return true
+		case .LogScrollDown:
+			app.log_scroll = clamp(app.log_scroll - 3, 0, max(app.log_max_scroll, 0))
+			app.dirty = true; return true
+		case .LogScrollTrack:
+			if app.log_max_scroll > 0 {
+				frac := f32(y - h.rect.y) / f32(max(h.rect.h, 1))
+				app.log_scroll = int(clamp(1.0 - clamp(frac, 0, 1), 0, 1) * f32(app.log_max_scroll))
+				app.dirty = true
+			}
+			return true
+		case .LogCopy:
+			_ = app_log_copy_selection(app)
+			return true
+		case .LogSelectAll:
+			app_log_select_all(app)
 			return true
 		case .HelpTopic:
 			app_open_help_topic(app, h.a)
@@ -4424,6 +4718,10 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	}
 	if app.dialog == .Design { h = min(c.fb.height - 20, 500) }
 	if app.dialog == .Help { h = min(c.fb.height - 20, 290) }
+	if app.dialog == .Log {
+		w = min(760, c.fb.width - 40)
+		h = min(c.fb.height - 20, 520)
+	}
 	if app.dialog == .Confirm { h = 200 }
 	if app.dialog == .NetLobby { h = min(c.fb.height - 20, 420) }
 	x := (c.fb.width - w) / 2
@@ -4462,6 +4760,7 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		case .Confirm: title = "Confirm"
 		case .Design: title = "Design Palette"
 		case .NetLobby: title = "Network Lobby"
+		case .Log: title = "Notices / Log"
 		}
 	}
 	theme_text_clipped(c, Rect{x = x + 12, y = y + 8, w = w - 24, h = 20}, x + 12, y + 8, title, T_ACCENT, 1.6)
@@ -4469,6 +4768,7 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	msg_rect := Rect{x = x + 12, y = y + 42, w = w - 24, h = h - 96}
 	// Word-wrap dialog message with simple line splitting/newlines and clipping.
 	message := app.dialog_message
+	if app.dialog == .Log { message = "" }
 	if len(message) == 0 { message = "" }
 	ly := y + 44
 	mi := 0
@@ -4484,6 +4784,7 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	if app.dialog == .Help { msg_limit = y + h - 74 }
 	if app.dialog == .GameOver { msg_limit = y + h - 66 }
 	if app.dialog == .Research { msg_limit = y + 96 }
+	if app.dialog == .Log { msg_limit = y + 40 }
 	// Parse lines/newlines manually.
 	start := 0
 	for i := 0; i <= len(message) && ly < msg_limit; i += 1 {
@@ -4856,6 +5157,77 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			theme_text_clipped(c, Rect{x = x + w - 190, y = y + 30, w = 150, h = 16},
 				x + w - 20 - text_width(hint, 1.0), y + 30, hint, T_TEXT_DIM, 1.0)
 		}
+	}
+	if app.dialog == .Log {
+		theme_text_clipped(c, Rect{x = x + 14, y = y + 38, w = w - 28, h = 14},
+			x + 14, y + 38, "Drag to select text. Ctrl+C or Copy copies; Ctrl+A selects all; wheel/arrows scroll.", T_TEXT_DIM, 0.95)
+		text_area := Rect{x = x + 14, y = y + 56, w = w - 36, h = h - 56 - 46}
+		app.log_text_rect = text_area
+		app.log_line_h = 12
+		app.log_scale = 0.95
+		lines := make([dynamic]string)
+		defer delete(lines)
+		app_log_source_lines(app, &lines)
+		clear(&app.log_all_lines)
+		app_log_wrap_lines(lines[:], max(8, text_area.w - 6), app.log_scale, &app.log_all_lines)
+		theme_fill(c, text_area, Theme_Color{12, 17, 26, 255})
+		canvas_stroke_rect(c, text_area.x, text_area.y, text_area.w, text_area.h, 1,
+			T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
+		visible := max(1, text_area.h / app.log_line_h)
+		app.log_max_scroll = max(0, len(app.log_all_lines) - visible)
+		app.log_scroll = clamp(app.log_scroll, 0, app.log_max_scroll)
+		top := max(0, len(app.log_all_lines) - visible - app.log_scroll)
+		old_clip_log := canvas_push_clip(c, text_area)
+		if len(app.log_all_lines) == 0 {
+			theme_text_clipped(c, text_area, text_area.x + 8, text_area.y + 8, "(no log entries yet)", T_TEXT_DIM, 1.0)
+		}
+		ss, so, es, eo, has_sel := app_log_sel_normalized(app)
+		for i := 0; i < visible && top + i < len(app.log_all_lines); i += 1 {
+			dl := app.log_all_lines[top + i]
+			if dl.src_index < 0 || dl.src_index >= len(lines) { continue }
+			src := lines[dl.src_index]
+			lo_chunk := clamp(dl.start_off, 0, len(src))
+			hi_chunk := clamp(dl.end_off, lo_chunk, len(src))
+			chunk := src[lo_chunk:hi_chunk]
+			ly_line := text_area.y + i * app.log_line_h
+			if has_sel && dl.src_index >= ss && dl.src_index <= es {
+				lo_sel := lo_chunk
+				hi_sel := hi_chunk
+				if dl.src_index == ss { lo_sel = max(lo_sel, clamp(so, 0, len(src))) }
+				if dl.src_index == es { hi_sel = min(hi_sel, clamp(eo, 0, len(src))) }
+				if hi_sel > lo_sel {
+					hx0 := text_area.x + 3 + text_width(src[lo_chunk:lo_sel], app.log_scale)
+					hx1 := text_area.x + 3 + text_width(src[lo_chunk:hi_sel], app.log_scale)
+					canvas_fill_rect(c, hx0, ly_line, max(1, hx1 - hx0), app.log_line_h - 1,
+						T_SELECT[0], T_SELECT[1], T_SELECT[2], 255)
+				}
+			}
+			theme_text_clipped(c, Rect{x = text_area.x + 3, y = ly_line + 1, w = text_area.w - 8, h = app.log_line_h - 1},
+				text_area.x + 3, ly_line + 1, chunk, T_TEXT, app.log_scale)
+		}
+		canvas_pop_clip(c, old_clip_log)
+		// Scroll controls on the right edge.
+		if app.log_max_scroll > 0 {
+			sb_x := text_area.x + text_area.w + 5
+			sb_up := Rect{x = sb_x, y = text_area.y + 1, w = 15, h = 13}
+			sb_dn := Rect{x = sb_x, y = text_area.y + text_area.h - 14, w = 15, h = 13}
+			theme_button(c, sb_up, "^", rect_contains(sb_up, app.hover_x, app.hover_y), false, app.log_scroll >= app.log_max_scroll)
+			theme_button(c, sb_dn, "v", rect_contains(sb_dn, app.hover_x, app.hover_y), false, app.log_scroll <= 0)
+			app_list_add_hot(app, sb_up, .LogScrollUp, 0, 0, "Scroll log up (older)")
+			app_list_add_hot(app, sb_dn, .LogScrollDown, 0, 0, "Scroll log down (newer)")
+			track := Rect{x = sb_x + 5, y = sb_up.y + sb_up.h + 1, w = 5, h = max(1, sb_dn.y - sb_up.y - sb_up.h - 2)}
+			theme_fill(c, track, Theme_Color{40, 52, 72, 255})
+			th := max(10, track.h * visible / max(len(app.log_all_lines), 1))
+			ty := track.y + (track.h - th) * (app.log_max_scroll - app.log_scroll) / max(app.log_max_scroll, 1)
+			theme_fill(c, Rect{x = track.x, y = ty, w = track.w, h = th}, T_ACCENT)
+			app_list_add_hot(app, Rect{x = sb_x - 2, y = track.y, w = 19, h = track.h}, .LogScrollTrack, 0, 0, "Log scrollbar (click/drag track)")
+		}
+		copy_r := Rect{x = x + 14, y = y + h - 32, w = 72, h = 22}
+		theme_button(c, copy_r, "Copy", rect_contains(copy_r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, copy_r, .LogCopy, 0, 0, "Copy selected log text (or all if none selected)")
+		all_r := Rect{x = x + 92, y = y + h - 32, w = 88, h = 22}
+		theme_button(c, all_r, "Select All", rect_contains(all_r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, all_r, .LogSelectAll, 0, 0, "Select all log text")
 	}
 	if app.dialog == .CommandPrompt || app.dialog == .SaveAs || app.dialog == .Open || app.dialog == .Chat || app.dialog == .FindUnit || app.dialog == .SidePrompt ||
 		(app.dialog == .ActionArgs && app.text_focus == .DialogInput) {

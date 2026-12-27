@@ -2540,3 +2540,161 @@ m17_p6_panel_minimap_autoscroll_frame_budget :: proc(t: ^testing.T) {
 	testing.expect(t, max_ms < 250.0)
 	testing.expect(t, total_ms / f64(frames) < 80.0)
 }
+
+@(test)
+m17_log_wrap_expand_select_copy_and_transport_visibility :: proc(t: ^testing.T) {
+	tmp := "out/mercurius/tmp"
+	_ = os.make_directory_all(tmp)
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	app, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "duel")
+	testing.expect(t, app_start_game(&app, 12345))
+	long_msg := "Battle report: this deliberately long notice must wrap cleanly inside the compact log panel and the expanded modal viewer without becoming unreadable or clipped off-screen. Unique token COPYME appears here for mouse selection and clipboard verification."
+	app_set_status(&app, long_msg)
+	ui_app_draw(&app, &fb)
+	// Compact log panel has an Expand control.
+	exp_hot: Hot_Region
+	exp_ok := false
+	for h in app.hots {
+		if h.kind == .NoticeExpand { exp_hot = h; exp_ok = true; break }
+	}
+	testing.expect(t, exp_ok)
+	_ = app_handle_event(&app, ui_event_mouse_down(exp_hot.rect.x + 3, exp_hot.rect.y + 3, 1))
+	testing.expect_value(t, app.dialog, .Log)
+	ui_app_draw(&app, &fb)
+	// Long line is wrapped into multiple display lines, all within width.
+	src_lines := make([dynamic]string)
+	defer delete(src_lines)
+	app_log_source_lines(&app, &src_lines)
+	testing.expect(t, len(app.log_all_lines) > len(src_lines))
+	long_src := -1
+	for l, i in src_lines {
+		if strings.contains(l, "COPYME") { long_src = i; break }
+	}
+	testing.expect(t, long_src >= 0)
+	wrapped_count := 0
+	for dl in app.log_all_lines {
+		if dl.src_index == long_src {
+			wrapped_count += 1
+			s := src_lines[dl.src_index]
+			chunk := s[dl.start_off:dl.end_off]
+			testing.expect(t, text_width(chunk, app.log_scale) <= app.log_text_rect.w - 6 + 2)
+		}
+	}
+	testing.expect(t, wrapped_count >= 2)
+	// Locate the display chunk containing COPYME and drag-select it.
+	visible := max(1, app.log_text_rect.h / app.log_line_h)
+	top := max(0, len(app.log_all_lines) - visible - app.log_scroll)
+	target_row := -1
+	target_chunk := ""
+	target_lo := 0
+	target_hi := 0
+	for dl, i in app.log_all_lines {
+		if dl.src_index != long_src { continue }
+		s := src_lines[dl.src_index]
+		chunk := s[dl.start_off:dl.end_off]
+		idx := strings.index(chunk, "COPYME")
+		if idx >= 0 {
+			if i < top || i >= top + visible { app.log_scroll = max(0, len(app.log_all_lines) - visible - i); ui_app_draw(&app, &fb); top = max(0, len(app.log_all_lines) - visible - app.log_scroll) }
+			target_row = i - top
+			target_chunk = chunk
+			target_lo = idx
+			target_hi = idx + len("COPYME")
+			break
+		}
+	}
+	testing.expect(t, target_row >= 0 && target_row < visible)
+	px0 := app.log_text_rect.x + 3 + text_width(target_chunk[:target_lo], app.log_scale) + 1
+	px1 := app.log_text_rect.x + 3 + text_width(target_chunk[:target_hi], app.log_scale) - 1
+	py := app.log_text_rect.y + target_row * app.log_line_h + app.log_line_h / 2
+	_ = app_handle_event(&app, ui_event_mouse_move(px0, py))
+	_ = app_handle_event(&app, ui_event_mouse_down(px0, py, 1))
+	_ = app_handle_event(&app, ui_event_mouse_move(px1, py))
+	_ = app_handle_event(&app, ui_event_mouse_up(px1, py, 1))
+	testing.expect(t, app.log_sel_valid)
+	ui_app_draw(&app, &fb)
+	copy_hot: Hot_Region
+	copy_ok := false
+	for h in app.hots {
+		if h.kind == .LogCopy { copy_hot = h; copy_ok = true; break }
+	}
+	testing.expect(t, copy_ok)
+	_ = app_handle_event(&app, ui_event_mouse_down(copy_hot.rect.x + 4, copy_hot.rect.y + 4, 1))
+	testing.expect(t, app.clipboard_seq > 0)
+	testing.expect_value(t, app.clipboard_text, "COPYME")
+	// Ctrl+C also copies the active selection and Ctrl+A selects everything.
+	seq0 := app.clipboard_seq
+	_ = app_handle_event(&app, ui_event_key_down(.C, ctrl = true))
+	testing.expect(t, app.clipboard_seq > seq0)
+	_ = app_handle_event(&app, ui_event_key_down(.A, ctrl = true))
+	_ = app_handle_event(&app, ui_event_key_down(.C, ctrl = true))
+	testing.expect(t, strings.contains(app.clipboard_text, "Battle report"))
+	_ = app_handle_event(&app, ui_event_key_down(.Escape))
+	testing.expect_value(t, app.dialog, .None)
+
+	// Transport fixture: projection/query/sprites expose inside/cargo state.
+	tr_save := "out/mercurius/tmp/m17_inside_transport.mrcs"
+	rtt, rt_err := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m5_transport.g", 12345)
+	testing.expect_value(t, rt_err, "")
+	_ = engine.runtime_run_turn(&rtt)
+	testing.expect_value(t, engine.runtime_save_file(&rtt, tr_save, "."), "")
+	engine.runtime_destroy(&rtt)
+	app_t, t_err := ui_app_new("lib", ".")
+	testing.expect_value(t, t_err, "")
+	defer ui_app_destroy(&app_t)
+	testing.expect(t, app_load_game_file(&app_t, tr_save))
+	app_map_center_on(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h), 4, 6)
+	app_map_clamp(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h))
+	m17_test_pointer_click_cell(&app_t, &fb, 4, 6, 1)
+	testing.expect_value(t, app_t.game.selected_unit, i32(1))
+	m17_test_pointer_click_cell(&app_t, &fb, 5, 6, 1)
+	testing.expect(t, strings.contains(app_t.game.status, "action-done"))
+	q_tank := app_selected_query(&app_t)
+	testing.expect(t, q_tank.found)
+	testing.expect_value(t, q_tank.transport_uid, i32(2))
+	testing.expect(t, q_tank.hp_max == 10)
+	q_barge := engine.runtime_query_unit_for_side(&app_t.game.rt, 1, 2)
+	testing.expect(t, q_barge.found && q_barge.occupant_count >= 1)
+	detail := engine.runtime_ui_unit_detail_text(&app_t.game.rt, 1, 1)
+	testing.expect(t, strings.contains(detail, "inside: #2"))
+	delete(detail)
+	sprites := engine.runtime_ui_unit_sprites(&app_t.game.rt, &app_t.game.proj)
+	found_inside := false
+	found_cargo := false
+	for &sp in sprites {
+		if sp.uid == 1 && sp.inside_transport && sp.transport_uid == 2 { found_inside = true }
+		if sp.uid == 2 && sp.occupant_count >= 1 { found_cargo = true }
+	}
+	delete(sprites)
+	testing.expect(t, found_inside && found_cargo)
+
+	// Selected-unit marquee animates and card/map health bar renders.
+	ui_app_draw(&app_t, &fb)
+	before := make([]u8, len(fb.pixels))
+	defer delete(before)
+	copy(before, fb.pixels)
+	app_t.marquee_phase += 2
+	ui_app_draw(&app_t, &fb)
+	diff := 0
+	lr := app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h)
+	for yy := lr.y; yy < lr.y + lr.h; yy += 1 {
+		for xx := lr.x; xx < lr.x + lr.w; xx += 1 {
+			i := (yy * fb.width + xx) * 4
+			if fb.pixels[i] != before[i] || fb.pixels[i + 1] != before[i + 1] || fb.pixels[i + 2] != before[i + 2] {
+				diff += 1
+			}
+		}
+	}
+	testing.expect(t, diff > 0)
+	lay := game_layout(app_t.canvas_w, app_t.canvas_h)
+	bar_x := lay.card.x + 24 + max(20, lay.card.w - 38) / 2
+	bar_y := lay.card.y + 17 + 25 + 1 + 4
+	i_bar := (bar_y * fb.width + bar_x) * 4
+	testing.expect_value(t, fb.pixels[i_bar], u8(104))
+	testing.expect_value(t, fb.pixels[i_bar + 1], u8(214))
+	testing.expect_value(t, fb.pixels[i_bar + 2], u8(112))
+}

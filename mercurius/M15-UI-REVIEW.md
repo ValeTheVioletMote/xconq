@@ -113,3 +113,16 @@ Branch: `mercurius`
   sign-off, Windows package smoke (deferred), and internet-facing TLS
   deployment. All M0–M16 historical parity/corpus budgets remain unchanged and
   green; P6 adds deterministic dual-run mouse replay and frame/leak guardrails.
+
+
+## Log, nesting, marquee, and health-bar follow-up
+
+- Notice/log lines now word-wrap in the compact panel and in an expanded modal
+  viewer (`Expand`, scrollbar/wheel, Copy/Select All, mouse drag selection,
+  Ctrl+C/Ctrl+A; copy output reaches the SDL clipboard in the native shell).
+- Map rendering and selected-unit details distinguish units inside transports
+  (`IN` badge/inset sprite plus `inside #id` details) from transports carrying
+  cargo (`+N` badge/cargo details), including network projection snapshots.
+- Selection now uses the classic animated black-background/white-dashed
+  marquee, and the selected unit displays a color-coded health bar both in the
+  unit card and beneath its map sprite.

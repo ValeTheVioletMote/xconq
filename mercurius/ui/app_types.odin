@@ -76,6 +76,7 @@ UI_Dialog :: enum u8 {
 	StandingOrders,
 	Confirm,
 	NetLobby,
+	Log,
 }
 
 Design_Tool :: enum u8 {
@@ -276,6 +277,12 @@ Hot_Kind :: enum u8 {
 	PrefVolume,
 	PrefScale,
 	PrefVerbosity,
+	NoticeExpand,
+	LogScrollUp,
+	LogScrollDown,
+	LogScrollTrack,
+	LogCopy,
+	LogSelectAll,
 }
 
 Hot_Region :: struct {
@@ -284,6 +291,12 @@ Hot_Region :: struct {
 	a, b:  int,
 	c:     int,
 	label: string,
+}
+
+Log_Display_Line :: struct {
+	src_index: int,
+	start_off: int,
+	end_off:   int,
 }
 
 Icon_Cache_Entry :: struct {
@@ -418,6 +431,21 @@ UI_App :: struct {
 	player_scroll:   int,
 	library_scroll:  int,
 	notice_scroll:   int,
+	log_scroll:      int,
+	log_max_scroll:  int,
+	log_text_rect:   Rect,
+	log_line_h:      int,
+	log_scale:       f32,
+	log_all_lines:   [dynamic]Log_Display_Line,
+	log_sel_valid:   bool,
+	log_sel_start_src: int,
+	log_sel_start_off: int,
+	log_sel_end_src:   int,
+	log_sel_end_off:   int,
+	log_selecting:   bool,
+	clipboard_text:  string, // owned latest clipboard/copy request
+	clipboard_seq:   u64,
+	marquee_phase:   int,
 	incremental_turns: bool,
 	pending_active:       bool,
 	pending_kind:         i32,

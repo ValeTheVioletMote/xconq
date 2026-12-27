@@ -239,6 +239,57 @@ map_draw_arrow :: proc(c: ^Canvas, x0, y0, x1, y1, thick: int, col: [3]u8, alpha
 	}
 }
 
+map_draw_dashed_arrow :: proc(c: ^Canvas, x0, y0, x1, y1, thick: int, col: [3]u8, alpha: u8, phase: int) {
+	dx := abs(x1 - x0)
+	dy := abs(y1 - y0)
+	steps := max(dx, dy)
+	if steps <= 0 { return }
+	for i := 0; i <= steps; i += 1 {
+		if ((i + phase) % 8) >= 4 { continue }
+		x := x0 + ((x1 - x0) * i) / steps
+		y := y0 + ((y1 - y0) * i) / steps
+		canvas_fill_rect(c, x, y, thick, thick, col[0], col[1], col[2], alpha)
+	}
+}
+
+map_draw_marquee_hex :: proc(c: ^Canvas, sx, sy, hw, hh, hch: int, phase: int) {
+	slant := hh - hch
+	cx := sx + hw / 2
+	// Black outline backdrop with white moving dashes (classic marching ants).
+	canvas_stroke_hex(c, sx, sy, hw, hh, hch, 3, 0, 0, 0, 255)
+	pts := [6][2]int{
+		{cx, sy}, {sx + hw, sy + slant}, {sx + hw, sy + hch},
+		{cx, sy + hh}, {sx, sy + hch}, {sx, sy + slant},
+	}
+	for i in 0 ..< 6 {
+		a := pts[i]
+		b := pts[(i + 1) % 6]
+		map_draw_dashed_arrow(c, a[0], a[1], b[0], b[1], 2, {255, 255, 255}, 255, phase * 2)
+	}
+}
+
+map_draw_marquee_rect :: proc(c: ^Canvas, r: Rect, phase: int) {
+	canvas_stroke_rect(c, r.x, r.y, r.w, r.h, 3, 0, 0, 0, 255)
+	map_draw_dashed_arrow(c, r.x, r.y, r.x + r.w - 1, r.y, 2, {255, 255, 255}, 255, phase * 2)
+	map_draw_dashed_arrow(c, r.x + r.w - 1, r.y, r.x + r.w - 1, r.y + r.h - 1, 2, {255, 255, 255}, 255, phase * 2)
+	map_draw_dashed_arrow(c, r.x + r.w - 1, r.y + r.h - 1, r.x, r.y + r.h - 1, 2, {255, 255, 255}, 255, phase * 2)
+	map_draw_dashed_arrow(c, r.x, r.y + r.h - 1, r.x, r.y, 2, {255, 255, 255}, 255, phase * 2)
+}
+
+map_draw_health_bar :: proc(c: ^Canvas, x, y, w, h: int, hp, hp_max: i32) {
+	if w <= 0 || h <= 0 { return }
+	theme_fill(c, Rect{x = x, y = y, w = w, h = h}, Theme_Color{10, 12, 16, 255})
+	if hp_max > 0 && hp > 0 {
+		frac := clamp(f32(hp) / f32(hp_max), 0.0, 1.0)
+		fw := max(1, int(f32(w - 2) * frac))
+		col := Theme_Color{104, 214, 112, 255}
+		if frac <= 0.30 { col = Theme_Color{224, 80, 80, 255} }
+		else if frac <= 0.60 { col = Theme_Color{235, 200, 80, 255} }
+		canvas_fill_rect(c, x + 1, y + 1, fw, max(1, h - 2), col[0], col[1], col[2], 255)
+	}
+	canvas_stroke_rect(c, x, y, w, h, 1, 220, 228, 238, 220)
+}
+
 // ---- Optional isometric billboard presentation (classic remains default) ----
 
 map_iso_tile_height :: proc(tile: int) -> int {
@@ -569,8 +620,10 @@ render_map_iso_to_canvas :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
 			if len(sp.image_name) > 0 { img, _ = assets_get_image(&app.assets, sp.image_name) }
 			if img == nil && len(sp.utype_name) > 0 { img, _ = assets_get_image(&app.assets, sp.utype_name) }
 			s := max(tile * 2, 16)
+			if sp.inside_transport { s = max(12, (s * 3) / 4) }
 			bx := sx - s / 2
 			by := sy - s + th / 2
+			if sp.inside_transport { bx = sx - s / 2 - max(tile / 3, 2); by += max(tile / 3, 2) }
 			if img != nil {
 				canvas_draw_image_scaled(c, img, bx, by, s, s)
 			} else {
@@ -578,8 +631,25 @@ render_map_iso_to_canvas :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
 				inset := max(s / 4, 1)
 				canvas_fill_rect(c, bx + inset, by + inset, s - inset * 2, s - inset * 2, col[0], col[1], col[2], 255)
 			}
+			if sp.inside_transport {
+				canvas_stroke_rect(c, bx, by, s, s, 1, 104, 168, 232, 235)
+				ig_r := Rect{x = bx, y = by, w = 16, h = 9}
+				theme_fill(c, ig_r, Theme_Color{42, 86, 132, 240})
+				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{245, 250, 255, 255}, 0.75)
+			}
+			if sp.occupant_count > 0 {
+				canvas_stroke_rect(c, bx, by, s, s, 1, 235, 193, 96, 220)
+				label := fmt.tprintf("+%d", sp.occupant_count)
+				bw := max(14, text_width(label, 0.75) + 4)
+				bg_r := Rect{x = bx + s - bw, y = by + s - 10, w = bw, h = 10}
+				theme_fill(c, bg_r, Theme_Color{92, 68, 22, 240})
+				theme_text_clipped(c, bg_r, bg_r.x + 2, bg_r.y + 1, label, Theme_Color{255, 235, 170, 255}, 0.75)
+			}
 			if sp.is_own && sp.uid == g.selected_unit {
-				canvas_stroke_rect(c, bx, by, s, s, 2, 235, 205, 70, 255)
+				map_draw_marquee_rect(c, Rect{x = bx - 2, y = by - 2, w = s + 4, h = s + 4}, app.marquee_phase)
+				if sp.hp_max > 0 {
+					map_draw_health_bar(c, bx, by + s + 3, s, 4, sp.hp, sp.hp_max)
+				}
 			}
 			if opt.unit_names && len(sp.utype_name) > 0 {
 				theme_text_clipped(c, map_rect, sx - 10, by - 10, sp.utype_name, Theme_Color{235, 240, 248, 230}, 1.0)
@@ -838,8 +908,13 @@ render_map_to_canvas :: proc(
 			if sx >= map_rect.x + map_rect.w || sx + hw <= map_rect.x ||
 			   sy >= map_rect.y + map_rect.h || sy + hh <= map_rect.y { continue }
 			usize := hw
+			if sp.inside_transport && hw >= 16 { usize = max(10, (hw * 3) / 4) }
 			ux := sx + (hw - usize) / 2
-			uy := sy + (hh - usize) / 2
+		uy := sy + (hh - usize) / 2
+			if sp.inside_transport && hw >= 16 {
+				ux = sx + 2
+				uy = sy + hh - usize - 2
+			}
 			img: ^Image = nil
 			meta: Asset_Image_Meta
 			if len(sp.image_name) > 0 {
@@ -902,14 +977,28 @@ render_map_to_canvas :: proc(
 					}
 				}
 			} else {
-				// Missing asset fallback: side-colored hex marker.
+				// Missing asset fallback: side-colored marker (smaller when inside).
 				col := map_side_color(sp.side_id)
-				inset := max(hw / 4, 1)
-				side := max(hw - inset * 2, 2)
-				canvas_fill_rect(c, sx + inset, sy + inset, side, side, col[0], col[1], col[2], 255)
+				inset := max(usize / 4, 1)
+				side := max(usize - inset * 2, 2)
+				canvas_fill_rect(c, ux + inset, uy + inset, side, side, col[0], col[1], col[2], 255)
 			}
 			if sp.is_own && hw >= 16 {
 				canvas_fill_rect(c, sx + 1, sy + hh - 2, hw - 2, 1, 108, 214, 142, 160)
+			}
+			if sp.inside_transport && hw >= 12 {
+				canvas_stroke_rect(c, ux, uy, usize, usize, 1, 104, 168, 232, 235)
+				ig_r := Rect{x = ux, y = uy, w = 15, h = 9}
+				theme_fill(c, ig_r, Theme_Color{42, 86, 132, 240})
+				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{245, 250, 255, 255}, 0.75)
+			}
+			if sp.occupant_count > 0 && hw >= 12 {
+				canvas_stroke_rect(c, ux, uy, usize, usize, 1, 235, 193, 96, 220)
+				label := fmt.tprintf("+%d", sp.occupant_count)
+				bw := max(14, text_width(label, 0.75) + 4)
+				bg_r := Rect{x = sx + hw - bw - 1, y = sy + hh - 11, w = bw, h = 10}
+				theme_fill(c, bg_r, Theme_Color{92, 68, 22, 240})
+				theme_text_clipped(c, bg_r, bg_r.x + 2, bg_r.y + 1, label, Theme_Color{255, 235, 170, 255}, 0.75)
 			}
 			if opt.ai_info {
 				sidx := engine.init_side_index_by_id(st, sp.side_id)
@@ -921,7 +1010,13 @@ render_map_to_canvas :: proc(
 				theme_text_clipped(c, map_rect, sx + 1, sy + hh - 9, sp.utype_name, Theme_Color{235, 240, 248, 230}, 1.0)
 			}
 			if sp.is_own && sp.uid == g.selected_unit {
-				canvas_stroke_hex(c, sx, sy, hw, hh, hch, 2, 235, 205, 70, 255)
+				map_draw_marquee_hex(c, sx, sy, hw, hh, hch, app.marquee_phase)
+				if sp.inside_transport && hw >= 12 {
+					map_draw_marquee_rect(c, Rect{x = ux - 1, y = uy - 1, w = usize + 2, h = usize + 2}, app.marquee_phase)
+				}
+				if sp.hp_max > 0 {
+					map_draw_health_bar(c, sx + 2, sy + hh - 5, hw - 4, 4, sp.hp, sp.hp_max)
+				}
 			}
 		}
 	}

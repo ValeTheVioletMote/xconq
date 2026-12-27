@@ -182,7 +182,13 @@ projected minimap, paged engine-derived action panel, clickable unit-type/
 material pane, menu check/radio/submenus, docked non-modal design palette, and
 mouse-complete setup/dialogs/file browser; `ui-script` supports pointer events
 (`mouse-click`/`mouse-move`/`mouse-down`/`mouse-up`/`mouse-drag`/`mouse-wheel`)
-plus deterministic `mouse-hot`/`mouse-cell` helpers for replay.
+plus deterministic `mouse-hot`/`mouse-cell` helpers for replay. Long notices
+wrap in the side log; clicking Expand opens a larger modal viewer with mouse
+drag text selection, Ctrl+A/Ctrl+C and Copy/Select All clipboard actions.
+Selected units use an animated black/white dashed marquee and display a health
+bar; units inside transports show an IN badge/inset and containing transports
+show a cargo count badge, with inside/cargo details repeated in the selected
+unit card.
 `mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes;
 `mercurius/PARITY.md` records per-capability evidence and `mercurius/PERF.md`
 records measured weak-machine budgets.

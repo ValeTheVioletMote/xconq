@@ -40,6 +40,9 @@ Projected_Own_Unit :: struct {
 	plan_wait:       bool,
 	plan_ai_control: bool,
 	task_count:      int,
+	hp_max:          i32,
+	transport_uid:   i32, // -1 if top-level
+	occupant_count:  i32,
 	name:            string,
 	image_name:      string,
 	supply:          [dynamic]i64,
@@ -284,10 +287,21 @@ projection_build :: proc(st: ^Init_State, side_id: i32) -> (p: Side_Projection, 
 				uv := i_uv_first_at(st, slot, x, y)
 				for uv >= 0 {
 					v := &side.unit_views[uv]
+					transport_uid: i32 = -1
+					if v.transport >= 0 && v.transport < len(side.unit_views) && side.unit_views[v.transport].alive {
+						transport_uid = side.unit_views[v.transport].uid
+					}
+					occ_count: i32 = 0
+					oc := v.occupant
+					for guard := 0; oc >= 0 && oc < len(side.unit_views) && guard < 64; guard += 1 {
+						if side.unit_views[oc].alive { occ_count += 1 }
+						oc = side.unit_views[oc].nexthere
+					}
 					append(&p.unit_views, Unit_View_Entry{
 						utype = v.utype, siden = v.siden, size = v.size,
 						x = v.x, y = v.y, complete = v.complete,
 						date = v.date, uid = v.uid,
+						transport_uid = transport_uid, occupant_count = occ_count,
 						name = strings.clone(v.name),
 						image_name = strings.clone(v.image_name),
 					})
@@ -300,6 +314,17 @@ projection_build :: proc(st: ^Init_State, side_id: i32) -> (p: Side_Projection, 
 	for ui := 0; ui < len(st.units); ui += 1 {
 		u := &st.units[ui]
 		if !u.used || !u.alive || int(u.side) != slot { continue }
+		transport_uid: i32 = -1
+		if int(u.transport_id) >= 0 && int(u.transport_id) < len(st.units) {
+			tr := &st.units[int(u.transport_id)]
+			if tr.used && tr.alive { transport_uid = tr.id }
+		}
+		occ_count: i32 = 0
+		for &other in st.units {
+			if !other.used || !other.alive { continue }
+			if int(other.transport_id) == ui { occ_count += 1 }
+		}
+		hp_max := i32(i_u_prop_int(st, int(u.utype), "hp-max"))
 		ou := Projected_Own_Unit{
 			id = u.id, utype = u.utype, side_id = side_id,
 			orig_side_id = st.sides[int(u.origside)].id if int(u.origside) >= 0 && int(u.origside) < len(st.sides) else 0,
@@ -314,7 +339,8 @@ projection_build :: proc(st: ^Init_State, side_id: i32) -> (p: Side_Projection, 
 			plan_type = u.plan_type, plan_asleep = u.plan_asleep,
 			plan_reserve = u.plan_reserve, plan_delayed = u.plan_delayed,
 			plan_wait = u.plan_wait, plan_ai_control = u.plan_aicontrol,
-			task_count = len(u.tasks),
+			task_count = len(u.tasks), hp_max = hp_max,
+			transport_uid = transport_uid, occupant_count = occ_count,
 			name = strings.clone(u.name), image_name = strings.clone(u.image_name),
 			supply = make([dynamic]i64),
 		}
@@ -421,18 +447,19 @@ projection_format_text :: proc(p: ^Side_Projection) -> string {
 		projection_format_rows(&b, "wind-view-dates", p.wind_view_dates[:], w, h)
 	}
 	for e in p.unit_views {
-		fmt.sbprintf(&b, "unit-view utype=%d siden=%d size=%d x=%d y=%d complete=%d date=%d uid=%d name=",
-			e.utype, e.siden, e.size, e.x, e.y, e.complete, e.date, e.uid)
+		fmt.sbprintf(&b, "unit-view utype=%d siden=%d size=%d x=%d y=%d complete=%d date=%d uid=%d transport=%d occupants=%d name=",
+			e.utype, e.siden, e.size, e.x, e.y, e.complete, e.date, e.uid, e.transport_uid, e.occupant_count)
 		dump_escape(&b, e.name)
 		strings.write_string(&b, " image=")
 		dump_escape(&b, e.image_name)
 		strings.write_byte(&b, '\n')
 	}
 	for u in p.own_units {
-		fmt.sbprintf(&b, "own-unit id=%d utype=%d x=%d y=%d z=%d hp=%d acp=%d init-acp=%d cp=%d cxp=%d morale=%d complete=%v actor=%v plan=%d tasks=%d asleep=%v reserve=%v delayed=%v wait=%v name=",
-			u.id, u.utype, u.x, u.y, u.z, u.hp, u.acp, u.init_acp,
+		fmt.sbprintf(&b, "own-unit id=%d utype=%d x=%d y=%d z=%d hp=%d hp-max=%d acp=%d init-acp=%d cp=%d cxp=%d morale=%d complete=%v actor=%v plan=%d tasks=%d asleep=%v reserve=%v delayed=%v wait=%v transport=%d occupants=%d name=",
+			u.id, u.utype, u.x, u.y, u.z, u.hp, u.hp_max, u.acp, u.init_acp,
 			u.cp, u.cxp, u.morale, u.complete, u.actor_present, u.plan_type,
-			u.task_count, u.plan_asleep, u.plan_reserve, u.plan_delayed, u.plan_wait)
+			u.task_count, u.plan_asleep, u.plan_reserve, u.plan_delayed, u.plan_wait,
+			u.transport_uid, u.occupant_count)
 		dump_escape(&b, u.name)
 		strings.write_byte(&b, '\n')
 	}
@@ -553,6 +580,7 @@ projection_serialize :: proc(p: ^Side_Projection) -> []u8 {
 		w_i32(&w, e.x); w_i32(&w, e.y); w_i32(&w, e.complete)
 		w_i32(&w, e.date); w_i32(&w, e.uid)
 		w_bytes(&w, e.name); w_bytes(&w, e.image_name)
+		w_i32(&w, e.transport_uid); w_i32(&w, e.occupant_count)
 	}
 	w_u32(&w, u32(len(p.own_units)))
 	for u in p.own_units {
@@ -572,6 +600,7 @@ projection_serialize :: proc(p: ^Side_Projection) -> []u8 {
 		w_i32(&w, i32(u.task_count))
 		w_bytes(&w, u.name); w_bytes(&w, u.image_name)
 		w_i64_slice(&w, u.supply[:])
+		w_i32(&w, u.hp_max); w_i32(&w, u.transport_uid); w_i32(&w, u.occupant_count)
 	}
 	w_u32(&w, u32(len(p.history)))
 	for h in p.history {
@@ -645,6 +674,7 @@ projection_deserialize :: proc(data: []u8) -> (p: Side_Projection, err: string) 
 		e.x = d_i32(&d); e.y = d_i32(&d); e.complete = d_i32(&d)
 		e.date = d_i32(&d); e.uid = d_i32(&d)
 		e.name = d_string(&d); e.image_name = d_string(&d)
+		e.transport_uid = d_i32(&d); e.occupant_count = d_i32(&d)
 		if d.ok { append(&p.unit_views, e) }
 	}
 	n = d_u32(&d)
@@ -674,6 +704,7 @@ projection_deserialize :: proc(data: []u8) -> (p: Side_Projection, err: string) 
 				delete(ss)
 			}
 		}
+		u.hp_max = d_i32(&d); u.transport_uid = d_i32(&d); u.occupant_count = d_i32(&d)
 		if d.ok { append(&p.own_units, u) }
 	}
 	n = d_u32(&d)

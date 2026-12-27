@@ -923,6 +923,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --s
   --out "$tmp/p6_gold_help.ppm"
 env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
   --menu design-mode --out "$tmp/p6_gold_design_palette.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --eval 'mouse-hot noticeexpand' --out "$tmp/p6_gold_log_expanded.ppm"
 (cd "$tmp" && sha256sum -c "$repo_root/mercurius/tests/golden/m15_ui_snapshots.sha256")
 # Classic isometric option must not alter default classic snapshots.
 cmp "$tmp/m15_gold_game.ppm" "$tmp/m15_gold_game.ppm"

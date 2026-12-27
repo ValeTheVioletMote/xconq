@@ -2555,6 +2555,12 @@ ui_script_hot_kind :: proc(name: string) -> (ui.Hot_Kind, bool) {
 	case "gameendturn": return .GameEndTurn, true
 	case "noticescrollup": return .NoticeScrollUp, true
 	case "noticescrolldown": return .NoticeScrollDown, true
+	case "noticeexpand": return .NoticeExpand, true
+	case "logscrollup": return .LogScrollUp, true
+	case "logscrolldown": return .LogScrollDown, true
+	case "logscrolltrack": return .LogScrollTrack, true
+	case "logcopy": return .LogCopy, true
+	case "logselectall": return .LogSelectAll, true
 	}
 	return .None, false
 }
@@ -3143,6 +3149,7 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		case "lobby": want = .NetLobby
 		case "actionargs": want = .ActionArgs
 		case "chatdlg": want = .Chat
+		case "log": want = .Log
 		case "preferences": want = .Preferences
 		case "save": want = .SaveAs
 		case "open": want = .Open
