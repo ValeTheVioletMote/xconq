@@ -1,0 +1,129 @@
+# Deterministic mouse-only playable matrix: only pointer/hot-region commands,
+# no click-cell/select-unit/choose-action/menu shortcuts.
+mouse-hot setupopen
+mouse-hot fileentry attack.mrcs
+mouse-hot dialogconfirm
+assert-status Loaded
+mouse-cell 4 2
+mouse-cell 4 3
+assert-status action-done
+assert-status attack
+dump
+
+# Open next fixture through File > Open menu click path.
+mouse-hot menubar File
+mouse-hot menuitem Open...
+mouse-hot fileentry transport.mrcs
+mouse-hot dialogconfirm
+assert-status Loaded
+mouse-cell 4 6
+mouse-cell 5 6
+assert-status action-done
+mouse-hot menubar Orders
+mouse-hot menuitem Disembark
+assert-status ok disembark
+dump
+
+# Economy wizard: select builder, open offer, target cell, material, step value.
+mouse-hot menubar File
+mouse-hot menuitem Open...
+mouse-hot fileentry econ.mrcs
+mouse-hot dialogconfirm
+assert-status Loaded
+mouse-cell 3 3
+mouse-hot gameaction extract
+mouse-cell 3 3
+mouse-hot actionchoice food
+mouse-hot dialogstepup
+mouse-hot dialogconfirm
+assert-status action-done
+dump
+
+# Research topic picker through visible R&D control and clickable choice list.
+mouse-hot menubar File
+mouse-hot menuitem Open...
+mouse-hot fileentry research.mrcs
+mouse-hot dialogconfirm
+assert-status Loaded
+mouse-cell 2 2
+mouse-hot gamecontrol Choose research topic
+mouse-hot actionchoice alpha
+assert-status ok research
+dump
+
+# View controls, menu toggles, and deterministic framebuffer snapshot.
+mouse-hot menubar File
+mouse-hot menuitem Open...
+mouse-hot fileentry weather.mrcs
+mouse-hot dialogconfirm
+assert-status Loaded
+mouse-hot gamecontrol Toggle grid
+mouse-hot gamecontrol Zoom in
+mouse-hot gamecontrol Toggle isometric
+mouse-hot gamecontrol Zoom out
+mouse-hot gamecontrol Toggle isometric
+mouse-hot menubar View
+mouse-hot menuitem Coordinates
+mouse-hot gameminimap
+snapshot @TMP@/mouse_@RUN@.ppm
+dump
+
+# Module starts driven through setup search + module/start mouse clicks.
+mouse-hot menubar File
+mouse-hot menuitem New Game
+mouse-hot setupsearch
+text duel
+mouse-hot setupunfinished
+mouse-hot setupmodule duel
+mouse-hot setupstart
+mouse-hot gamecontrol Toggle grid
+dump
+
+# Additional representative modules through setup search plus mouse selection.
+mouse-hot menubar File
+mouse-hot menuitem New Game
+mouse-hot setupsearch
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+text fantasy
+mouse-hot setupmodule fantasy
+mouse-hot setupstart
+mouse-hot gamecontrol Toggle grid
+dump
+
+mouse-hot menubar File
+mouse-hot menuitem New Game
+mouse-hot setupsearch
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+text galaxy
+mouse-hot setupmodule galaxy
+mouse-hot setupstart
+mouse-hot gamecontrol Toggle grid
+dump
+
+mouse-hot menubar File
+mouse-hot menuitem New Game
+mouse-hot setupsearch
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+key backspace
+text ww2s-42
+mouse-hot setupmodule ww2s-42
+mouse-hot setupstart
+mouse-hot gamecontrol Toggle grid
+dump

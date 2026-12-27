@@ -2,11 +2,11 @@
 
 Date: 2026-12-26
 Branch: `mercurius`
-Status: complete — P0–P5 playable-game roadmap implemented and verified by the
-M0–M17 + P5 lanes; M0–M16 remain the verified historical-parity baseline.
+Status: complete — P0–P6 roadmaps implemented and verified by the
+M0–M17 + P5/P6 lanes; M0–M16 remain the verified historical-parity baseline.
 Manual physical-desktop sign-off, Windows packaging smoke, and internet-facing
-TLS deployment remain explicitly tracked release notes. A post-P5 mouse-driven
-GUI parity follow-up is tracked in `mercurius/MOUSE-UI-PLAN.md`.
+TLS deployment remain explicitly tracked release notes. The post-P5 mouse-driven
+GUI parity follow-up is complete and recorded in `mercurius/MOUSE-UI-PLAN.md`.
 
 ## Progress log
 
@@ -334,3 +334,26 @@ explicitly tracked.
   same engine state as equivalent `.ftrace` script commands.
 - Capture reviewed setup/game/endgame snapshots so later UI polish has fixed
   visual baselines.
+
+
+## P6 — Mouse-driven GUI parity (complete)
+
+- **P6.0/P6.1:** real `.GameMap` hot region, click-vs-drag pointer pan threshold,
+  own-unit select/move/attack/enter clicks, Survey/Move modes, visible control
+  strip, clickable minimap/viewport outline, edge autoscroll, cursor roles and
+  hover/disabled tooltips.
+- **P6.2:** paged dynamic action buttons from engine offers/choices, clickable
+  unit-type/material pane from engine queries, Research topic/Rest/Close
+  controls, numeric steppers, pointer script commands/replay helpers.
+- **P6.3:** menu check/radio/disabled states and Weather/Meridian/Plan
+  Type/Give Unit/Help submenus; non-modal docked design palette with drag-paint
+  and right-click erase; setup Open/Prefs/Host/Join/Help/Quit header actions,
+  double-click start and manual rename; file-browser directory/up/refresh and
+  scroll arrows; Preferences map checkboxes, Help topic links, GameOver buttons.
+- **P6.4:** pointer hit-test/disabled-inertness tests, mouse-only deterministic
+  playthrough over duel/fantasy/galaxy/ww2s-42 plus combat/transport/economy/
+  research fixtures, `scripts/p6-mouse-matrix.sh` dual-run replay, refreshed P6
+  snapshot goldens, panel/minimap/autoscroll frame budget test, and packaged
+  AppImage pointer/menu/zoom/build smoke.
+- **Remaining manual/deferred notes:** physical desktop IME/DPI/visual/hardware
+  cursor sign-off, Windows package smoke, and internet-facing TLS termination.

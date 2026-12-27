@@ -33,8 +33,9 @@ under ignored `out/`:
 ```sh
 mercurius/scripts/build-oracle.sh     # copy historical tree to out, build skelconq
 mercurius/scripts/build.sh            # build CLI + SDL3 spike + preview GUI
-mercurius/scripts/test.sh             # portability, Odin tests, goldens, oracle, SDL3, P5 matrix
+mercurius/scripts/test.sh             # portability, Odin tests, goldens, oracle, SDL3, P5/P6 matrices
 mercurius/scripts/playable-matrix.sh  # P5 structured playable matrix + audio/fog smoke
+mercurius/scripts/p6-mouse-matrix.sh  # P6 mouse-only deterministic pointer/menu/action matrix
 mercurius/scripts/gen-defs.sh            # regenerate/check generated kernel defs
 mercurius/scripts/package-appimage.sh   # package out/Xconq-mercurius.AppImage
 ```
@@ -173,7 +174,15 @@ billboard view (upright classic sprites; classic top-down remains default).
 `ui-script` drives deterministic headless UI events/actions and `ui-snapshot`
 writes reviewed PPM screenshots; the same UI controller is used by the SDL3
 shell. `mercurius/tests/ui/m17_playable_matrix.ui` plus
-`mercurius/scripts/playable-matrix.sh` replay the P5 playable matrix headlessly.
+`mercurius/scripts/playable-matrix.sh` replay the P5 playable matrix headlessly,
+and `mercurius/tests/ui/m17_mouse_only_matrix.ui` plus
+`mercurius/scripts/p6-mouse-matrix.sh` replay the P6 mouse-only pointer matrix.
+The native game surface includes the classic left control strip, clickable
+projected minimap, paged engine-derived action panel, clickable unit-type/
+material pane, menu check/radio/submenus, docked non-modal design palette, and
+mouse-complete setup/dialogs/file browser; `ui-script` supports pointer events
+(`mouse-click`/`mouse-move`/`mouse-down`/`mouse-up`/`mouse-drag`/`mouse-wheel`)
+plus deterministic `mouse-hot`/`mouse-cell` helpers for replay.
 `mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes;
 `mercurius/PARITY.md` records per-capability evidence and `mercurius/PERF.md`
 records measured weak-machine budgets.

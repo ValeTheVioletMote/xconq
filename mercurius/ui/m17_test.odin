@@ -1468,3 +1468,1075 @@ m17_ai_turn_incremental_draw_frames_and_leak_check :: proc(t: ^testing.T) {
 	testing.expect(t, max_ms < 250.0)
 	testing.expect(t, app.game.has_rt && app.game.proj_valid)
 }
+
+m17_test_pointer_cell_pixel :: proc(app: ^UI_App, tx, ty: i32) -> (int, int) {
+	lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+	wh := int(app.game.rt.st.area.height)
+	if app.game.options.isometric {
+		return map_iso_cell_center(lr, &app.game.mapview, int(tx), int(ty), wh)
+	}
+	return map_view_cell_screen(&app.game.mapview, lr, int(tx), int(ty), wh)
+}
+
+m17_test_pointer_click_cell :: proc(app: ^UI_App, fb: ^Framebuffer, tx, ty: i32, button: u8 = 1) {
+	ui_app_draw(app, fb)
+	px, py := m17_test_pointer_cell_pixel(app, tx, ty)
+	_ = app_handle_event(app, ui_event_mouse_move(px, py))
+	_ = app_handle_event(app, ui_event_mouse_down(px, py, button))
+	_ = app_handle_event(app, ui_event_mouse_up(px, py, button))
+}
+
+@(test)
+m17_real_pointer_map_click_select_move_attack_modes_and_drag :: proc(t: ^testing.T) {
+	tmp := "out/mercurius/tmp"
+	_ = os.make_directory_all(tmp)
+
+	// Real Mouse_Down/Up events hit the rendered map hot region (no
+	// ui_app_click_cell shortcut) and select/move by cell pixel coordinates.
+	app, err := ui_app_new("lib", ".")
+	testing.expect_value(t, err, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "duel")
+	testing.expect(t, app_start_game(&app, 12345))
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	ui_app_draw(&app, &fb)
+	had_map_hot := false
+	for h in app.hots {
+		if h.kind == .GameMap { had_map_hot = true; break }
+	}
+	testing.expect(t, had_map_hot)
+
+	ui_app_draw(&app, &fb)
+	px, py := m17_test_pointer_cell_pixel(&app, 10, 7)
+	_ = app_handle_event(&app, ui_event_mouse_move(px, py))
+	_ = app_handle_event(&app, ui_event_mouse_down(px, py, 1))
+	_ = app_handle_event(&app, ui_event_mouse_up(px, py, 1))
+	testing.expect_value(t, app.game.selected_unit, i32(1))
+
+	ui_app_draw(&app, &fb)
+	px2, py2 := m17_test_pointer_cell_pixel(&app, 10, 8)
+	_ = app_handle_event(&app, ui_event_mouse_move(px2, py2))
+	_ = app_handle_event(&app, ui_event_mouse_down(px2, py2, 1))
+	_ = app_handle_event(&app, ui_event_mouse_up(px2, py2, 1))
+	testing.expect(t, strings.contains(app.game.status, "action-done"))
+	q := app_selected_query(&app)
+	testing.expect(t, q.found)
+	testing.expect_value(t, q.x, i32(10))
+	testing.expect_value(t, q.y, i32(8))
+
+	// Right-button drag pans without accidentally moving the selected unit.
+	ox := app.game.mapview.origin_x
+	oy := app.game.mapview.origin_y
+	ui_app_draw(&app, &fb)
+	lr := app_game_map_rect(&app, app.canvas_w, app.canvas_h)
+	sx := lr.x + lr.w / 2
+	sy := lr.y + lr.h / 2
+	_ = app_handle_event(&app, ui_event_mouse_down(sx, sy, 3))
+	_ = app_handle_event(&app, ui_event_mouse_move(sx + 80, sy + 80))
+	_ = app_handle_event(&app, ui_event_mouse_up(sx + 80, sy + 80, 3))
+	testing.expect(t, app.game.mapview.origin_x != ox || app.game.mapview.origin_y != oy)
+	q2 := app_selected_query(&app)
+	testing.expect_value(t, q2.x, i32(10))
+	testing.expect_value(t, q2.y, i32(8))
+
+	// Survey mode: left click selects/clears; right click moves.
+	app_s, serr := ui_app_new("lib", ".")
+	testing.expect_value(t, serr, "")
+	defer ui_app_destroy(&app_s)
+	app_setup_select_module(&app_s, "duel")
+	testing.expect(t, app_start_game(&app_s, 12345))
+	testing.expect(t, app_handle_menu_action(&app_s, .SurveyMode))
+	testing.expect_value(t, app_s.game.input_mode, Input_Mode.Survey)
+	m17_test_pointer_click_cell(&app_s, &fb, 10, 7, 1)
+	testing.expect_value(t, app_s.game.selected_unit, i32(1))
+	// Left click on an empty cell clears selection without moving.
+	m17_test_pointer_click_cell(&app_s, &fb, 10, 8, 1)
+	testing.expect_value(t, app_s.game.selected_unit, i32(-1))
+	q3 := engine.runtime_query_unit_for_side(&app_s.game.rt, 1, 1)
+	testing.expect_value(t, q3.x, i32(10))
+	testing.expect_value(t, q3.y, i32(7))
+	// Re-select and right-click to move.
+	m17_test_pointer_click_cell(&app_s, &fb, 10, 7, 1)
+	testing.expect_value(t, app_s.game.selected_unit, i32(1))
+	m17_test_pointer_click_cell(&app_s, &fb, 10, 8, 3)
+	testing.expect(t, strings.contains(app_s.game.status, "action-done"))
+	q4 := app_s_selected_query(&app_s)
+	testing.expect(t, q4.found)
+	testing.expect_value(t, q4.y, i32(8))
+
+	// Real pointer enemy click resolves attack target without arming a mode.
+	atk_save := "out/mercurius/tmp/m17_pointer_attack.mrcs"
+	rt, rerr := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m6_attack.g", 12345)
+	testing.expect_value(t, rerr, "")
+	_ = engine.runtime_run_turn(&rt)
+	serr2 := engine.runtime_save_file(&rt, atk_save, ".")
+	testing.expect_value(t, serr2, "")
+	engine.runtime_destroy(&rt)
+	app_a, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app_a)
+	testing.expect(t, app_load_game_file(&app_a, atk_save))
+	enemy := engine.runtime_query_unit_for_side(&app_a.game.rt, 1, 4)
+	testing.expect(t, enemy.found)
+	hp_before := enemy.hp
+	m17_test_pointer_click_cell(&app_a, &fb, 4, 2, 1)
+	testing.expect_value(t, app_a.game.selected_unit, i32(3))
+	m17_test_pointer_click_cell(&app_a, &fb, enemy.x, enemy.y, 1)
+	testing.expect(t, strings.contains(app_a.game.status, "tries [attack"))
+	testing.expect(t, strings.contains(app_a.game.status, "action-done"))
+	enemy2 := engine.runtime_query_unit_for_side(&app_a.game.rt, 1, 4)
+	testing.expect(t, !enemy2.found || !enemy2.alive || enemy2.hp <= hp_before)
+}
+
+app_s_selected_query :: proc(app: ^UI_App) -> engine.Query_Unit_Result {
+	return app_selected_query(app)
+}
+
+@(test)
+m17_visible_map_controls_minimap_hover_and_autoscroll :: proc(t: ^testing.T) {
+	tmp := "out/mercurius/tmp"
+	_ = os.make_directory_all(tmp)
+	econ_save := "out/mercurius/tmp/m17_p6_economy.mrcs"
+	rt, err := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m7_economy.g", 12345)
+	testing.expect_value(t, err, "")
+	_ = engine.runtime_run_turn(&rt)
+	serr := engine.runtime_save_file(&rt, econ_save, ".")
+	testing.expect_value(t, serr, "")
+	engine.runtime_destroy(&rt)
+
+	app, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app)
+	testing.expect(t, app_load_game_file(&app, econ_save))
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	ui_app_draw(&app, &fb)
+	control_count := 0
+	for h in app.hots {
+		if h.kind == .GameControl { control_count += 1 }
+	}
+	testing.expect(t, control_count >= 14)
+
+	find_ctrl :: proc(app: ^UI_App, act: Game_Control_Action) -> (Hot_Region, bool) {
+		for h in app.hots {
+			if h.kind == .GameControl && h.a == int(act) { return h, true }
+		}
+		return {}, false
+	}
+	// Without a selected unit the Build button is disabled and inert.
+	build_hot, found_build := find_ctrl(&app, .Build)
+	testing.expect(t, found_build)
+	testing.expect_value(t, build_hot.b, 0)
+	_ = app_handle_event(&app, ui_event_mouse_down(build_hot.rect.x + 4, build_hot.rect.y + 4, 1))
+	_ = app_handle_event(&app, ui_event_mouse_up(build_hot.rect.x + 4, build_hot.rect.y + 4, 1))
+	testing.expect(t, strings.contains(app.game.status, "Build unavailable"))
+
+	// Mode toggle and zoom buttons are clickable.
+	mode_hot, _ := find_ctrl(&app, .ModeToggle)
+	_ = app_handle_event(&app, ui_event_mouse_down(mode_hot.rect.x + 4, mode_hot.rect.y + 4, 1))
+	_ = app_handle_event(&app, ui_event_mouse_up(mode_hot.rect.x + 4, mode_hot.rect.y + 4, 1))
+	testing.expect_value(t, app.game.input_mode, Input_Mode.Survey)
+	_ = app_handle_event(&app, ui_event_mouse_down(mode_hot.rect.x + 4, mode_hot.rect.y + 4, 1))
+	testing.expect_value(t, app.game.input_mode, Input_Mode.Move)
+	z0 := app.game.mapview.zoom_idx
+	zoom_in_hot, _ := find_ctrl(&app, .ZoomIn)
+	_ = app_handle_event(&app, ui_event_mouse_down(zoom_in_hot.rect.x + 4, zoom_in_hot.rect.y + 4, 1))
+	testing.expect(t, app.game.mapview.zoom_idx > z0)
+	zoom_out_hot, _ := find_ctrl(&app, .ZoomOut)
+	_ = app_handle_event(&app, ui_event_mouse_down(zoom_out_hot.rect.x + 4, zoom_out_hot.rect.y + 4, 1))
+	testing.expect_value(t, app.game.mapview.zoom_idx, z0)
+	iso_hot, _ := find_ctrl(&app, .Iso)
+	_ = app_handle_event(&app, ui_event_mouse_down(iso_hot.rect.x + 4, iso_hot.rect.y + 4, 1))
+	testing.expect(t, app.game.options.isometric)
+	grid_hot, _ := find_ctrl(&app, .Grid)
+	g0 := app.game.options.grid
+	_ = app_handle_event(&app, ui_event_mouse_down(grid_hot.rect.x + 4, grid_hot.rect.y + 4, 1))
+	testing.expect(t, app.game.options.grid != g0)
+
+	// Selecting a builder enables Build; clicking it opens the structured wizard.
+	testing.expect(t, app_select_unit(&app, 1))
+	ui_app_draw(&app, &fb)
+	build_hot, _ = find_ctrl(&app, .Build)
+	testing.expect_value(t, build_hot.b, 1)
+	_ = app_handle_event(&app, ui_event_mouse_down(build_hot.rect.x + 4, build_hot.rect.y + 4, 1))
+	_ = app_handle_event(&app, ui_event_mouse_up(build_hot.rect.x + 4, build_hot.rect.y + 4, 1))
+	testing.expect(t, app.pending_active)
+	testing.expect_value(t, app.dialog, .ActionArgs)
+	app_cancel_pending_action(&app)
+
+	// Research quick button opens the research topic dialog.
+	res_save := "out/mercurius/tmp/m17_p6_research.mrcs"
+	rt2, err2 := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m17_research.g", 12345)
+	testing.expect_value(t, err2, "")
+	_ = engine.runtime_run_turn(&rt2)
+	serr2 := engine.runtime_save_file(&rt2, res_save, ".")
+	testing.expect_value(t, serr2, "")
+	engine.runtime_destroy(&rt2)
+	app_r, rerr := ui_app_new("lib", ".")
+	testing.expect_value(t, rerr, "")
+	defer ui_app_destroy(&app_r)
+	testing.expect(t, app_load_game_file(&app_r, res_save))
+	ui_app_draw(&app_r, &fb)
+	find_ctrl_r :: proc(app: ^UI_App, act: Game_Control_Action) -> (Hot_Region, bool) {
+		for h in app.hots {
+			if h.kind == .GameControl && h.a == int(act) { return h, true }
+		}
+		return {}, false
+	}
+	research_hot, _ := find_ctrl_r(&app_r, .Research)
+	_ = app_handle_event(&app_r, ui_event_mouse_down(research_hot.rect.x + 4, research_hot.rect.y + 4, 1))
+	testing.expect(t, app_r.pending_active)
+	testing.expect_value(t, app_r.dialog, .ActionArgs)
+	testing.expect(t, app_choose_arg_name(&app_r, "alpha"))
+	testing.expect(t, strings.contains(app_r.game.status, "ok research"))
+
+	// Minimap renders as a clickable hot region and recenters the main view.
+	app_m, merr := ui_app_new("lib", ".")
+	testing.expect_value(t, merr, "")
+	defer ui_app_destroy(&app_m)
+	app_setup_select_module(&app_m, "galaxy")
+	testing.expect(t, app_start_game(&app_m, 12345))
+	ui_app_draw(&app_m, &fb)
+	mini: Rect
+	has_mini := false
+	for h in app_m.hots {
+		if h.kind == .GameMiniMap { mini = h.rect; has_mini = true; break }
+	}
+	testing.expect(t, has_mini)
+	origin_x0 := app_m.game.mapview.origin_x
+	origin_y0 := app_m.game.mapview.origin_y
+	_ = app_handle_event(&app_m, ui_event_mouse_down(mini.x + mini.w / 3, mini.y + mini.h / 3, 1))
+	testing.expect(t, strings.contains(app_m.game.status, "Centered map on"))
+	testing.expect(t, app_m.game.mapview.origin_x != origin_x0 || app_m.game.mapview.origin_y != origin_y0)
+
+	// Hover help/cursor and edge autoscroll.
+	app_setup_select_module(&app, "duel")
+	testing.expect(t, app_start_game(&app, 12345))
+	testing.expect(t, app_select_unit(&app, 1))
+	ui_app_draw(&app, &fb)
+	lr := app_game_map_rect(&app, app.canvas_w, app.canvas_h)
+	_ = app_handle_event(&app, ui_event_mouse_move(lr.x + lr.w - 2, lr.y + lr.h / 2))
+	testing.expect(t, app_map_hovered(&app))
+	ox := app.game.mapview.origin_x
+	_ = app_handle_event(&app, ui_event_mouse_move(lr.x + lr.w - 3, lr.y + lr.h / 2))
+	testing.expect(t, app.game.mapview.origin_x != ox || app.game.mapview.origin_y != 0)
+	testing.expect_value(t, ui_app_cursor_kind(&app), UI_Cursor_Kind.Move)
+	ui_app_draw(&app, &fb)
+	z_hot, _ := find_ctrl(&app, .ZoomIn)
+	_ = app_handle_event(&app, ui_event_mouse_move(z_hot.rect.x + 4, z_hot.rect.y + 4))
+	testing.expect_value(t, ui_app_cursor_kind(&app), UI_Cursor_Kind.Hand)
+}
+
+@(test)
+m17_dynamic_action_panel_unit_type_list_and_research_buttons :: proc(t: ^testing.T) {
+	tmp := "out/mercurius/tmp"
+	_ = os.make_directory_all(tmp)
+	// Duel unit action panel: order buttons execute through engine APIs.
+	app, err := ui_app_new("lib", ".")
+	testing.expect_value(t, err, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "duel")
+	testing.expect(t, app_start_game(&app, 12345))
+	testing.expect(t, app_select_unit(&app, 1))
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	ui_app_draw(&app, &fb)
+	find_dyn :: proc(app: ^UI_App, kind: Game_Dyn_Action, label_sub: string) -> (Hot_Region, bool) {
+		for h in app.hots {
+			if h.kind == .GameDynAction && h.a == int(kind) && strings.contains(h.label, label_sub) {
+				return h, true
+			}
+		}
+		return {}, false
+	}
+	setup_hot, found := find_dyn(&app, .Order, "Sleep")
+	testing.expect(t, found)
+	_ = app_handle_event(&app, ui_event_mouse_down(setup_hot.rect.x + 4, setup_hot.rect.y + 4, 1))
+	_ = app_handle_event(&app, ui_event_mouse_up(setup_hot.rect.x + 4, setup_hot.rect.y + 4, 1))
+	testing.expect(t, strings.contains(app.game.status, "sleep"))
+
+	// Economy: authoritative type/material list plus clickable type buttons.
+	econ_save := "out/mercurius/tmp/m17_p62_economy.mrcs"
+	rt, rerr := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m7_economy.g", 12345)
+	testing.expect_value(t, rerr, "")
+	_ = engine.runtime_run_turn(&rt)
+	serr := engine.runtime_save_file(&rt, econ_save, ".")
+	testing.expect_value(t, serr, "")
+	rt_types := engine.runtime_ui_unit_types(&rt, 1)
+	found_factory := false
+	for e in rt_types {
+		if e.name == "factory" && e.count >= 1 { found_factory = true }
+	}
+	testing.expect(t, len(rt_types) > 0 && found_factory)
+	delete(rt_types)
+	rt_mats := engine.runtime_ui_material_statuses(&rt, 1)
+	found_food := false
+	for m in rt_mats {
+		if m.name == "food" && (m.supply > 0 || m.storage > 0) { found_food = true }
+	}
+	testing.expect(t, len(rt_mats) > 0 && found_food)
+	delete(rt_mats)
+	engine.runtime_destroy(&rt)
+
+	app_e, eerr := ui_app_new("lib", ".")
+	testing.expect_value(t, eerr, "")
+	defer ui_app_destroy(&app_e)
+	testing.expect(t, app_load_game_file(&app_e, econ_save))
+	testing.expect(t, app_select_unit(&app_e, 1))
+	ui_app_draw(&app_e, &fb)
+	type_hot: Rect
+	has_type_hot := false
+	for tries in 0 ..< 12 {
+		for h in app_e.hots {
+			if h.kind == .GameUnitType && h.label == "veteran" {
+				type_hot = h.rect
+				has_type_hot = true
+				break
+			}
+		}
+		if has_type_hot { break }
+		lay_e := game_layout(960, 600)
+		_ = app_handle_event(&app_e, ui_event_wheel(lay_e.units.x + 4, lay_e.units.y + 20, -1))
+		ui_app_draw(&app_e, &fb)
+	}
+	testing.expect(t, has_type_hot)
+	_ = app_handle_event(&app_e, ui_event_mouse_down(type_hot.x + 4, type_hot.y + 4, 1))
+	_ = app_handle_event(&app_e, ui_event_mouse_up(type_hot.x + 4, type_hot.y + 4, 1))
+	testing.expect(t, strings.contains(app_e.game.status, "action-done"))
+
+	// Research fixture: dynamic R&D topic and Auto R&D buttons.
+	res_save := "out/mercurius/tmp/m17_p62_research.mrcs"
+	rt2, rerr2 := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m17_research.g", 12345)
+	testing.expect_value(t, rerr2, "")
+	_ = engine.runtime_run_turn(&rt2)
+	serr2 := engine.runtime_save_file(&rt2, res_save, ".")
+	testing.expect_value(t, serr2, "")
+	engine.runtime_destroy(&rt2)
+	app_r, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app_r)
+	testing.expect(t, app_load_game_file(&app_r, res_save))
+	// Research topic buttons are side-level; select a unit to show panel.
+	testing.expect(t, app_select_unit(&app_r, 1))
+	ui_app_draw(&app_r, &fb)
+	// Page until the dynamic R&D topic button is visible.
+	rd_found := false
+	rd_hot: Hot_Region
+	for page in 0 ..< 8 {
+		rd_hot, rd_found = find_dyn(&app_r, .ResearchTopic, "alpha")
+		if rd_found { break }
+		next_hot: Hot_Region
+		next_ok := false
+		for h in app_r.hots {
+			if h.kind == .GameActionPageNext { next_hot = h; next_ok = true; break }
+		}
+		if !next_ok { break }
+		_ = app_handle_event(&app_r, ui_event_mouse_down(next_hot.rect.x + 4, next_hot.rect.y + 4, 1))
+		_ = app_handle_event(&app_r, ui_event_mouse_up(next_hot.rect.x + 4, next_hot.rect.y + 4, 1))
+		ui_app_draw(&app_r, &fb)
+	}
+	testing.expect(t, rd_found)
+	_ = app_handle_event(&app_r, ui_event_mouse_down(rd_hot.rect.x + 4, rd_hot.rect.y + 4, 1))
+	_ = app_handle_event(&app_r, ui_event_mouse_up(rd_hot.rect.x + 4, rd_hot.rect.y + 4, 1))
+	testing.expect(t, strings.contains(app_r.game.status, "research"))
+	ui_app_draw(&app_r, &fb)
+	auto_found := false
+	auto_hot: Hot_Region
+	for page in 0 ..< 8 {
+		auto_hot, auto_found = find_dyn(&app_r, .AutoResearch, "Auto")
+		if auto_found { break }
+		next_hot: Hot_Region
+		next_ok := false
+		for h in app_r.hots {
+			if h.kind == .GameActionPageNext { next_hot = h; next_ok = true; break }
+		}
+		if !next_ok { break }
+		_ = app_handle_event(&app_r, ui_event_mouse_down(next_hot.rect.x + 4, next_hot.rect.y + 4, 1))
+		_ = app_handle_event(&app_r, ui_event_mouse_up(next_hot.rect.x + 4, next_hot.rect.y + 4, 1))
+		ui_app_draw(&app_r, &fb)
+	}
+	if auto_found {
+		_ = app_handle_event(&app_r, ui_event_mouse_down(auto_hot.rect.x + 4, auto_hot.rect.y + 4, 1))
+		_ = app_handle_event(&app_r, ui_event_mouse_up(auto_hot.rect.x + 4, auto_hot.rect.y + 4, 1))
+		testing.expect(t, strings.contains(app_r.game.status, "Auto research"))
+	}
+}
+
+@(test)
+m17_pointer_menus_setup_dialogs_design_drag_and_help_links :: proc(t: ^testing.T) {
+	tmp := "out/mercurius/tmp"
+	_ = os.make_directory_all(tmp)
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	find_hot :: proc(app: ^UI_App, kind: Hot_Kind, label_sub: string = "") -> (Hot_Region, bool) {
+		for i := len(app.hots) - 1; i >= 0; i -= 1 {
+			h := app.hots[i]
+			if h.kind != kind { continue }
+			if len(label_sub) == 0 || strings.contains(h.label, label_sub) { return h, true }
+		}
+		return {}, false
+	}
+	click_hot :: proc(app: ^UI_App, h: Hot_Region) {
+		_ = app_handle_event(app, ui_event_mouse_down(h.rect.x + 4, h.rect.y + 4, 1))
+		_ = app_handle_event(app, ui_event_mouse_up(h.rect.x + 4, h.rect.y + 4, 1))
+	}
+
+	// Setup header actions, prefs checkbox, rename prompt and double-click start.
+	app_setup, serr := ui_app_new("lib", ".")
+	testing.expect_value(t, serr, "")
+	defer ui_app_destroy(&app_setup)
+	ui_app_draw(&app_setup, &fb)
+	open_hot, ok := find_hot(&app_setup, .SetupOpen)
+	testing.expect(t, ok)
+	click_hot(&app_setup, open_hot)
+	testing.expect_value(t, app_setup.dialog, .Open)
+	ui_app_draw(&app_setup, &fb)
+	close_hot, cok := find_hot(&app_setup, .DialogClose)
+	testing.expect(t, cok)
+	click_hot(&app_setup, close_hot)
+	testing.expect_value(t, app_setup.dialog, .None)
+	ui_app_draw(&app_setup, &fb)
+	prefs_hot, pok := find_hot(&app_setup, .SetupPrefs)
+	testing.expect(t, pok)
+	click_hot(&app_setup, prefs_hot)
+	testing.expect_value(t, app_setup.dialog, .Preferences)
+	ui_app_draw(&app_setup, &fb)
+	grid_pref, gok := find_hot(&app_setup, .PrefGrid)
+	testing.expect(t, gok)
+	g0 := app_setup.game.options.grid
+	click_hot(&app_setup, grid_pref)
+	testing.expect(t, app_setup.game.options.grid != g0)
+	auto_pref, aok := find_hot(&app_setup, .PrefAutosave)
+	testing.expect(t, aok)
+	as0 := app_setup.pref_autosave
+	click_hot(&app_setup, auto_pref)
+	testing.expect(t, app_setup.pref_autosave != as0)
+	ui_app_draw(&app_setup, &fb)
+	close_hot, _ = find_hot(&app_setup, .DialogClose)
+	click_hot(&app_setup, close_hot)
+	testing.expect_value(t, app_setup.dialog, .None)
+
+	ui_app_draw(&app_setup, &fb)
+	if uf_hot, ufok := find_hot(&app_setup, .SetupUnfinished); ufok {
+		click_hot(&app_setup, uf_hot)
+	}
+	testing.expect(t, app_setup.setup.show_unfinished)
+	app_setup_select_module(&app_setup, "duel")
+	ui_app_draw(&app_setup, &fb)
+	rename_hot, rok := find_hot(&app_setup, .SetupRename)
+	if !rok {
+		// Narrow panels may omit the later header buttons; use a wider canvas.
+		fb2, _ := framebuffer_create(1280, 720)
+		defer framebuffer_destroy(&fb2)
+		ui_app_draw(&app_setup, &fb2)
+		rename_hot, rok = find_hot(&app_setup, .SetupRename)
+	}
+	testing.expect(t, rok)
+	click_hot(&app_setup, rename_hot)
+	testing.expect_value(t, app_setup.dialog, .SidePrompt)
+	testing.expect_value(t, app_setup.dialog_command, "setup-rename")
+	app_set_text(&app_setup, "Custom Name")
+	app_dialog_confirm(&app_setup)
+	testing.expect_value(t, app_setup.setup.players[app_setup.setup.selected_player].name, "Custom Name")
+
+	// Double-clicking the selected visible module starts the game.
+	app_setup_select_module(&app_setup, "duel")
+	app_setup_ensure_selected_visible(&app_setup)
+	ui_app_draw(&app_setup, &fb)
+	mod_hot: Hot_Region
+	mok := false
+	for h in app_setup.hots {
+		if h.kind == .SetupModule && h.label == "duel" { mod_hot = h; mok = true; break }
+	}
+	testing.expect(t, mok)
+	_ = app_handle_event(&app_setup, ui_event_mouse_down(mod_hot.rect.x + 4, mod_hot.rect.y + 4, 1, 2))
+	_ = app_handle_event(&app_setup, ui_event_mouse_up(mod_hot.rect.x + 4, mod_hot.rect.y + 4, 1))
+	testing.expect_value(t, app_setup.screen, UI_Screen.Game)
+	testing.expect(t, app_setup.game.has_rt)
+	app_setup.game.options.grid = false
+	ui_app_draw(&app_setup, &fb)
+
+	// Menus: submenu, check/radio state, disabled item, and Help topic dialog.
+	for h in app_setup.hots {
+		if h.kind == .MenuBar && h.a == 7 {
+			click_hot(&app_setup, h)
+			break
+		}
+	}
+	testing.expect_value(t, app_setup.menu_open, 7)
+	ui_app_draw(&app_setup, &fb)
+	grid_item, giok := find_hot(&app_setup, .MenuItem, "Grid")
+	testing.expect(t, giok)
+	click_hot(&app_setup, grid_item)
+	testing.expect(t, app_setup.game.options.grid)
+	testing.expect(t, app_menu_item_checked(&app_setup, .Grid))
+
+	ui_app_draw(&app_setup, &fb)
+	for h in app_setup.hots {
+		if h.kind == .MenuBar && h.a == 7 { click_hot(&app_setup, h); break }
+	}
+	ui_app_draw(&app_setup, &fb)
+	weather_hot, wok := find_hot(&app_setup, .MenuItem, "Weather")
+	testing.expect(t, wok)
+	click_hot(&app_setup, weather_hot)
+	testing.expect_value(t, app_setup.menu_submenu_open, int(Menu_Action.WeatherSubmenu))
+	ui_app_draw(&app_setup, &fb)
+	temp_hot, tok := find_hot(&app_setup, .MenuItem, "Temperature")
+	testing.expect(t, tok)
+	t0 := app_setup.game.options.temperature
+	click_hot(&app_setup, temp_hot)
+	testing.expect(t, app_setup.game.options.temperature != t0)
+	testing.expect_value(t, app_setup.menu_open, -1)
+
+	ui_app_draw(&app_setup, &fb)
+	for h in app_setup.hots {
+		if h.kind == .MenuBar && h.a == 4 { click_hot(&app_setup, h); break }
+	}
+	ui_app_draw(&app_setup, &fb)
+	prod_hot, prodok := find_hot(&app_setup, .MenuItem, "Produce")
+	testing.expect(t, prodok)
+	testing.expect_value(t, prod_hot.b, 0)
+	click_hot(&app_setup, prod_hot)
+	testing.expect_value(t, app_setup.dialog, .None)
+
+	ui_app_draw(&app_setup, &fb)
+	for h in app_setup.hots {
+		if h.kind == .MenuBar && h.a == 8 { click_hot(&app_setup, h); break }
+	}
+	ui_app_draw(&app_setup, &fb)
+	mouse_help, mhok := find_hot(&app_setup, .MenuItem, "Mouse Controls")
+	testing.expect(t, mhok)
+	click_hot(&app_setup, mouse_help)
+	testing.expect_value(t, app_setup.dialog, .Help)
+	testing.expect_value(t, app_setup.help_topic, 1)
+	ui_app_draw(&app_setup, &fb)
+	design_topic, dtok := find_hot(&app_setup, .HelpTopic, "Design")
+	testing.expect(t, dtok)
+	click_hot(&app_setup, design_topic)
+	testing.expect_value(t, app_setup.help_topic, 3)
+	testing.expect(t, strings.contains(app_setup.dialog_title, "Design"))
+	ui_app_draw(&app_setup, &fb)
+	close_hot, _ = find_hot(&app_setup, .DialogClose)
+	click_hot(&app_setup, close_hot)
+
+	// ActionArgs numeric steppers and field focus.
+	econ_save := "out/mercurius/tmp/m17_p63_economy.mrcs"
+	rt, rerr := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m7_economy.g", 12345)
+	testing.expect_value(t, rerr, "")
+	_ = engine.runtime_run_turn(&rt)
+	testing.expect_value(t, engine.runtime_save_file(&rt, econ_save, "."), "")
+	engine.runtime_destroy(&rt)
+	app_e, eerr := ui_app_new("lib", ".")
+	testing.expect_value(t, eerr, "")
+	defer ui_app_destroy(&app_e)
+	testing.expect(t, app_load_game_file(&app_e, econ_save))
+	testing.expect(t, app_select_unit(&app_e, 1))
+	testing.expect(t, app_choose_action(&app_e, "extract"))
+	ui_app_click_cell(&app_e, 3, 3)
+	testing.expect(t, app_choose_arg_name(&app_e, "food"))
+	testing.expect_value(t, app_e.text_focus, .DialogInput)
+	app_set_text(&app_e, "2")
+	ui_app_draw(&app_e, &fb)
+	step_up, suok := find_hot(&app_e, .DialogStepUp)
+	step_dn, sdok := find_hot(&app_e, .DialogStepDown)
+	testing.expect(t, suok && sdok)
+	click_hot(&app_e, step_up)
+	testing.expect_value(t, app_text_string(&app_e), "3")
+	click_hot(&app_e, step_dn)
+	testing.expect_value(t, app_text_string(&app_e), "2")
+	ui_app_draw(&app_e, &fb)
+	close_hot, _ = find_hot(&app_e, .DialogClose)
+	click_hot(&app_e, close_hot)
+	app_cancel_pending_action(&app_e)
+
+	// Research summary dialog topic links and Rest/Close buttons.
+	res_save := "out/mercurius/tmp/m17_p63_research.mrcs"
+	rt2, rerr2 := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m17_research.g", 12345)
+	testing.expect_value(t, rerr2, "")
+	_ = engine.runtime_run_turn(&rt2)
+	testing.expect_value(t, engine.runtime_save_file(&rt2, res_save, "."), "")
+	engine.runtime_destroy(&rt2)
+	app_r, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app_r)
+	testing.expect(t, app_load_game_file(&app_r, res_save))
+	testing.expect(t, app_handle_menu_action(&app_r, .ResearchReport))
+	testing.expect_value(t, app_r.dialog, .Research)
+	ui_app_draw(&app_r, &fb)
+	rest_hot, restok := find_hot(&app_r, .ResearchRest)
+	testing.expect(t, restok)
+	click_hot(&app_r, rest_hot)
+	testing.expect(t, strings.contains(app_r.game.status, "research") || strings.contains(app_r.game.status, "Rest") || strings.contains(app_r.game.status, "nothing"))
+	ui_app_draw(&app_r, &fb)
+	close_hot, _ = find_hot(&app_r, .DialogClose)
+	click_hot(&app_r, close_hot)
+
+	// File browser subdirectory navigation, parent/up, refresh and scroll bar.
+	root := "out/mercurius/tmp/p63_files"
+	_ = os.make_directory_all(fmt.tprintf("%s/00sub", root))
+	_ = os.write_entire_file(fmt.tprintf("%s/00sub/child.mrcs", root), "x")
+	for i in 0 ..< 32 {
+		_ = os.write_entire_file(fmt.tprintf("%s/save_%02d.mrcs", root, i), "x")
+	}
+	app_f, ferr2 := ui_app_new("lib", root)
+	testing.expect_value(t, ferr2, "")
+	defer ui_app_destroy(&app_f)
+	testing.expect(t, app_handle_menu_action(&app_f, .Open))
+	testing.expect_value(t, app_f.dialog, .Open)
+	ui_app_draw(&app_f, &fb)
+	updir_hot, upok := find_hot(&app_f, .FileEntry, "00sub/")
+	testing.expect(t, upok)
+	click_hot(&app_f, updir_hot)
+	testing.expect_value(t, app_f.file_subdir, "00sub")
+	ui_app_draw(&app_f, &fb)
+	child_hot, childok := find_hot(&app_f, .FileEntry, "child.mrcs")
+	testing.expect(t, childok)
+	click_hot(&app_f, child_hot)
+	testing.expect_value(t, app_text_string(&app_f), "00sub/child.mrcs")
+	ui_app_draw(&app_f, &fb)
+	parenthot, parok := find_hot(&app_f, .FileUp)
+	testing.expect(t, parok)
+	click_hot(&app_f, parenthot)
+	testing.expect_value(t, app_f.file_subdir, "")
+	ui_app_draw(&app_f, &fb)
+	refresh_hot, refok := find_hot(&app_f, .FileRefresh)
+	testing.expect(t, refok)
+	click_hot(&app_f, refresh_hot)
+	testing.expect(t, strings.contains(app_f.game.status, "refreshed"))
+	ui_app_draw(&app_f, &fb)
+	scroll_dn, sdnok := find_hot(&app_f, .FileScrollDown)
+	testing.expect(t, sdnok)
+	click_hot(&app_f, scroll_dn)
+	testing.expect(t, app_f.file_scroll > 0)
+	close_hot, _ = find_hot(&app_f, .DialogClose)
+	click_hot(&app_f, close_hot)
+
+	// Design palette stays non-modal: left-drag paints and right-click erases.
+	des_save := "out/mercurius/tmp/m17_p63_design.mrcs"
+	rt3, rerr3 := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m17_terrain.g", 12345)
+	testing.expect_value(t, rerr3, "")
+	testing.expect_value(t, engine.runtime_save_file(&rt3, des_save, "."), "")
+	engine.runtime_destroy(&rt3)
+	app_d, derr := ui_app_new("lib", ".")
+	testing.expect_value(t, derr, "")
+	defer ui_app_destroy(&app_d)
+	testing.expect(t, app_load_game_file(&app_d, des_save))
+	testing.expect(t, app_handle_menu_action(&app_d, .DesignMode))
+	testing.expect_value(t, app_d.dialog, .Design)
+	ui_app_draw(&app_d, &fb)
+	app_d.game.design_tool = .Terrain
+	app_d.game.design_terrain = 1
+	app_d.game.design_radius = 0
+	app_map_center_on(&app_d, app_game_map_rect(&app_d, app_d.canvas_w, app_d.canvas_h), 3, 2)
+	app_map_clamp(&app_d, app_game_map_rect(&app_d, app_d.canvas_w, app_d.canvas_h))
+	ui_app_draw(&app_d, &fb)
+	px1, py1 := m17_test_pointer_cell_pixel(&app_d, 2, 2)
+	px2, py2 := m17_test_pointer_cell_pixel(&app_d, 3, 2)
+	_ = app_handle_event(&app_d, ui_event_mouse_down(px1, py1, 1))
+	_ = app_handle_event(&app_d, ui_event_mouse_move(px2, py2))
+	_ = app_handle_event(&app_d, ui_event_mouse_up(px2, py2, 1))
+	testing.expect_value(t, app_d.dialog, .Design)
+	info1 := engine.runtime_ui_cell_info(&app_d.game.rt, &app_d.game.proj, 2, 2)
+	info2 := engine.runtime_ui_cell_info(&app_d.game.rt, &app_d.game.proj, 3, 2)
+	testing.expect_value(t, info1.terrain_type, i32(1))
+	testing.expect_value(t, info2.terrain_type, i32(1))
+	ui_app_draw(&app_d, &fb)
+	_ = app_handle_event(&app_d, ui_event_mouse_down(px1, py1, 3))
+	_ = app_handle_event(&app_d, ui_event_mouse_up(px1, py1, 3))
+	info1b := engine.runtime_ui_cell_info(&app_d.game.rt, &app_d.game.proj, 2, 2)
+	testing.expect_value(t, info1b.terrain_type, i32(0))
+
+	// GameOver dialog action buttons.
+	app_open_dialog(&app_d, .GameOver, "Game Over", "test", "")
+	ui_app_draw(&app_d, &fb)
+	quit_hot, qok := find_hot(&app_d, .GameOverQuit)
+	testing.expect(t, qok)
+	click_hot(&app_d, quit_hot)
+	testing.expect(t, app_d.quit_requested)
+	testing.expect_value(t, app_d.dialog, .None)
+}
+
+@(test)
+m17_pointer_hit_test_matrix_controls_menus_and_setup :: proc(t: ^testing.T) {
+	tmp := "out/mercurius/tmp"
+	_ = os.make_directory_all(tmp)
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	find_hot :: proc(app: ^UI_App, kind: Hot_Kind, a: int = -1) -> (Hot_Region, bool) {
+		for i := len(app.hots) - 1; i >= 0; i -= 1 {
+			h := app.hots[i]
+			if h.kind == kind && (a < 0 || h.a == a) { return h, true }
+		}
+		return {}, false
+	}
+	click_rect_event :: proc(app: ^UI_App, h: Hot_Region) -> bool {
+		x := h.rect.x + h.rect.w / 2
+		y := h.rect.y + h.rect.h / 2
+		_ = app_handle_event(app, ui_event_mouse_move(x, y))
+		_ = app_handle_event(app, ui_event_mouse_down(x, y, 1))
+		return app_handle_event(app, ui_event_mouse_up(x, y, 1)) || app.dirty
+	}
+
+	// Setup header/control hit matrix.
+	app_s, serr := ui_app_new("lib", ".")
+	testing.expect_value(t, serr, "")
+	defer ui_app_destroy(&app_s)
+	ui_app_draw(&app_s, &fb)
+	header := [6]struct{kind: Hot_Kind, dialog: UI_Dialog, cmd: string}{
+		{.SetupOpen, .Open, ""}, {.SetupPrefs, .Preferences, ""},
+		{.SetupHost, .SidePrompt, "net-host-port"},
+		{.SetupJoin, .SidePrompt, "net-join-address"},
+		{.SetupHelp, .Help, ""}, {.SetupQuit, .None, ""},
+	}
+	for hd in header {
+		ui_app_draw(&app_s, &fb)
+		h, ok := find_hot(&app_s, hd.kind)
+		testing.expect(t, ok)
+		click_rect_event(&app_s, h)
+		if hd.kind == .SetupQuit {
+			testing.expect(t, app_s.quit_requested)
+		} else {
+			testing.expect_value(t, app_s.dialog, hd.dialog)
+			if len(hd.cmd) > 0 { testing.expect_value(t, app_s.dialog_command, hd.cmd) }
+			ui_app_draw(&app_s, &fb)
+			cl, cok := find_hot(&app_s, .DialogClose)
+			testing.expect(t, cok)
+			click_rect_event(&app_s, cl)
+			testing.expect_value(t, app_s.dialog, .None)
+		}
+	}
+	// Category and unfinished toggles are clickable state changes.
+	ui_app_draw(&app_s, &fb)
+	cat0 := app_s.setup.category
+	if h, ok := find_hot(&app_s, .SetupCategoryNext); ok {
+		click_rect_event(&app_s, h)
+		testing.expect(t, app_s.setup.category != cat0)
+	}
+	if h, ok := find_hot(&app_s, .SetupUnfinished); ok {
+		u0 := app_s.setup.show_unfinished
+		click_rect_event(&app_s, h)
+		testing.expect(t, app_s.setup.show_unfinished != u0)
+	}
+
+	// Game control hit matrix: enabled controls change UI/engine state; disabled
+	// controls remain inert (no dialogs/pending mutations).
+	app, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "duel")
+	testing.expect(t, app_start_game(&app, 12345))
+	testing.expect(t, app_select_unit(&app, 1))
+	actions := [14]Game_Control_Action{
+		.ModeToggle, .Build, .Research, .AttackMode, .Return, .Sleep, .Wake,
+		.Reserve, .Delay, .ZoomIn, .ZoomOut, .Iso, .Grid, .Recenter,
+	}
+	for action in actions {
+		ui_app_draw(&app, &fb)
+		h, ok := find_hot(&app, .GameControl, int(action))
+		testing.expect(t, ok)
+		if action == .Recenter {
+			map_view_pan(&app.game.mapview, 70, 40)
+			app_map_clamp(&app, app_game_map_rect(&app, app.canvas_w, app.canvas_h))
+		}
+		before_status := strings.clone(app.game.status)
+		defer delete(before_status)
+		before_mode := app.game.input_mode
+		before_zoom := app.game.mapview.zoom_idx
+		before_iso := app.game.options.isometric
+		before_grid := app.game.options.grid
+		before_dialog := app.dialog
+		before_pending := app.pending_active
+		before_ox := app.game.mapview.origin_x
+		before_oy := app.game.mapview.origin_y
+		before_tk := app.game.target_kind
+		click_rect_event(&app, h)
+		if h.b == 0 {
+			testing.expect(t, app.dialog == before_dialog && app.pending_active == before_pending)
+			testing.expect(t, app.game.input_mode == before_mode && app.game.mapview.zoom_idx == before_zoom)
+			testing.expect(t, app.game.options.isometric == before_iso && app.game.options.grid == before_grid)
+		} else {
+			changed := app.game.input_mode != before_mode || app.game.mapview.zoom_idx != before_zoom ||
+				app.game.options.isometric != before_iso || app.game.options.grid != before_grid ||
+				app.dialog != before_dialog || app.pending_active != before_pending ||
+				app.game.status != before_status || app.game.mapview.origin_x != before_ox ||
+				app.game.mapview.origin_y != before_oy || app.game.target_kind != before_tk
+			testing.expect(t, changed)
+		}
+		if app.dialog != .None {
+			ui_app_draw(&app, &fb)
+			if cl, cok := find_hot(&app, .DialogClose); cok {
+				click_rect_event(&app, cl)
+			} else {
+				app_close_dialog(&app)
+			}
+			app_cancel_pending_action(&app)
+		}
+		if action == .AttackMode && app.game.target_kind >= 0 { app_cancel_targeting(&app) }
+	}
+
+	// Every top-level menu opens by mouse and exposes non-empty popup rows within
+	// the canvas; disabled descriptor rows are inert when clicked.
+	for mi in 0 ..< len(CLASSIC_MENU_TITLES) {
+		ui_app_draw(&app, &fb)
+		bar, bok := find_hot(&app, .MenuBar, mi)
+		testing.expect(t, bok)
+		click_rect_event(&app, bar)
+		testing.expect_value(t, app.menu_open, mi)
+		ui_app_draw(&app, &fb)
+		found_row := false
+		for h in app.hots {
+			if h.kind == .MenuItem {
+				found_row = true
+				testing.expect(t, h.rect.x >= 0 && h.rect.y >= 0)
+				testing.expect(t, h.rect.x + h.rect.w <= app.canvas_w && h.rect.y + h.rect.h <= app.canvas_h)
+				testing.expect(t, len(h.label) > 0)
+			}
+		}
+		testing.expect(t, found_row)
+		// Close popup by clicking its menu bar again.
+		bar2, _ := find_hot(&app, .MenuBar, mi)
+		click_rect_event(&app, bar2)
+		testing.expect_value(t, app.menu_open, -1)
+	}
+
+	// Dynamic panel Hide button and minimap hit region.
+	ui_app_draw(&app, &fb)
+	hide_hot, hok := find_hot(&app, .GameActionHide)
+	testing.expect(t, hok)
+	dv0 := app.dynamic_panel_visible
+	click_rect_event(&app, hide_hot)
+	testing.expect(t, app.dynamic_panel_visible != dv0)
+	ui_app_draw(&app, &fb)
+	mm, mmok := find_hot(&app, .GameMiniMap)
+	testing.expect(t, mmok)
+	lr := app_game_map_rect(&app, app.canvas_w, app.canvas_h)
+	_ = app_handle_event(&app, ui_event_mouse_down(mm.rect.x + mm.rect.w / 2, mm.rect.y + mm.rect.h / 2, 1))
+	testing.expect(t, strings.contains(app.game.status, "Centered map"))
+	_ = lr
+}
+
+@(test)
+m17_mouse_only_playthrough_modules_and_fixtures :: proc(t: ^testing.T) {
+	tmp := "out/mercurius/tmp"
+	_ = os.make_directory_all(tmp)
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	click_hot :: proc(app: ^UI_App, h: Hot_Region) {
+		x := h.rect.x + max(2, min(h.rect.w / 2, 5))
+		y := h.rect.y + max(2, min(h.rect.h / 2, 5))
+		_ = app_handle_event(app, ui_event_mouse_move(x, y))
+		_ = app_handle_event(app, ui_event_mouse_down(x, y, 1))
+		_ = app_handle_event(app, ui_event_mouse_up(x, y, 1))
+	}
+	find_hot_sub :: proc(app: ^UI_App, kind: Hot_Kind, label_sub: string) -> (Hot_Region, bool) {
+		for i := len(app.hots) - 1; i >= 0; i -= 1 {
+			h := app.hots[i]
+			if h.kind == kind && (len(label_sub) == 0 || strings.contains(h.label, label_sub)) {
+				return h, true
+			}
+		}
+		return {}, false
+	}
+	start_module_mouse :: proc(app: ^UI_App, fb: ^Framebuffer, mod: string) -> bool {
+		ui_app_draw(app, fb)
+		if h, ok := find_hot_sub(app, .SetupUnfinished, ""); ok { click_hot(app, h) }
+		ui_app_draw(app, fb)
+		search, sok := find_hot_sub(app, .SetupSearch, "")
+		if !sok { return false }
+		click_hot(app, search)
+		_ = app_handle_event(app, ui_event_text(mod))
+		ui_app_draw(app, fb)
+		mod_hot: Hot_Region
+		mok := false
+		for h in app.hots {
+			if h.kind == .SetupModule && h.label == mod { mod_hot = h; mok = true; break }
+		}
+		if !mok { return false }
+		click_hot(app, mod_hot)
+		ui_app_draw(app, fb)
+		start, stok := find_hot_sub(app, .SetupStart, "")
+		if !stok { return false }
+		click_hot(app, start)
+		return app.game.has_rt && app.screen == .Game
+	}
+
+	// Setup and basic map/control interaction through mouse events only.
+	modules := [4]string{"duel", "fantasy", "galaxy", "ww2s-42"}
+	for mod in modules {
+		app, aerr := ui_app_new("lib", ".")
+		testing.expect_value(t, aerr, "")
+		defer ui_app_destroy(&app)
+		testing.expect(t, start_module_mouse(&app, &fb, mod))
+		testing.expect(t, app.game.proj_valid)
+		ui_app_draw(&app, &fb)
+		gh, gok := find_hot_sub(&app, .GameControl, "Toggle grid")
+		testing.expect(t, gok)
+		g0 := app.game.options.grid
+		click_hot(&app, gh)
+		testing.expect(t, app.game.options.grid != g0)
+		if mod == "duel" {
+			ui_app_draw(&app, &fb)
+			app_map_center_on(&app, app_game_map_rect(&app, app.canvas_w, app.canvas_h), 10, 8)
+			app_map_clamp(&app, app_game_map_rect(&app, app.canvas_w, app.canvas_h))
+			m17_test_pointer_click_cell(&app, &fb, 10, 7, 1)
+			testing.expect_value(t, app.game.selected_unit, i32(1))
+			m17_test_pointer_click_cell(&app, &fb, 10, 8, 1)
+			testing.expect(t, strings.contains(app.game.status, "action-done"))
+			ui_app_draw(&app, &fb)
+			et, etok := find_hot_sub(&app, .GameEndTurn, "")
+			testing.expect(t, etok)
+			click_hot(&app, et)
+			testing.expect(t, strings.contains(app.game.status, "fin"))
+		}
+	}
+
+	// Combat fixture: pointer select and real enemy click.
+	combat_save := "out/mercurius/tmp/m17_p64_combat.mrcs"
+	rtc, rc_err := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m6_attack.g", 12345)
+	testing.expect_value(t, rc_err, "")
+	_ = engine.runtime_run_turn(&rtc)
+	testing.expect_value(t, engine.runtime_save_file(&rtc, combat_save, "."), "")
+	engine.runtime_destroy(&rtc)
+	app_c, c_err := ui_app_new("lib", ".")
+	testing.expect_value(t, c_err, "")
+	defer ui_app_destroy(&app_c)
+	testing.expect(t, app_load_game_file(&app_c, combat_save))
+	own := engine.runtime_query_unit_for_side(&app_c.game.rt, 1, 3)
+	enemy := engine.runtime_query_unit_for_side(&app_c.game.rt, 1, 4)
+	testing.expect(t, own.found && enemy.found)
+	app_map_center_on(&app_c, app_game_map_rect(&app_c, app_c.canvas_w, app_c.canvas_h), f32(own.x), f32(own.y))
+	app_map_clamp(&app_c, app_game_map_rect(&app_c, app_c.canvas_w, app_c.canvas_h))
+	m17_test_pointer_click_cell(&app_c, &fb, own.x, own.y, 1)
+	testing.expect_value(t, app_c.game.selected_unit, i32(3))
+	m17_test_pointer_click_cell(&app_c, &fb, enemy.x, enemy.y, 1)
+	testing.expect(t, strings.contains(app_c.game.status, "action-done"))
+
+	// Transport fixture: pointer select tank, click own barge to enter.
+	tr_save := "out/mercurius/tmp/m17_p64_transport.mrcs"
+	rtt, rt_err := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m5_transport.g", 12345)
+	testing.expect_value(t, rt_err, "")
+	_ = engine.runtime_run_turn(&rtt)
+	testing.expect_value(t, engine.runtime_save_file(&rtt, tr_save, "."), "")
+	engine.runtime_destroy(&rtt)
+	app_t, t_err := ui_app_new("lib", ".")
+	testing.expect_value(t, t_err, "")
+	defer ui_app_destroy(&app_t)
+	testing.expect(t, app_load_game_file(&app_t, tr_save))
+	tank := engine.runtime_query_unit_for_side(&app_t.game.rt, 1, 1)
+	barge := engine.runtime_query_unit_for_side(&app_t.game.rt, 1, 2)
+	testing.expect(t, tank.found && barge.found)
+	app_map_center_on(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h), f32(tank.x), f32(tank.y))
+	app_map_clamp(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h))
+	m17_test_pointer_click_cell(&app_t, &fb, tank.x, tank.y, 1)
+	testing.expect_value(t, app_t.game.selected_unit, i32(1))
+	m17_test_pointer_click_cell(&app_t, &fb, barge.x, barge.y, 1)
+	testing.expect(t, strings.contains(app_t.game.status, "action-done"))
+
+	// Economy fixture: select factory, click Extract offer, target cell, choose
+	// material and step numeric value through mouse hot regions.
+	econ_save := "out/mercurius/tmp/m17_p64_economy.mrcs"
+	rte, e_err0 := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m7_economy.g", 12345)
+	testing.expect_value(t, e_err0, "")
+	_ = engine.runtime_run_turn(&rte)
+	testing.expect_value(t, engine.runtime_save_file(&rte, econ_save, "."), "")
+	engine.runtime_destroy(&rte)
+	app_e, e_err := ui_app_new("lib", ".")
+	testing.expect_value(t, e_err, "")
+	defer ui_app_destroy(&app_e)
+	testing.expect(t, app_load_game_file(&app_e, econ_save))
+	fac := engine.runtime_query_unit_for_side(&app_e.game.rt, 1, 1)
+	testing.expect(t, fac.found)
+	app_map_center_on(&app_e, app_game_map_rect(&app_e, app_e.canvas_w, app_e.canvas_h), f32(fac.x), f32(fac.y))
+	app_map_clamp(&app_e, app_game_map_rect(&app_e, app_e.canvas_w, app_e.canvas_h))
+	m17_test_pointer_click_cell(&app_e, &fb, fac.x, fac.y, 1)
+	testing.expect_value(t, app_e.game.selected_unit, i32(1))
+	ui_app_draw(&app_e, &fb)
+	ex_hot, exok := find_hot_sub(&app_e, .GameAction, "extract")
+	testing.expect(t, exok)
+	click_hot(&app_e, ex_hot)
+	ui_app_draw(&app_e, &fb)
+	m17_test_pointer_click_cell(&app_e, &fb, fac.x, fac.y, 1)
+	testing.expect_value(t, app_e.dialog, .ActionArgs)
+	ui_app_draw(&app_e, &fb)
+	food_hot, foodok := find_hot_sub(&app_e, .ActionChoice, "")
+	testing.expect(t, foodok)
+	click_hot(&app_e, food_hot)
+	testing.expect_value(t, app_e.text_focus, .DialogInput)
+	ui_app_draw(&app_e, &fb)
+	up_hot, upok := find_hot_sub(&app_e, .DialogStepUp, "")
+	testing.expect(t, upok)
+	click_hot(&app_e, up_hot)
+	ui_app_draw(&app_e, &fb)
+	ok_hot, okok := find_hot_sub(&app_e, .DialogConfirm, "")
+	testing.expect(t, okok)
+	click_hot(&app_e, ok_hot)
+	testing.expect(t, strings.contains(app_e.game.status, "action-done"))
+
+	// Research fixture: select lab, click Research control, choose topic by mouse.
+	res_save := "out/mercurius/tmp/m17_p64_research.mrcs"
+	rtr, r_err0 := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m17_research.g", 12345)
+	testing.expect_value(t, r_err0, "")
+	_ = engine.runtime_run_turn(&rtr)
+	testing.expect_value(t, engine.runtime_save_file(&rtr, res_save, "."), "")
+	engine.runtime_destroy(&rtr)
+	app_r, r_err := ui_app_new("lib", ".")
+	testing.expect_value(t, r_err, "")
+	defer ui_app_destroy(&app_r)
+	testing.expect(t, app_load_game_file(&app_r, res_save))
+	lab := engine.runtime_query_unit_for_side(&app_r.game.rt, 1, 1)
+	testing.expect(t, lab.found)
+	app_map_center_on(&app_r, app_game_map_rect(&app_r, app_r.canvas_w, app_r.canvas_h), f32(lab.x), f32(lab.y))
+	app_map_clamp(&app_r, app_game_map_rect(&app_r, app_r.canvas_w, app_r.canvas_h))
+	m17_test_pointer_click_cell(&app_r, &fb, lab.x, lab.y, 1)
+	testing.expect_value(t, app_r.game.selected_unit, i32(1))
+	ui_app_draw(&app_r, &fb)
+	rd_hot, rdok := find_hot_sub(&app_r, .GameControl, "Choose research topic")
+	testing.expect(t, rdok)
+	click_hot(&app_r, rd_hot)
+	testing.expect_value(t, app_r.dialog, .ActionArgs)
+	ui_app_draw(&app_r, &fb)
+	alpha_hot, alphaok := find_hot_sub(&app_r, .ActionChoice, "alpha")
+	testing.expect(t, alphaok)
+	click_hot(&app_r, alpha_hot)
+	testing.expect(t, strings.contains(app_r.game.status, "ok research"))
+}
+
+@(test)
+m17_p6_panel_minimap_autoscroll_frame_budget :: proc(t: ^testing.T) {
+	fb, ferr := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	app, err := ui_app_new("lib", ".")
+	testing.expect_value(t, err, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "duel")
+	testing.expect(t, app_start_game(&app, 12345))
+	testing.expect(t, app_select_unit(&app, 1))
+	ui_app_draw(&app, &fb)
+	lr := app_game_map_rect(&app, app.canvas_w, app.canvas_h)
+	max_ms: f64 = 0
+	total_ms: f64 = 0
+	frames := 0
+	for i in 0 ..< 16 {
+		// Alternate hover near the right map edge to exercise edge autoscroll,
+		// hover tooltip, minimap, unit list/material panel and dynamic buttons.
+		_ = app_handle_event(&app, ui_event_mouse_move(lr.x + lr.w - 2 - (i % 2) * 2, lr.y + lr.h / 2 + (i % 3)))
+		t0 := time.tick_now()
+		ui_app_draw(&app, &fb)
+		ms := f64(time.duration_milliseconds(time.tick_since(t0)))
+		if ms > max_ms { max_ms = ms }
+		total_ms += ms
+		frames += 1
+	}
+	testing.expect(t, frames == 16)
+	testing.expect(t, app.render_frames >= 16)
+	testing.expect(t, max_ms < 250.0)
+	testing.expect(t, total_ms / f64(frames) < 80.0)
+}

@@ -253,7 +253,19 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	canvas_fill_rect(c, 0, lay.header.h - 1, lay.header.w, 1, T_ACCENT[0], T_ACCENT[1], T_ACCENT[2], 255)
 	theme_text_clipped(c, lay.header, 14, 9, "XCONQ MERCURIUS", T_TEXT, 1.8)
 	theme_text_clipped(c, lay.header, 220, 12, "NEW GAME SETUP", T_ACCENT, 1.4)
-	theme_text_clipped(c, lay.header, max(360, lay.header.w - 130), 12, "F1 HELP", T_TEXT_DIM, 1.1)
+	header_btns := [6]struct{label: string, kind: Hot_Kind}{
+		{"Open", .SetupOpen}, {"Prefs", .SetupPrefs}, {"Host", .SetupHost},
+		{"Join", .SetupJoin}, {"Help", .SetupHelp}, {"Quit", .SetupQuit},
+	}
+	hbx := lay.header.w - 18
+	for i := len(header_btns) - 1; i >= 0; i -= 1 {
+		b := header_btns[i]
+		bw := max(38, text_width(b.label, 1.0) + 12)
+		hbx -= bw + 2
+		br := Rect{x = hbx, y = 7, w = bw, h = 20}
+		theme_button(c, br, b.label, rect_contains(br, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, br, b.kind, 0, 0, b.label)
+	}
 
 	// Left module browser panel.
 	theme_panel(c, lay.left)
@@ -274,6 +286,7 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		cx := lay.search.x + 6 + text_width(app_text_string(app), 1.0)
 		canvas_fill_rect(c, min(cx, lay.search.x + lay.search.w - 2), lay.search.y + 4, 1, lay.search.h - 8, T_ACCENT[0], T_ACCENT[1], T_ACCENT[2], 255)
 	}
+	app_list_add_hot(app, lay.search, .SetupSearch, 0, 0, "Search modules (Tab/Esc)")
 	// Category selector.
 	theme_button(c, lay.cat_prev, "<", rect_contains(lay.cat_prev, app.hover_x, app.hover_y), false, false)
 	theme_button(c, lay.cat_next, ">", rect_contains(lay.cat_next, app.hover_x, app.hover_y), false, false)
@@ -547,8 +560,8 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	if m.selected_player >= 0 && m.selected_player < len(m.players) && !m.players[m.selected_player].human {
 		role_label = "Role"
 	}
-	btn_defs := [7]struct{label: string, w: int}{
-		{role_label, 46}, {"Exch", 38}, {"Name", 42}, {"+Side", 44}, {"Remove", 50}, {"Adv-", 36}, {"Adv+", 36},
+	btn_defs := [8]struct{label: string, w: int}{
+		{role_label, 46}, {"Exch", 38}, {"Rand", 42}, {"Rename", 54}, {"+Side", 44}, {"Remove", 50}, {"Adv-", 36}, {"Adv+", 36},
 	}
 	bx := pb.x
 	selected_ok := m.selected_player >= 0 && m.selected_player < len(m.players)
@@ -561,10 +574,11 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		case 0: hot_kind = .SetupRole
 		case 1: hot_kind = .SetupExchange
 		case 2: hot_kind = .SetupRandomName
-		case 3: hot_kind = .SetupAddSide
-		case 4: hot_kind = .SetupRemoveSide
-		case 5: hot_kind = .SetupAdvDown
-		case 6: hot_kind = .SetupAdvUp
+		case 3: hot_kind = .SetupRename
+		case 4: hot_kind = .SetupAddSide
+		case 5: hot_kind = .SetupRemoveSide
+		case 6: hot_kind = .SetupAdvDown
+		case 7: hot_kind = .SetupAdvUp
 		}
 		app_list_add_hot(app, br, hot_kind, m.selected_player, 0, b.label)
 		bx += b.w + 3

@@ -46,6 +46,8 @@ Menu_Action :: enum u8 {
 	SideControls,
 	Agreements,
 	Research,
+	MoveMode,
+	SurveyMode,
 	Scores,
 	ResearchReport,
 	Recenter,
@@ -75,7 +77,27 @@ Menu_Action :: enum u8 {
 	AiInfo,
 	Isometric,
 	HelpKeys,
+	HelpMouse,
+	HelpSetup,
+	HelpDesign,
+	HelpKeyboard,
 	About,
+	WeatherSubmenu,
+	MeridianIntervalSubmenu,
+	PlanTypeSubmenu,
+	GiveUnitSubmenu,
+	Meridian15,
+	Meridian30,
+	Meridian60,
+	Meridian120,
+	Meridian300,
+	Meridian600,
+	PlanNone,
+	PlanPassive,
+	PlanDefensive,
+	PlanExploratory,
+	PlanOffensive,
+	PlanImproving,
 }
 
 MenuItem :: struct {
@@ -124,7 +146,7 @@ MENU_ORDERS := [10]MenuItem{
 	{"Disembark", .Disembark, ""},
 	{"Tasks...", .Tasks, ""},
 }
-MENU_MORE_ORDERS := [11]MenuItem{
+MENU_MORE_ORDERS := [13]MenuItem{
 	{"Produce", .Produce, ""},
 	{"Develop", .Develop, ""},
 	{"Toolup", .Toolup, ""},
@@ -132,13 +154,17 @@ MENU_MORE_ORDERS := [11]MenuItem{
 	{"Repair", .Repair, ""},
 	{"Change Type", .ChangeType, ""},
 	{"Plan", .Plan, ""},
+	{"Plan Type", .PlanTypeSubmenu, ""},
 	{"Tasks", .Tasks, ""},
 	{"Standing Orders", .StandingOrders, ""},
 	{"Doctrine", .Doctrine, ""},
 	{"Agreement", .Agreement, ""},
+	{"Give Unit", .GiveUnitSubmenu, ""},
 }
-MENU_SIDE := [5]MenuItem{
+MENU_SIDE := [7]MenuItem{
 	{"Research...", .Research, ""},
+	{"Move Mode", .MoveMode, "Z"},
+	{"Survey Mode", .SurveyMode, "Z"},
 	{"Scores...", .Scores, ""},
 	{"Research Summary", .ResearchReport, ""},
 	{"Side Controls...", .SideControls, ""},
@@ -149,7 +175,7 @@ MENU_WINDOWS := [3]MenuItem{
 	{"Scores", .Scores, ""},
 	{"Research", .ResearchReport, ""},
 }
-MENU_VIEW := [24]MenuItem{
+MENU_VIEW := [22]MenuItem{
 	{"Recenter", .Recenter, ""},
 	{"Closer", .Closer, "+"},
 	{"Farther", .Farther, "-"},
@@ -163,21 +189,73 @@ MENU_VIEW := [24]MenuItem{
 	{"Day/Night", .Lighting, ""},
 	{"People", .People, ""},
 	{"Control", .Control, ""},
-	{"Temperature", .Temperature, ""},
-	{"Winds", .Winds, ""},
-	{"Clouds", .Clouds, ""},
+	{"Weather", .WeatherSubmenu, ""},
 	{"Unit Names", .UnitNames, ""},
 	{"Feature Names", .FeatureNames, ""},
 	{"Feature Boundaries", .FeatureBoundaries, ""},
 	{"Meridians", .Meridians, ""},
-	{"Meridian Interval", .MeridianInterval, ""},
+	{"Meridian Interval", .MeridianIntervalSubmenu, ""},
 	{"Contour Interval", .ContourInterval, ""},
 	{"AI Info", .AiInfo, ""},
 	{"Isometric View", .Isometric, ""},
 }
-MENU_HELP := [2]MenuItem{
+MENU_HELP := [6]MenuItem{
 	{"Quick Help", .HelpKeys, "F1"},
+	{"Mouse Controls", .HelpMouse, ""},
+	{"Setup & Files", .HelpSetup, ""},
+	{"Design Mode", .HelpDesign, ""},
+	{"Keyboard", .HelpKeyboard, ""},
 	{"About", .About, ""},
+}
+
+MENU_WEATHER := [3]MenuItem{
+	{"Temperature", .Temperature, ""},
+	{"Winds", .Winds, ""},
+	{"Clouds", .Clouds, ""},
+}
+MENU_MERIDIAN := [6]MenuItem{
+	{"15 min", .Meridian15, ""},
+	{"30 min", .Meridian30, ""},
+	{"1 deg", .Meridian60, ""},
+	{"2 deg", .Meridian120, ""},
+	{"5 deg", .Meridian300, ""},
+	{"10 deg", .Meridian600, ""},
+}
+MENU_PLAN_TYPES := [6]MenuItem{
+	{"None", .PlanNone, ""},
+	{"Passive", .PlanPassive, ""},
+	{"Defensive", .PlanDefensive, ""},
+	{"Exploratory", .PlanExploratory, ""},
+	{"Offensive", .PlanOffensive, ""},
+	{"Improving", .PlanImproving, ""},
+}
+
+Menu_Item_Kind :: enum u8 { Command, Check, Radio, Submenu }
+
+menu_item_kind :: proc(action: Menu_Action) -> Menu_Item_Kind {
+	#partial switch action {
+	case .WeatherSubmenu, .MeridianIntervalSubmenu, .PlanTypeSubmenu, .GiveUnitSubmenu:
+		return .Submenu
+	case .ShowAll, .Grid, .Coordinates, .Power, .Coverage, .Elevations, .Lighting,
+	     .People, .Control, .Temperature, .Winds, .Clouds, .UnitNames,
+	     .FeatureNames, .FeatureBoundaries, .Meridians, .AiInfo, .Isometric,
+	     .DesignMode, .AttackMode:
+		return .Check
+	case .MoveMode, .SurveyMode, .Meridian15, .Meridian30, .Meridian60, .Meridian120,
+	     .Meridian300, .Meridian600, .PlanNone, .PlanPassive, .PlanDefensive,
+	     .PlanExploratory, .PlanOffensive, .PlanImproving:
+		return .Radio
+	}
+	return .Command
+}
+
+menu_submenu_items :: proc(action: Menu_Action) -> []MenuItem {
+	#partial switch action {
+	case .WeatherSubmenu: return MENU_WEATHER[:]
+	case .MeridianIntervalSubmenu: return MENU_MERIDIAN[:]
+	case .PlanTypeSubmenu: return MENU_PLAN_TYPES[:]
+	}
+	return nil
 }
 
 menu_items :: proc(menu_idx: int) -> []MenuItem {

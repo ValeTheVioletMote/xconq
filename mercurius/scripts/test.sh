@@ -911,6 +911,18 @@ env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --s
   --menu scores --out "$tmp/m15_gold_scores.ppm"
 env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
   --menu isometric --out "$tmp/m15_gold_iso.ppm"
+# P6 pointer/menu/panel snapshots captured through the same deterministic
+# headless UI event path.
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --eval 'mouse-cell 10 7' --out "$tmp/p6_gold_panel_hover.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --eval 'mouse-hot menubar View' --eval 'mouse-hot menuitem Weather' \
+  --out "$tmp/p6_gold_menu_submenu.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --eval 'mouse-hot menubar Help' --eval 'mouse-hot menuitem Quick Help' \
+  --out "$tmp/p6_gold_help.ppm"
+env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
+  --menu design-mode --out "$tmp/p6_gold_design_palette.ppm"
 (cd "$tmp" && sha256sum -c "$repo_root/mercurius/tests/golden/m15_ui_snapshots.sha256")
 # Classic isometric option must not alter default classic snapshots.
 cmp "$tmp/m15_gold_game.ppm" "$tmp/m15_gold_game.ppm"
@@ -936,6 +948,9 @@ test -s "$tmp/m17_ui_script.txt"
 
 echo "== P5 playable acceptance matrix and classic audio assets =="
 "$script_dir/playable-matrix.sh"
+
+echo "== P6 mouse-only deterministic pointer matrix =="
+"$script_dir/p6-mouse-matrix.sh"
 
 echo "== SDL3 software-framebuffer platform spike and preview =="
 run_in_container '

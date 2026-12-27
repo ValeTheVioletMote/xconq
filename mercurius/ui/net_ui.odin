@@ -283,6 +283,7 @@ app_net_apply_snapshot_bytes :: proc(app: ^UI_App, data: []u8) -> bool {
 	if len(g.targets) > 0 { delete(g.targets); g.targets = nil }
 	if len(g.action_offers) > 0 { delete(g.action_offers); g.action_offers = nil }
 	g.offers_valid = false
+	app_catalog_invalidate(app)
 	return true
 }
 
@@ -719,7 +720,7 @@ app_net_disconnect :: proc(app: ^UI_App) {
 	app.dirty = true
 }
 
-app_net_game_click :: proc(app: ^UI_App, tx, ty: i32) -> bool {
+app_net_game_click :: proc(app: ^UI_App, tx, ty: i32, button: u8 = 1) -> bool {
 	g := &app.game
 	if !app.net.connected || !app.net.started || !g.proj_valid { return false }
 	info := engine.runtime_ui_cell_info(&g.rt, &g.proj, tx, ty)
@@ -733,27 +734,44 @@ app_net_game_click :: proc(app: ^UI_App, tx, ty: i32) -> bool {
 	}
 	stack := engine.runtime_ui_units_at_cell(&g.rt, &g.proj, tx, ty)
 	defer delete(stack)
-	chosen_own: i32 = -1
+	own_ids := make([dynamic]i32)
+	defer delete(own_ids)
 	for uid in stack {
 		q := app_projection_query_unit(app, uid)
-		if q.found && q.side_id == app.net.assigned_side {
-			chosen_own = uid
-			break
-		}
+		if q.found && q.side_id == app.net.assigned_side { append(&own_ids, uid) }
 	}
-	if chosen_own > 0 {
-		g.selected_unit = chosen_own
-		q := app_projection_query_unit(app, chosen_own)
+	if button != 3 && len(own_ids) > 0 {
+		chosen := own_ids[0]
+		if len(own_ids) > 1 {
+			for id, i in own_ids {
+				if id == g.selected_unit {
+					chosen = own_ids[(i + 1) % len(own_ids)]
+					break
+				}
+			}
+		}
+		g.selected_unit = chosen
+		q := app_projection_query_unit(app, chosen)
 		app_net_set_status(app, fmt.tprintf("Selected %s #%d at %d,%d", q.utype_name, q.id, q.x, q.y))
 		return true
 	}
+	if g.input_mode == .Survey && button == 1 && len(own_ids) == 0 {
+		g.selected_unit = -1
+		app_net_set_status(app, fmt.tprintf("Selected cell %d,%d: %s", tx, ty, info.terrain_name))
+		return true
+	}
 	if g.selected_unit <= 0 {
-		if len(stack) > 0 {
-			g.selected_unit = stack[0]
+		if len(stack) > 0 && len(own_ids) == 0 {
 			q := app_projection_query_unit(app, stack[0])
-			app_net_set_status(app, fmt.tprintf("Selected %s #%d (view)", q.utype_name, q.id))
-			return true
+			app_net_set_status(app, fmt.tprintf("Cell %d,%d: %s #%d (%s)", tx, ty,
+				info.terrain_name, q.id, q.utype_name))
+		} else {
+			app_net_set_status(app, fmt.tprintf("Selected cell %d,%d: %s", tx, ty, info.terrain_name))
 		}
+		return true
+	}
+	if g.input_mode == .Survey && button == 1 {
+		g.selected_unit = -1
 		app_net_set_status(app, fmt.tprintf("Selected cell %d,%d: %s", tx, ty, info.terrain_name))
 		return true
 	}

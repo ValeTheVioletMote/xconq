@@ -11,6 +11,48 @@ import mnet "mercurius:net"
 
 UI_Screen :: enum u8 { Setup, Game }
 
+Input_Mode :: enum u8 { Survey, Move }
+
+UI_Cursor_Kind :: enum u8 { Default, Text, Move, Attack, Hand, Busy }
+
+Game_Dyn_Action :: enum i32 {
+	Order = 1,
+	ResearchTopic,
+	AutoResearch,
+	ArgAction,
+}
+
+Game_Dyn_Order :: enum i32 {
+	Return = 1,
+	Wake,
+	Sleep,
+	Reserve,
+	Idle,
+	Delay,
+	Auto,
+	ClearPlan,
+	Embark,
+	Disembark,
+	Replan,
+}
+
+Game_Control_Action :: enum i32 {
+	ModeToggle = 1,
+	ZoomIn,
+	ZoomOut,
+	Iso,
+	Grid,
+	Recenter,
+	Build,
+	Research,
+	Return,
+	Sleep,
+	Wake,
+	Reserve,
+	Delay,
+	AttackMode,
+}
+
 UI_Dialog :: enum u8 {
 	None,
 	Help,
@@ -113,6 +155,7 @@ Hot_Kind :: enum u8 {
 	None,
 	MenuBar,
 	MenuItem,
+	MenuGiveUnit,
 	SetupCategory,
 	SetupCategoryPrev,
 	SetupCategoryNext,
@@ -144,8 +187,58 @@ Hot_Kind :: enum u8 {
 	SetupScrollUp,
 	SetupScrollDown,
 	GameMap,
+	GameControl,
+	GameMiniMap,
 	GameEndTurn,
 	GameAction,
+	GameDynAction,
+	GameActionPagePrev,
+	GameActionPageNext,
+	GameActionHide,
+	GameUnitType,
+	GameUnitScrollUp,
+	GameUnitScrollDown,
+	GameOverNew,
+	GameOverSetup,
+	GameOverQuit,
+	DialogPanel,
+	DialogInput,
+	DialogStepDown,
+	DialogStepUp,
+	DialogRest,
+	NoticeScrollUp,
+	NoticeScrollDown,
+	NoticeScrollTrack,
+	FileScrollUp,
+	FileScrollDown,
+	FileUp,
+	FileRefresh,
+	ChoiceScrollUp,
+	ChoiceScrollDown,
+	SetupOpen,
+	SetupPrefs,
+	SetupHost,
+	SetupJoin,
+	SetupHelp,
+	SetupQuit,
+	SetupSearch,
+	SetupRename,
+	HelpTopic,
+	ResearchChoose,
+	ResearchRest,
+	ResearchTopicChoice,
+	DialogScrollUp,
+	DialogScrollDown,
+	PrefGrid,
+	PrefCoordinates,
+	PrefCoverage,
+	PrefElevations,
+	PrefLighting,
+	PrefPeople,
+	PrefControl,
+	PrefTemperature,
+	PrefWinds,
+	PrefClouds,
 	GamePanelScrollUp,
 	GamePanelScrollDown,
 	DialogClose,
@@ -189,6 +282,7 @@ Hot_Region :: struct {
 	rect:  Rect,
 	kind:  Hot_Kind,
 	a, b:  int,
+	c:     int,
 	label: string,
 }
 
@@ -205,6 +299,8 @@ Game_Session :: struct {
 	proj_valid:     bool,
 	viewer_side:    i32,
 	selected_unit:  i32,
+	selected_unit_type: i32,
+	input_mode:     Input_Mode,
 	attack_mode:    bool,
 	selected_action: int, // index into candidates / armed action kind
 	target_kind:     i32, // -1 inactive, else Action_Index
@@ -231,6 +327,12 @@ Game_Session :: struct {
 	design_value:   int,
 	design_value2:  int,
 	design_value3:  int,
+	// Cached authoritative list/query summaries for clickable side panels.
+	unit_types:        []engine.UI_Unit_Type_Info,
+	material_statuses: []engine.UI_Material_Status,
+	catalog_valid:     bool,
+	unit_list_scroll:  int,
+	dynamic_page:      int,
 	// AI/claim display helpers
 	last_result_success: bool,
 }
@@ -283,12 +385,23 @@ UI_App :: struct {
 	hots:            [dynamic]Hot_Region,
 	hover_x:         int,
 	hover_y:         int,
-	mouse_down:      bool,
-	drag_pan:        bool,
-	drag_last_x:     int,
-	drag_last_y:     int,
+	mouse_down:       bool,
+	mouse_down_x:     int,
+	mouse_down_y:     int,
+	mouse_down_button: u8,
+	drag_candidate:   bool,
+	drag_pan:         bool,
+	drag_button:      u8,
+	drag_last_x:      int,
+	drag_last_y:      int,
+	dynamic_panel_visible: bool,
+	design_dragging:  bool,
+	last_click_count: u8,
+	help_topic:       int,
+	notice_max_scroll: int,
 	menu_open:       int,
 	menu_hover:      int,
+	menu_submenu_open: int,
 	dialog:          UI_Dialog,
 	dialog_command:  string, // owned prefix/name for CommandPrompt
 	dialog_title:    string, // owned
@@ -334,6 +447,7 @@ UI_App :: struct {
 	audio_events:           int,
 	net:                    Net_UI_State,
 	file_entries: [dynamic]string,
+	file_subdir: string, // owned relative path under save_root
 	file_scroll: int,
 	pref_ai_passes: int,
 	pref_autosave: bool,
@@ -390,9 +504,9 @@ app_set_status :: proc(app: ^UI_App, msg: string) {
 	}
 }
 
-app_list_add_hot :: proc(app: ^UI_App, r: Rect, kind: Hot_Kind, a: int = 0, b: int = 0, label: string = "") {
+app_list_add_hot :: proc(app: ^UI_App, r: Rect, kind: Hot_Kind, a: int = 0, b: int = 0, label: string = "", c: int = 0) {
 	if kind == .None || rect_empty(r) { return }
-	append(&app.hots, Hot_Region{rect = r, kind = kind, a = a, b = b, label = label})
+	append(&app.hots, Hot_Region{rect = r, kind = kind, a = a, b = b, c = c, label = label})
 }
 
 app_list_clear :: proc(app: ^UI_App) {

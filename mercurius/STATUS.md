@@ -515,7 +515,7 @@ Branch: `mercurius`
     floor; `PARITY.md` records remaining manual UI/IME/DPI desktop sign-off,
     Windows package smoke deferral, and internet-facing TLS deployment notes.
 
-- **Post-M16 playable roadmap (P0–P5 complete):**
+- **Post-M16 playable roadmap (P0–P6 complete):**
   - Added `mercurius/PLAYABLE-PLAN.md`; all P0–P5 playable-game slices are
     implemented and verified through `mercurius/scripts/test.sh` plus the P5
     playable matrix lane. M0–M16 historical parity, corpus, performance, and
@@ -557,15 +557,30 @@ Branch: `mercurius`
   - Latest verified full `test.sh` run passed M0–M17 + P5 playable matrix, and
     the Linux AppImage was rebuilt/smoke-tested on the glibc 2.31 floor (final
     artifact size/SHA recorded in packaging output).
+  - **P6 mouse-driven GUI parity:** implemented real pointer pipeline
+    (`.GameMap` hot region, click-vs-drag pan threshold, own-unit select/move,
+    enemy/transport target clicks, Survey/Move modes), visible control strip,
+    clickable projected minimap with viewport outline, edge autoscroll, cursor
+    roles and hover/disabled-reason tooltips, paged dynamic action panel,
+    unit-type/material pane through authoritative engine UI queries, explicit
+    Research topic/Rest/Research/Close controls, menu check/radio/disabled and
+    submenu states, non-modal docked design palette with drag-paint/right-click
+    erase, setup header actions/double-click start/rename, clickable file
+    browser navigation/scrollbars, Preferences map-view checkboxes, Help topic
+    links, GameOver buttons, and genuine pointer-event tests. Added
+    `scripts/p6-mouse-matrix.sh` dual-run mouse-only replay over duel/fantasy/
+    galaxy/ww2s-42 plus combat/transport/economy/research fixtures, refreshed
+    P6 snapshot goldens, panel/minimap/autoscroll frame budget test, and
+    packaged AppImage pointer/menu/zoom/build smoke.
 
 ## Release notes and remaining manual checks
 
-- M0–M17 + P5 automated verification passes (`mercurius/scripts/test.sh`),
+- M0–M17 + P5/P6 automated verification passes (`mercurius/scripts/test.sh`),
   M16 corpus parity lane passes with classified oracle limitations,
   performance/frame budgets pass, and Linux AppImage launch/UI/network/design/
-  audio/headless smoke passes on the glibc 2.31 floor
-  (`out/Xconq-mercurius.AppImage`; final size/SHA-256 recorded in packaging
-  output and release metadata).
+  audio/pointer/headless smoke passes on the glibc 2.31 floor
+  (`out/Xconq-mercurius.AppImage`, P6 build 8,729,792 bytes, sha256
+  `70e47c77d05f98e50b1c1077245ca183d3d93d8b19b8a016e23612be951bb2e9`).
 - Manual physical-desktop IME/DPI/visual sign-off remains tracked in
   `mercurius/PARITY.md` and `M15-UI-REVIEW.md`.
 - Windows packaging remains deferred by explicit user decision; portability

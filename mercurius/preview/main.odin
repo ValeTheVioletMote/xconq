@@ -272,6 +272,22 @@ main :: proc() {
 	defer SDL.Quit()
 	audio_stream: ^SDL.AudioStream = nil
 	audio_seq: u64 = 0
+	last_cursor_kind: ui.UI_Cursor_Kind = .Default
+	cursors: [6]^SDL.Cursor
+	for i in 0 ..< len(cursors) {
+		sys: SDL.SystemCursor = .DEFAULT
+		switch i {
+		case 1: sys = .TEXT
+		case 2: sys = .MOVE
+		case 3: sys = .CROSSHAIR
+		case 4: sys = .POINTER
+		case 5: sys = .WAIT
+		}
+		cursors[i] = SDL.CreateSystemCursor(sys)
+	}
+	defer {
+		for cur in cursors { if cur != nil { SDL.DestroyCursor(cur) } }
+	}
 	if smoke_frames == 0 && app.pref_audio_enabled {
 		if SDL.InitSubSystem(SDL.INIT_AUDIO) {
 			spec := SDL.AudioSpec{format = .S16, channels = 1, freq = 22050}
@@ -338,6 +354,14 @@ main :: proc() {
 	screenshot_written := false
 	for !quit {
 		ui.app_tick_turn(&app)
+		ck := ui.ui_app_cursor_kind(&app)
+		if ck != last_cursor_kind {
+			last_cursor_kind = ck
+			idx := int(ck)
+			if idx >= 0 && idx < len(cursors) && cursors[idx] != nil {
+				_ = SDL.SetCursor(cursors[idx])
+			}
+		}
 		if audio_stream != nil && app.audio_cue_seq != audio_seq {
 			audio_seq = app.audio_cue_seq
 			if app.pref_audio_enabled && app.pref_volume > 0 && len(app.audio_cue) > 0 {
@@ -391,7 +415,8 @@ main :: proc() {
 				clicks += 1
 				cx, cy, ok := window_mouse_to_canvas(window, fb.width, fb.height, event.button.x, event.button.y)
 				if ok {
-					_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Down, x = cx, y = cy, button = u8(event.button.button)})
+					_ = ui.app_handle_event(&app, ui.Event{kind = .Mouse_Down, x = cx, y = cy,
+						button = u8(event.button.button), clicks = u8(event.button.clicks)})
 				}
 				if app.quit_requested { quit = true }
 			case .MOUSE_BUTTON_UP:

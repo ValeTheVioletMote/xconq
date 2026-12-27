@@ -52,7 +52,7 @@ Branch: `mercurius`
   hex selection outline, and matching hex center/picking/pan/zoom/clamp math;
   fog/visibility, side/selected-unit/actions/sides/notices panels, and
   status/footer follow classic layout.
-- Dialogs dim the scene and keep controls inside their panel.
+- Modal dialogs dim the scene and keep controls inside their panel; the P6 design palette is intentionally non-modal and docked at the right edge so map painting remains clickable.
 - Isometric mode uses diamond terrain tiles and upright (unskewed) billboard
   unit sprites; classic top-down hex remains the default and the classic/iso
   snapshot distinction is verified.
@@ -87,3 +87,29 @@ Branch: `mercurius`
 - Classic `sounds/*.aif` assets are decoded for optional cue playback with
   mute/volume preferences; physical speaker playback, real-desktop IME/DPI
   composition, and Windows package smoke remain manual/deferred review items.
+
+
+## P6 mouse-driven GUI parity review
+
+- Reviewed new P6 goldens under `mercurius/tests/golden/m15_ui_snapshots.sha256`:
+  `p6_gold_panel_hover.ppm`, `p6_gold_menu_submenu.ppm`,
+  `p6_gold_help.ppm`, `p6_gold_design_palette.ppm` plus refreshed classic
+  setup/game/scores/iso hashes.
+- Native game surface now includes the visible left control strip (mode, build,
+  research, attack, return, sleep/wake, reserve, delay, zoom +/-, iso, grid,
+  recenter), projected minimap with viewport outline, unit-type/material pane,
+  paged dynamic action panel with Hide/Prev/Next, hover/disabled-reason
+  tooltips, edge autoscroll and SDL cursor roles.
+- Menu model/rendering supports check/radio indicators, engine-derived disabled
+  states, hover highlight, and Weather/Meridian Interval/Plan Type/Give Unit/
+  Help topic submenus. All dialogs/menus/setup/file-browser paths were exercised
+  through synthesized pointer events, including double-click module start,
+  manual rename, file directory/up/refresh, scrollbar arrows, steppers, Help
+  topic links, Research/Rest/Close, and GameOver actions.
+- Design palette is docked/non-modal and supports left-drag painting and
+  right-click erase/alternate tools. Packaged AppImage smoke now includes
+  pointer menu/zoom/build events alongside X11/Wayland headless presentation.
+- Remaining manual checks: physical desktop IME/DPI/visual/hardware-cursor
+  sign-off, Windows package smoke (deferred), and internet-facing TLS
+  deployment. All M0–M16 historical parity/corpus budgets remain unchanged and
+  green; P6 adds deterministic dual-run mouse replay and frame/leak guardrails.

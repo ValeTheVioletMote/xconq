@@ -2,7 +2,7 @@
 
 Date: 2026-12-26
 Branch: `mercurius`
-Status: planned follow-up (post-P5) — audit complete, implementation not started.
+Status: complete (P6.0–P6.4 implemented and verified; manual desktop/IME/DPI/cursor and deferred Windows/TLS notes remain).
 
 ## Why this plan is needed
 
@@ -207,3 +207,34 @@ selection/attack targeting, survey/move mode toggle, zoom +/- buttons, Build and
 Research buttons, and real pointer-event regression tests. This directly fixes
 the reported inability to click-select/move units and gives immediate parity
 for the most-used original mouse controls before adding minimap/panels/menus.
+
+
+## P6 completion notes (2026-12-27)
+
+- **P6.0/P6.1 complete:** real `.GameMap` hot region and pointer click-vs-drag
+  threshold, own-unit click selection/cycling, enemy/transport target
+  resolution, Survey/Move modes (`Z` and visible button), left control strip,
+  clickable minimap + viewport outline, edge autoscroll, hover tooltips/disabled
+  reasons, and SDL cursor roles. Real pointer tests cover select/move/attack/
+  right-click/drag-cancel.
+- **P6.2 complete:** paged engine-derived dynamic action panel (orders, R&D,
+  Auto R&D, Develop/Change Type/Make buttons, Hide/Prev/Next), clickable
+  unit-type/material pane from new authoritative engine UI queries, explicit
+  Research dialog topic/Rest/Research/Close controls, numeric steppers, and
+  `ui-script` pointer commands including click counts and deterministic
+  `mouse-hot`/`mouse-cell` helpers.
+- **P6.3 complete:** menu check/radio/disabled states, Weather/Meridian/Plan
+  Type/Give Unit/Help submenus, non-modal docked design palette with left-drag
+  paint and right-click erase/alternate tools, setup Open/Prefs/Host/Join/Help/
+  Quit header buttons, double-click module start, manual side rename, clickable
+  file-browser directory/up/refresh + scroll arrows, Preferences map-view
+  checkboxes, Help topic buttons/links, GameOver New Game/Setup/Quit buttons,
+  and general mouseover descriptions.
+- **P6.4 complete:** pointer hit-test matrix/disabled inertness tests,
+  mouse-only deterministic playthrough over duel/fantasy/galaxy/ww2s-42 plus
+  combat/transport/economy/research fixtures, dual-run `p6-mouse-matrix.sh`
+  replay, refreshed M15/P6 snapshot hashes, P6 panel/minimap/autoscroll frame
+  budget test, and packaged AppImage pointer/menu/zoom/build smoke.
+- **Remaining manual/deferred notes:** physical desktop IME/DPI/visual/cursor
+  sign-off, Windows package smoke (deferred by prior decision), and
+  internet-facing TLS termination remain deployment/manual release notes.

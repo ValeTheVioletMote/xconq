@@ -725,3 +725,129 @@ runtime_ui_cell_tooltip :: proc(rt: ^Runtime, p: ^Side_Projection, x, y: i32) ->
 	}
 	return strings.clone(strings.to_string(b))
 }
+
+
+UI_Unit_Type_Info :: struct {
+	utype:      i32,
+	name:       string, // borrowed from unit definitions
+	count:      int,
+	incomplete: int,
+}
+
+UI_Material_Status :: struct {
+	material:   i32,
+	name:       string, // borrowed from material definitions
+	supply:     i64,
+	production: i64,
+	storage:    i64,
+}
+
+// Authoritative side unit-type list for the classic clickable unit list pane.
+runtime_ui_unit_types :: proc(rt: ^Runtime, side_id: i32) -> []UI_Unit_Type_Info {
+	out := make([dynamic]UI_Unit_Type_Info)
+	st := &rt.st
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if side_slot < 0 || side_slot >= len(st.sides) { return out[:] }
+	nu := len(st.units_def.rows)
+	if nu == 0 { return out[:] }
+	allowed := make([]bool, nu)
+	defer delete(allowed)
+	for u in 0 ..< nu {
+		allowed[u] = i_type_allowed_on_side(st, u, side_slot)
+	}
+	counts := make([]int, nu)
+	incomplete := make([]int, nu)
+	defer delete(counts)
+	defer delete(incomplete)
+	for &u, slot in st.units {
+		if !u.used || !u.alive || int(u.side) != side_slot { continue }
+		if !i_hu_in_play(st, slot) { continue }
+		ut := int(u.utype)
+		if ut < 0 || ut >= nu { continue }
+		if i_hu_completed(st, slot) { counts[ut] += 1 } else { incomplete[ut] += 1 }
+	}
+	for u in 0 ..< nu {
+		if !allowed[u] { continue }
+		append(&out, UI_Unit_Type_Info{
+			utype = i32(u), name = st.units_def.rows[u].name,
+			count = counts[u], incomplete = incomplete[u],
+		})
+	}
+	return out[:]
+}
+
+// Authoritative side material supply/production/storage summaries matching the
+// historical side_material_* display queries.
+runtime_ui_material_statuses :: proc(rt: ^Runtime, side_id: i32) -> []UI_Material_Status {
+	out := make([dynamic]UI_Material_Status)
+	st := &rt.st
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if side_slot < 0 || side_slot >= len(st.sides) { return out[:] }
+	nm := len(st.materials.rows)
+	if nm == 0 { return out[:] }
+	tsize := i64(max(init_globals_get_int(st, "treasury-size"), 0))
+	for m in 0 ..< nm {
+		status := UI_Material_Status{material = i32(m), name = st.materials.rows[m].name}
+		has_treasury := i_side_has_treasury(st, side_slot, m)
+		if has_treasury {
+			if m < len(st.sides[side_slot].treasury) {
+				status.supply += st.sides[side_slot].treasury[m]
+			}
+			status.storage += tsize
+		}
+		for &u, slot in st.units {
+			if !u.used || !u.alive || int(u.side) != side_slot { continue }
+			if !i_hu_in_play(st, slot) { continue }
+			if m < len(u.supply) { status.supply += u.supply[m] }
+			store := i_material_storage_x(st, int(u.utype), m)
+			if store > 0 { status.storage += store }
+			if !i_hu_completed(st, slot) { continue }
+			status.production += i64(i_base_production_unit(st, slot, m))
+			if i_u_prop_int(st, int(u.utype), "advanced") != 0 {
+				reach := int(u.reach)
+				if reach <= 0 { reach = 1 }
+				for dy := -reach; dy <= reach; dy += 1 {
+					for dx := -reach; dx <= reach; dx += 1 {
+						if dx * dx + dy * dy > reach * reach { continue }
+						x := i_wrapx(st, u.x + i32(dx))
+						y := u.y + i32(dy)
+						if !i_inside_area(st, x, y) { continue }
+						if i_user_at(st, x, y) == u.id {
+							status.production += i_production_at(st, x, y, m)
+						}
+					}
+				}
+			}
+		}
+		append(&out, status)
+	}
+	return out[:]
+}
+
+runtime_ui_toggle_auto_research :: proc(rt: ^Runtime, side_id: i32) -> Net_Command_Result {
+	st := &rt.st
+	side_slot := runtime_net_find_side_slot(rt, side_id)
+	if side_slot < 0 || side_slot >= len(st.sides) {
+		return ui_cmd_result_reject(rt, side_id, .InvalidArgs)
+	}
+	st.sides[side_slot].autoresearch = !st.sides[side_slot].autoresearch
+	state := "on" if st.sides[side_slot].autoresearch else "off"
+	return ui_cmd_result_line(rt, side_id, "research", .Accepted,
+		fmt.tprintf("Auto research %s", state))
+}
+
+
+runtime_ui_give_unit_to_side :: proc(
+	rt: ^Runtime,
+	side_id: i32,
+	unit_id: i32,
+	target_side_id: i32,
+) -> Net_Command_Result {
+	_, _, ok := ui_unit_controlled(rt, side_id, unit_id)
+	if !ok { return ui_cmd_result_reject(rt, side_id, .ForeignUnit) }
+	derr := design_give_unit(&rt.st, unit_id, target_side_id)
+	if derr != "" { return ui_cmd_result_reject(rt, side_id, .ActionResultRejected) }
+	runtime_ui_output_loop(rt)
+	return ui_cmd_result_line(rt, side_id, "give-unit", .Accepted,
+		fmt.tprintf("ok give-unit %d", target_side_id))
+}

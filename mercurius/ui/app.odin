@@ -133,12 +133,25 @@ app_clear_file_entries :: proc(app: ^UI_App) {
 	app.file_scroll = 0
 }
 
+app_file_browse_dir :: proc(app: ^UI_App) -> (string, bool) {
+	if len(app.file_subdir) == 0 { return app.save_root, false }
+	joined, err := os.join_path({app.save_root, app.file_subdir}, context.allocator)
+	if err != nil { return app.save_root, false }
+	return joined, true
+}
+
 app_refresh_file_list :: proc(app: ^UI_App) {
 	app_clear_file_entries(app)
-	infos, err := os.read_all_directory_by_path(app.save_root, context.allocator)
+	dir, owned := app_file_browse_dir(app)
+	defer if owned { delete(dir) }
+	infos, err := os.read_all_directory_by_path(dir, context.allocator)
 	if err != nil { return }
 	defer os.file_info_slice_delete(infos, context.allocator)
 	for fi in infos {
+		if fi.type == .Directory {
+			append(&app.file_entries, strings.clone(fmt.tprintf("%s/", fi.name)))
+			continue
+		}
 		if fi.type != .Regular { continue }
 		if !strings.has_suffix(fi.name, ".mrcs") { continue }
 		append(&app.file_entries, strings.clone(fi.name))
@@ -150,6 +163,59 @@ app_refresh_file_list :: proc(app: ^UI_App) {
 			j -= 1
 		}
 	}
+}
+
+app_file_entry_display :: proc(name: string) -> string {
+	clean := strings.trim_right(name, "/")
+	return clean
+}
+
+app_file_navigate_up :: proc(app: ^UI_App) {
+	if len(app.file_subdir) == 0 {
+		app_set_status(app, "Already at save root")
+		return
+	}
+	trimmed := strings.trim_right(app.file_subdir, "/")
+	idx := strings.last_index_byte(trimmed, '/')
+	if idx <= 0 {
+		delete(app.file_subdir)
+		app.file_subdir = ""
+	} else {
+		parent := strings.clone(trimmed[:idx])
+		delete(app.file_subdir)
+		app.file_subdir = parent
+	}
+	app_refresh_file_list(app)
+	app.dirty = true
+}
+
+app_file_enter_entry :: proc(app: ^UI_App, idx: int) {
+	if idx < 0 || idx >= len(app.file_entries) { return }
+	name := app.file_entries[idx]
+	if strings.has_suffix(name, "/") {
+		base := strings.trim_right(name, "/")
+		next := strings.clone(base)
+		if len(app.file_subdir) > 0 {
+			joined := fmt.tprintf("%s/%s", app.file_subdir, next)
+			delete(next)
+			next = strings.clone(joined)
+		}
+		delete(app.file_subdir)
+		app.file_subdir = next
+		app_refresh_file_list(app)
+		app.dirty = true
+		return
+	}
+	rel := strings.clone(name)
+	if len(app.file_subdir) > 0 {
+		joined := fmt.tprintf("%s/%s", app.file_subdir, name)
+		delete(rel)
+		rel = strings.clone(joined)
+	}
+	app_set_text(app, rel)
+	app_focus_text(app, .DialogInput, rel)
+	delete(rel)
+	app.dirty = true
 }
 
 app_pref_update :: proc(app: ^UI_App, kind: Hot_Kind) {
@@ -174,10 +240,21 @@ app_pref_update :: proc(app: ^UI_App, kind: Hot_Kind) {
 		app.pref_window_scale = vals[(idx + 1) % len(vals)]
 	case .PrefVerbosity:
 		app.pref_notice_verbosity = (app.pref_notice_verbosity + 1) % 3
+	case .PrefGrid: app.game.options.grid = !app.game.options.grid
+	case .PrefCoordinates: app.game.options.coordinates = !app.game.options.coordinates
+	case .PrefCoverage: app.game.options.coverage = !app.game.options.coverage
+	case .PrefElevations: app.game.options.elevations = !app.game.options.elevations
+	case .PrefLighting: app.game.options.lighting = !app.game.options.lighting
+	case .PrefPeople: app.game.options.people = !app.game.options.people
+	case .PrefControl: app.game.options.control = !app.game.options.control
+	case .PrefTemperature: app.game.options.temperature = !app.game.options.temperature
+	case .PrefWinds: app.game.options.winds = !app.game.options.winds
+	case .PrefClouds: app.game.options.clouds = !app.game.options.clouds
 	case:
 		return
 	}
 	app.pref_dirty = true
+	app.dirty = true
 	app_save_prefs(app)
 	app_set_status(app, fmt.tprintf("Preferences: AI steps=%d, autosave=%v, audio=%v, volume=%d, scale=%d%%, notices=%d",
 		app.pref_ai_passes, app.pref_autosave, app.pref_audio_enabled, app.pref_volume,
@@ -208,6 +285,12 @@ ui_app_new :: proc(lib_root: string, save_root := ".") -> (app: UI_App, err: str
 	app.menu_hover = -1
 	app.dialog = .None
 	app.game.selected_unit = -1
+	app.game.selected_unit_type = -1
+	app.dynamic_panel_visible = true
+	app.menu_open = -1
+	app.menu_submenu_open = -1
+	app.help_topic = 0
+	app.game.input_mode = .Move
 	app.game.target_kind = -1
 	app.pending_cell_slot = -1
 	app.pending_kind = -1
@@ -243,6 +326,8 @@ ui_app_destroy :: proc(app: ^UI_App) {
 	delete(app.game.save_path)
 	delete(app.game.targets)
 	delete(app.game.action_offers)
+	delete(app.game.unit_types)
+	delete(app.game.material_statuses)
 	if len(app.pending_choices) > 0 { delete(app.pending_choices) }
 	for s in app.game.log_lines { delete(s) }
 	delete(app.game.log_lines)
@@ -263,6 +348,7 @@ ui_app_destroy :: proc(app: ^UI_App) {
 	app_save_prefs(app)
 	for f in app.file_entries { delete(f) }
 	delete(app.file_entries)
+	delete(app.file_subdir)
 	if len(app.design_undo) > 0 { delete(app.design_undo); app.design_undo = nil }
 	delete(app.preview_key)
 	if app.preview_valid { image_destroy(&app.preview_img) }
@@ -452,9 +538,16 @@ app_free_game :: proc(app: ^UI_App) {
 		app.game.has_rt = false
 	}
 	app.game.selected_unit = -1
+	app.game.selected_unit_type = -1
+	app.game.input_mode = .Move
 	app.game.attack_mode = false
 	app.game.selected_action = 0
 	app.game.target_kind = -1
+	app.game.dynamic_page = 0
+	app.game.unit_list_scroll = 0
+	if len(app.game.unit_types) > 0 { delete(app.game.unit_types); app.game.unit_types = nil }
+	if len(app.game.material_statuses) > 0 { delete(app.game.material_statuses); app.game.material_statuses = nil }
+	app.game.catalog_valid = false
 	if len(app.game.targets) > 0 { delete(app.game.targets); app.game.targets = nil }
 	if len(app.game.action_offers) > 0 { delete(app.game.action_offers); app.game.action_offers = nil }
 	app.game.offers_valid = false
@@ -1191,9 +1284,27 @@ app_check_game_over :: proc(app: ^UI_App) {
 	app_set_status(app, "Game over")
 }
 
+app_catalog_invalidate :: proc(app: ^UI_App) {
+	g := &app.game
+	if len(g.unit_types) > 0 { delete(g.unit_types); g.unit_types = nil }
+	if len(g.material_statuses) > 0 { delete(g.material_statuses); g.material_statuses = nil }
+	g.catalog_valid = false
+}
+
+app_catalog_ensure :: proc(app: ^UI_App) {
+	g := &app.game
+	if g.catalog_valid || !g.has_rt { return }
+	if len(g.unit_types) > 0 { delete(g.unit_types); g.unit_types = nil }
+	if len(g.material_statuses) > 0 { delete(g.material_statuses); g.material_statuses = nil }
+	g.unit_types = engine.runtime_ui_unit_types(&g.rt, g.viewer_side)
+	g.material_statuses = engine.runtime_ui_material_statuses(&g.rt, g.viewer_side)
+	g.catalog_valid = true
+}
+
 app_game_refresh :: proc(app: ^UI_App) -> bool {
 	g := &app.game
 	if !g.has_rt { return false }
+	app_catalog_invalidate(app)
 	if app.net.connected {
 		if app.net.assigned_side > 0 { g.viewer_side = app.net.assigned_side }
 		if g.selected_unit > 0 && !app_projection_has_unit(app, g.selected_unit) {
@@ -1288,6 +1399,7 @@ app_set_incremental_turns :: proc(app: ^UI_App, enabled: bool) {
 app_tick_turn :: proc(app: ^UI_App) {
 	g := &app.game
 	if !g.has_rt { return }
+	app_game_autoscroll(app)
 	if app.net.connected {
 		if app.net.poll_enabled {
 			app.net.poll_counter += 1
@@ -1446,6 +1558,8 @@ app_select_unit :: proc(app: ^UI_App, uid: i32) -> bool {
 	if !q.found || !q.alive { g.selected_unit = -1; return false }
 	app_cancel_targeting(app)
 	g.selected_unit = uid
+	g.selected_unit_type = -1
+	g.dynamic_page = 0
 	app_refresh_offers(app)
 	app_set_status(app, fmt.tprintf("Selected %s #%d at %d,%d (hp=%d acp=%d)",
 		q.utype_name, q.id, q.x, q.y, q.hp, q.acp))
@@ -1457,6 +1571,50 @@ app_selected_query :: proc(app: ^UI_App) -> engine.Query_Unit_Result {
 	if !app.game.has_rt || app.game.selected_unit <= 0 { return {} }
 	if app.net.connected { return app_projection_query_unit(app, app.game.selected_unit) }
 	return engine.runtime_query_unit_for_side(&app.game.rt, app.game.viewer_side, app.game.selected_unit)
+}
+
+app_set_input_mode :: proc(app: ^UI_App, mode: Input_Mode) {
+	app.game.input_mode = mode
+	label := "MOVE" if mode == .Move else "SURVEY"
+	app_set_status(app, fmt.tprintf("Input mode: %s", label))
+	app.dirty = true
+}
+
+app_toggle_move_mode :: proc(app: ^UI_App) {
+	next: Input_Mode = .Survey if app.game.input_mode == .Move else .Move
+	app_set_input_mode(app, next)
+}
+
+app_help_topic_text :: proc(topic: int) -> (title, message: string) {
+	switch topic {
+	case 1:
+		return "Mouse & Controls",
+			"Map: click own unit to select/cycle; click destination to move; click enemy to attack/enter; right-click moves in Survey mode.\n" +
+			"Right/middle drag pans, wheel zooms, map edge auto-scrolls.\n" +
+			"Left control strip: Mode, Build, R&D, Attack, Return, Sleep/Wake, Reserve, Delay, Zoom +/-, Iso, Grid, Center.\n" +
+			"World map: click to center. Unit list: click a type for legal build/develop/change-type; wheel or ^/v scrolls.\n" +
+			"Dynamic action buttons page through orders, R&D topics, and build/change types."
+	case 2:
+		return "Setup & Files",
+			"Setup: click module/category/variants/sides; double-click a module to start; buttons edit role/exchange/name/random/rename/sides/advantage. Header buttons: Open, Prefs, Host, Join, Help, Quit.\n" +
+			"Dialogs: click list entries and buttons; file browser scrolls with wheel or ^/v; failed loads keep the current game."
+	case 3:
+		return "Design Mode",
+			"Edit > Design Mode opens the palette while the map remains clickable. Choose a tool and parameters, then click or drag cells to paint.\n" +
+			"Unit actions and Undo/World Size/Map import-export are palette buttons; confirmations require Enter/OK."
+	case 4:
+		return "Keyboard",
+			"F1 help | G grid | C coordinates | +/-/0 zoom | Tab unit | Z move/survey mode | A attack mode | F end turn | Esc cancel/close | Ctrl+S save | Ctrl+O open | Ctrl+Q quit | arrow keys pan."
+	}
+	return "Quick Help",
+		"F1 help | G grid | C coordinates | +/-/0 zoom | Tab unit | Z move/survey mode | A attack mode | F end turn | Esc cancel/close | Ctrl+S save | Ctrl+O open | Ctrl+Q quit.\n" +
+		"Use mouse: click own unit to select; click destination to move; click enemy to attack; right-click in Survey mode; wheel zooms; drag pans; map edge scrolls; left controls and side buttons are clickable."
+}
+
+app_open_help_topic :: proc(app: ^UI_App, topic: int) {
+	app.help_topic = clamp(topic, 0, 4)
+	title, msg := app_help_topic_text(app.help_topic)
+	app_open_dialog(app, .Help, title, msg, "", "")
 }
 
 app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
@@ -1563,8 +1721,7 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		app.dirty = true
 		return true
 	case .HelpKeys:
-		app_open_dialog(app, .Help, "Quick Help",
-			"F1 help | + / - / 0 zoom | G grid | C coordinates | Tab next unit | F end turn | A attack mode | Enter optional console | Ctrl+S save | Ctrl+O open | Ctrl+Q quit | drag middle/right to pan | click unit/select, click cell to move, Attack Mode then click target.", "", "")
+		app_open_help_topic(app, 0)
 		return true
 	case .About:
 		app_open_dialog(app, .About, "About Mercurius",
@@ -1583,6 +1740,46 @@ app_handle_menu_action :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 		rep := app_side_report(app, false)
 		app_open_dialog(app, .Research, "Research", rep, "", "")
 		delete(rep)
+		return true
+	case .HelpMouse:
+		app_open_help_topic(app, 1)
+		return true
+	case .HelpSetup:
+		app_open_help_topic(app, 2)
+		return true
+	case .HelpDesign:
+		app_open_help_topic(app, 3)
+		return true
+	case .HelpKeyboard:
+		app_open_help_topic(app, 4)
+		return true
+	case .WeatherSubmenu, .MeridianIntervalSubmenu, .PlanTypeSubmenu, .GiveUnitSubmenu:
+		app.menu_submenu_open = app.menu_submenu_open if app.menu_submenu_open == int(action) else int(action)
+		app.dirty = true
+		return true
+	case .Meridian15, .Meridian30, .Meridian60, .Meridian120, .Meridian300, .Meridian600:
+		#partial switch action {
+		case .Meridian15: g.options.meridian_interval = 15
+		case .Meridian30: g.options.meridian_interval = 30
+		case .Meridian60: g.options.meridian_interval = 60
+		case .Meridian120: g.options.meridian_interval = 120
+		case .Meridian300: g.options.meridian_interval = 300
+		case .Meridian600: g.options.meridian_interval = 600
+		}
+		app_set_status(app, fmt.tprintf("Meridian interval: %d", g.options.meridian_interval))
+		app.dirty = true
+		return true
+	case .PlanNone: app_plan_select(app, int(engine.Plan_Type.None)); return true
+	case .PlanPassive: app_plan_select(app, int(engine.Plan_Type.Passive)); return true
+	case .PlanDefensive: app_plan_select(app, int(engine.Plan_Type.Defensive)); return true
+	case .PlanExploratory: app_plan_select(app, int(engine.Plan_Type.Exploratory)); return true
+	case .PlanOffensive: app_plan_select(app, int(engine.Plan_Type.Offensive)); return true
+	case .PlanImproving: app_plan_select(app, int(engine.Plan_Type.Improving)); return true
+	case .MoveMode:
+		app_set_input_mode(app, .Move)
+		return true
+	case .SurveyMode:
+		app_set_input_mode(app, .Survey)
 		return true
 	case .Recenter:
 		if g.has_rt {
@@ -1862,6 +2059,18 @@ app_dialog_confirm :: proc(app: ^UI_App) {
 		}
 		app_close_dialog(app)
 		if app_net_prompt_confirm(app, cmdn, spec) { return }
+		if cmdn == "setup-rename" {
+			if app.setup.selected_player >= 0 && app.setup.selected_player < len(app.setup.players) {
+				p := &app.setup.players[app.setup.selected_player]
+				delete(p.name)
+				p.name = strings.clone(spec)
+				app_set_status(app, fmt.tprintf("Renamed side to %s", spec))
+			} else {
+				app_set_status(app, "Select a side to rename")
+			}
+			app.dirty = true
+			return
+		}
 		if !g.has_rt { return }
 		if cmdn == "agreement-draft" {
 			res := engine.runtime_ui_agreement_draft(&g.rt, g.viewer_side, spec)
@@ -2015,7 +2224,7 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 			if app.pending_active { app_cancel_pending_action(app) } else { app_close_dialog(app) }
 			return true
 		}
-		if ev.key == .F1 { app_open_dialog(app, .Help, "Quick Help", "Esc closes dialogs.", "", ""); return true }
+		if ev.key == .F1 { app_open_help_topic(app, 0); return true }
 		return false
 	}
 	// Setup world-size numeric field editing.
@@ -2064,8 +2273,7 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 		case .Down:
 			app_setup_move_selection(app, 1); return true
 		case .F1:
-			app_open_dialog(app, .Help, "Quick Help",
-				"Setup: click a module, choose genre category, toggle unfinished, configure sides/players, then Start Game. Enter activates search field.", "", "")
+			app_open_help_topic(app, 2)
 			return true
 		case .Tab:
 			if app.text_focus == .SetupSearch { app_clear_text_focus(app) }
@@ -2083,6 +2291,11 @@ app_handle_key :: proc(app: ^UI_App, ev: Event) -> bool {
 	case .F:
 		if !ev.ctrl {
 			app_end_turn(app)
+			return true
+		}
+	case .Z:
+		if !ev.ctrl {
+			app_toggle_move_mode(app)
 			return true
 		}
 	case .Up, .K:
@@ -2193,31 +2406,94 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 	case .Mouse_Move:
 		app.hover_x = ev.x
 		app.hover_y = ev.y
-		if app.drag_pan && app.screen == .Game && app.game.has_rt {
-			dx := ev.x - app.drag_last_x
-			dy := ev.y - app.drag_last_y
+		if app.design_dragging && app.screen == .Game && app.game.has_rt && app.game.design_mode {
 			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
-			map_view_pan(&app.game.mapview, dx, dy)
-			app_map_clamp(app, lr)
-			app.drag_last_x = ev.x
-			app.drag_last_y = ev.y
-			app.dirty = true
-			return true
+			if rect_contains(lr, ev.x, ev.y) {
+				if h, ok := app_top_hot_at(app, ev.x, ev.y); ok && h.kind == .DialogPanel {
+					app.dirty = true
+					return false
+				}
+				if tx, ty, tok := app_map_tile_at(app, lr, ev.x, ev.y); tok &&
+					(tx != app.game.last_x || ty != app.game.last_y) {
+					app.game.last_x = tx
+					app.game.last_y = ty
+					if app.mouse_down_button == 3 { app_design_apply_alt_cell(app, tx, ty) }
+					else { app_design_apply_cell(app, tx, ty) }
+					app.dirty = true
+					return true
+				}
+			}
+		}
+		if app.menu_open >= 0 {
+			if h, ok := app_top_hot_at(app, ev.x, ev.y); ok && h.kind == .MenuItem && h.c == 1 {
+				if app.menu_submenu_open != h.a {
+					app.menu_submenu_open = h.a
+					app.dirty = true
+				}
+			}
+		}
+		if app.screen == .Game && app.game.has_rt {
+			if app.drag_pan {
+				dx := ev.x - app.drag_last_x
+				dy := ev.y - app.drag_last_y
+				lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+				map_view_pan(&app.game.mapview, dx, dy)
+				app_map_clamp(app, lr)
+				app.drag_last_x = ev.x
+				app.drag_last_y = ev.y
+				app.dirty = true
+				return true
+			}
+			if app.drag_candidate {
+				lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+				if rect_contains(lr, app.mouse_down_x, app.mouse_down_y) &&
+					(abs(ev.x - app.mouse_down_x) >= 4 || abs(ev.y - app.mouse_down_y) >= 4) {
+					app.drag_pan = true
+					dx := ev.x - app.mouse_down_x
+					dy := ev.y - app.mouse_down_y
+					map_view_pan(&app.game.mapview, dx, dy)
+					app_map_clamp(app, lr)
+					app.drag_last_x = ev.x
+					app.drag_last_y = ev.y
+					app.dirty = true
+					return true
+				}
+			}
+		}
+		if app.screen == .Game && !app.mouse_down && !app.drag_pan && !app.drag_candidate {
+			app_game_autoscroll(app)
 		}
 		app.dirty = true
 		return false
 	case .Mouse_Leave:
 		app.hover_x = -10000; app.hover_y = -10000
 		app.drag_pan = false
+		app.drag_candidate = false
 		app.dirty = true
 		return false
 	case .Mouse_Down:
 		app.mouse_down = true
+		app.mouse_down_x = ev.x
+		app.mouse_down_y = ev.y
+		app.mouse_down_button = ev.button
+		app.last_click_count = max(ev.clicks, 1)
 		app.hover_x = ev.x; app.hover_y = ev.y
-		if ev.button == 2 || ev.button == 3 {
-			if app.screen == .Game && app.dialog == .None && app.menu_open < 0 {
-				app.drag_pan = true
-				app.drag_last_x = ev.x; app.drag_last_y = ev.y
+		if app.screen == .Game && app.game.has_rt && app.game.design_mode && (ev.button == 1 || ev.button == 3) &&
+			(app.dialog == .Design || app.dialog == .None) &&
+			rect_contains(app_game_map_rect(app, app.canvas_w, app.canvas_h), ev.x, ev.y) {
+			app.design_dragging = true
+		}
+		if app.screen == .Game && app.dialog == .None && app.menu_open < 0 &&
+			app.game.has_rt && (ev.button == 2 || ev.button == 3) {
+			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+			if rect_contains(lr, ev.x, ev.y) {
+				// Start a possible pan gesture; a release without motion is
+				// dispatched as a classic right-click map action.
+				app.drag_candidate = true
+				app.drag_pan = false
+				app.drag_button = ev.button
+				app.drag_last_x = ev.x
+				app.drag_last_y = ev.y
 				return true
 			}
 		}
@@ -2225,8 +2501,22 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 		app.dirty = true
 		return handled
 	case .Mouse_Up:
+		was_candidate := app.drag_candidate
+		was_pan := app.drag_pan
+		button := app.drag_button if app.drag_button > 0 else ev.button
 		app.mouse_down = false
+		app.design_dragging = false
+		app.drag_candidate = false
 		app.drag_pan = false
+		app.drag_button = 0
+		if was_candidate && !was_pan && app.screen == .Game && app.game.has_rt &&
+			app.dialog == .None && app.menu_open < 0 {
+			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+			if rect_contains(lr, ev.x, ev.y) {
+				app_game_map_click(app, ev.x, ev.y, button)
+				app.dirty = true
+			}
+		}
 		return false
 	case .Mouse_Wheel:
 		if (app.dialog == .Open || app.dialog == .SaveAs) && len(app.file_entries) > 0 {
@@ -2265,6 +2555,11 @@ app_handle_event :: proc(app: ^UI_App, ev: Event) -> bool {
 			}
 		} else if app.screen == .Game && app.game.has_rt && app.menu_open < 0 && app.dialog == .None {
 			lay := game_layout(app.canvas_w, app.canvas_h)
+			if rect_contains(lay.units, ev.x, ev.y) {
+				app.game.unit_list_scroll = max(0, app.game.unit_list_scroll - ev.wheel_y * 3)
+				app.dirty = true
+				return true
+			}
 			if rect_contains(lay.notices, ev.x, ev.y) {
 				app.notice_scroll = max(0, app.notice_scroll + ev.wheel_y * 2)
 				app.dirty = true
@@ -2441,18 +2736,136 @@ app_setup_hot_click :: proc(app: ^UI_App, hot: Hot_Region) {
 	}
 }
 
+app_dialog_file_scroll :: proc(app: ^UI_App, delta: int) {
+	h := min(app.canvas_h - 20, 320)
+	rows := max(1, (h - 56 - 72) / 14)
+	max_scroll := max(0, len(app.file_entries) - rows)
+	app.file_scroll = clamp(app.file_scroll + delta * max(1, rows - 1), 0, max_scroll)
+	app.dirty = true
+}
+
+app_dialog_choice_scroll :: proc(app: ^UI_App, delta: int) {
+	h := min(app.canvas_h - 20, 360)
+	rows := max(1, (h - 60 - 40) / 14)
+	max_scroll := max(0, len(app.pending_choices) - rows)
+	app.pending_choice_scroll = clamp(app.pending_choice_scroll + delta * max(1, rows - 1), 0, max_scroll)
+	app.dirty = true
+}
+
+app_notice_scroll_step :: proc(app: ^UI_App, delta: int) {
+	app.notice_scroll = clamp(app.notice_scroll + delta, 0, max(app.notice_max_scroll, 0))
+	app.dirty = true
+}
+
+app_menu_give_unit_click :: proc(app: ^UI_App, target_side_id: i32) {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 {
+		app_set_status(app, "Select a unit to give")
+		return
+	}
+	res := engine.runtime_ui_give_unit_to_side(&g.rt, g.viewer_side, g.selected_unit, target_side_id)
+	app_finish_engine_result(app, &res, fmt.tprintf("Gave unit to side %d", target_side_id))
+}
+
+app_dialog_numeric_step :: proc(app: ^UI_App, delta: int) {
+	if app.text_focus != .DialogInput { return }
+	cur, ok := strconv.parse_int(strings.trim_space(app_text_string(app)))
+	if !ok { cur = 0 }
+	next := cur + delta
+	if next > 1000000 { next = 1000000 }
+	if next < -1000000 { next = -1000000 }
+	app_set_text(app, fmt.tprintf("%d", next))
+	app.dirty = true
+}
+
 app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
-	// Dialog modal click handling: confirm/close buttons only.
+	// Dialog modal click handling: buttons/list entries inside panel; clicking
+	// outside closes. The design palette is intentionally non-modal so map
+	// painting remains clickable while the palette stays open.
 	if app.dialog != .None {
 		for i := len(app.hots) - 1; i >= 0; i -= 1 {
 			h := app.hots[i]
 			if !rect_contains(h.rect, x, y) { continue }
+			if app.dialog == .Design {
+				#partial switch h.kind {
+				case .DialogClose:
+					app_close_dialog(app)
+					return true
+				case .DialogPanel:
+					return true
+				case .DesignParam:
+					app_design_adjust_param(app, Design_Param(h.a), h.b)
+					return true
+				case .DesignAction:
+					app_design_action(app, Design_Action(h.a))
+					return true
+				case .GameMap:
+					app_game_map_click(app, x, y, button)
+					return true
+				case .GameMiniMap:
+					app_minimap_click(app, x, y, h.rect)
+					return true
+				case .GameControl:
+					app_game_control_click(app, Game_Control_Action(h.a), h.b != 0)
+					return true
+				case .GameEndTurn:
+					app_end_turn(app)
+					return true
+				case:
+					return true
+				}
+			}
 			#partial switch h.kind {
+			case .DialogPanel:
+				return true
 			case .DialogClose:
 				if app.pending_active { app_cancel_pending_action(app) } else { app_close_dialog(app) }
 				return true
 			case .DialogConfirm:
 				app_dialog_confirm(app)
+				return true
+			case .DialogInput:
+				app.text_focus = .DialogInput
+				if app.last_click_count >= 2 { app.text_select_all = true }
+				app.dirty = true
+				return true
+			case .DialogStepDown:
+				app_dialog_numeric_step(app, -1)
+				return true
+			case .DialogStepUp:
+				app_dialog_numeric_step(app, 1)
+				return true
+			case .DialogRest:
+				if app.pending_kind == -2 { _ = app_choose_arg_value(app, -1) }
+				return true
+			case .DialogScrollUp, .FileScrollUp: app_dialog_file_scroll(app, -1); return true
+			case .DialogScrollDown, .FileScrollDown: app_dialog_file_scroll(app, 1); return true
+			case .ChoiceScrollUp: app_dialog_choice_scroll(app, -1); return true
+			case .ChoiceScrollDown: app_dialog_choice_scroll(app, 1); return true
+			case .HelpTopic:
+				app_open_help_topic(app, h.a)
+				return true
+			case .ResearchChoose:
+				app_close_dialog(app)
+				app_begin_research_select(app)
+				return true
+			case .ResearchRest:
+				if app.game.has_rt {
+					res := engine.runtime_ui_set_research_topic(&app.game.rt, app.game.viewer_side, -1)
+					app_finish_engine_result(app, &res, "Research rested")
+				}
+				return true
+			case .ResearchTopicChoice:
+				if app.game.has_rt {
+					res := engine.runtime_ui_set_research_topic(&app.game.rt, app.game.viewer_side, i32(h.a))
+					app_finish_engine_result(app, &res, "Research topic selected")
+				}
+				return true
+			case .NoticeScrollUp: app_notice_scroll_step(app, -3); return true
+			case .NoticeScrollDown: app_notice_scroll_step(app, 3); return true
+			case .PrefGrid, .PrefCoordinates, .PrefCoverage, .PrefElevations, .PrefLighting,
+			     .PrefPeople, .PrefControl, .PrefTemperature, .PrefWinds, .PrefClouds:
+				app_pref_update(app, h.kind)
 				return true
 			case .PlanChoice:
 				app_plan_select(app, h.a)
@@ -2464,10 +2877,30 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 				return true
 			case .FileEntry:
 				if h.a >= 0 && h.a < len(app.file_entries) {
-					app_set_text(app, app.file_entries[h.a])
-					app_focus_text(app, .DialogInput, app.file_entries[h.a])
-					app.dirty = true
+					app_file_enter_entry(app, h.a)
 				}
+				return true
+			case .FileUp:
+				app_file_navigate_up(app)
+				return true
+			case .FileRefresh:
+				app_refresh_file_list(app)
+				app_set_status(app, "File list refreshed")
+				app.dirty = true
+				return true
+			case .GameOverNew:
+				app_close_dialog(app)
+				_ = app_handle_menu_action(app, .NewGame)
+				return true
+			case .GameOverSetup:
+				app_close_dialog(app)
+				app.screen = .Setup
+				app_reload_preview(app)
+				app.dirty = true
+				return true
+			case .GameOverQuit:
+				app_close_dialog(app)
+				app.quit_requested = true
 				return true
 			case .PlanTask:
 				app_begin_task_picker(app)
@@ -2594,6 +3027,9 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 				return true
 			}
 		}
+		// Non-modal design palette: clicks on the scene around it are handled by
+		// the game hot regions above/fall through without closing the palette.
+		if app.dialog == .Design { return true }
 		// Clicking the dim area outside dialog closes/cancels it.
 		if app.pending_active { app_cancel_pending_action(app) } else { app_close_dialog(app) }
 		return true
@@ -2602,9 +3038,23 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 	if app.menu_open >= 0 {
 		for i := len(app.hots) - 1; i >= 0; i -= 1 {
 			h := app.hots[i]
-			if rect_contains(h.rect, x, y) && h.kind == .MenuItem {
+			if !rect_contains(h.rect, x, y) { continue }
+			if h.kind == .MenuItem {
+				if h.b == 0 { return true }
+				if h.c == 1 {
+					app.menu_submenu_open = -1 if app.menu_submenu_open == h.a else h.a
+					app.dirty = true
+					return true
+				}
 				app.menu_open = -1
+				app.menu_submenu_open = -1
 				_ = app_handle_menu_action(app, Menu_Action(h.a))
+				return true
+			}
+			if h.kind == .MenuGiveUnit {
+				app.menu_open = -1
+				app.menu_submenu_open = -1
+				app_menu_give_unit_click(app, i32(h.a))
 				return true
 			}
 		}
@@ -2615,11 +3065,22 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 		#partial switch h.kind {
 		case .MenuBar:
 			app.menu_open = -1 if app.menu_open == h.a else h.a
+			app.menu_submenu_open = -1
 			app.dirty = true
 			return true
 		case .MenuItem:
+			if h.b == 0 { return true }
+			if h.c == 1 {
+				app.menu_submenu_open = -1 if app.menu_submenu_open == h.a else h.a
+				app.dirty = true
+				return true
+			}
 			app.menu_open = -1
+			app.menu_submenu_open = -1
 			_ = app_handle_menu_action(app, Menu_Action(h.a))
+			return true
+		case .MenuGiveUnit:
+			app_menu_give_unit_click(app, i32(h.a))
 			return true
 		case .SetupCategory, .SetupCategoryPrev, .SetupCategoryNext, .SetupUnfinished,
 		     .SetupModule, .SetupVariant, .SetupWorldWidthDown, .SetupWorldWidthUp,
@@ -2631,12 +3092,105 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 		     .SetupLibraryScrollUp, .SetupLibraryScrollDown,
 		     .SetupScrollUp, .SetupScrollDown:
 			app_setup_hot_click(app, h)
+			if h.kind == .SetupModule && app.last_click_count >= 2 && app.screen == .Setup {
+				_ = app_start_game(app)
+			}
+			return true
+		case .SetupSearch:
+			app_focus_text(app, .SetupSearch, app.setup.query)
+			app.dirty = true
+			return true
+		case .SetupOpen: _ = app_handle_menu_action(app, .Open); return true
+		case .SetupPrefs: _ = app_handle_menu_action(app, .Preferences); return true
+		case .SetupHost: _ = app_handle_menu_action(app, .NetHost); return true
+		case .SetupJoin: _ = app_handle_menu_action(app, .NetJoin); return true
+		case .SetupHelp: app_open_help_topic(app, 2); return true
+		case .SetupQuit: _ = app_handle_menu_action(app, .Quit); return true
+		case .SetupRename:
+			if app.setup.selected_player >= 0 && app.setup.selected_player < len(app.setup.players) {
+				app_open_dialog(app, .SidePrompt, "Rename Side",
+					"Enter a new side/player name; Enter commits.", app.setup.players[app.setup.selected_player].name, "setup-rename")
+			}
+			return true
+		case .HelpTopic:
+			app_open_help_topic(app, h.a)
+			return true
+		case .ResearchChoose:
+			app_close_dialog(app); app_begin_research_select(app); return true
+		case .ResearchRest:
+			if app.game.has_rt {
+				res := engine.runtime_ui_set_research_topic(&app.game.rt, app.game.viewer_side, -1)
+				app_finish_engine_result(app, &res, "Research rested")
+			}
+			return true
+		case .ResearchTopicChoice:
+			if app.game.has_rt {
+				res := engine.runtime_ui_set_research_topic(&app.game.rt, app.game.viewer_side, i32(h.a))
+				app_finish_engine_result(app, &res, "Research topic selected")
+			}
+			return true
+		case .NoticeScrollUp: app_notice_scroll_step(app, -3); return true
+		case .NoticeScrollDown: app_notice_scroll_step(app, 3); return true
+		case .NoticeScrollTrack:
+			if app.notice_max_scroll > 0 {
+				frac := f32(y - h.rect.y) / f32(max(h.rect.h, 1))
+				app.notice_scroll = int(clamp(frac, 0, 1) * f32(app.notice_max_scroll))
+				app.dirty = true
+			}
+			return true
+		case .FileScrollUp: app_dialog_file_scroll(app, -1); return true
+		case .FileScrollDown: app_dialog_file_scroll(app, 1); return true
+		case .FileUp: app_file_navigate_up(app); return true
+		case .FileRefresh: app_refresh_file_list(app); app_set_status(app, "File list refreshed"); app.dirty = true; return true
+		case .GameOverNew:
+			app_close_dialog(app)
+			_ = app_handle_menu_action(app, .NewGame)
+			return true
+		case .GameOverSetup:
+			app_close_dialog(app); app.screen = .Setup; app_reload_preview(app); app.dirty = true; return true
+		case .GameOverQuit:
+			app_close_dialog(app); app.quit_requested = true; return true
+		case .ChoiceScrollUp: app_dialog_choice_scroll(app, -1); return true
+		case .ChoiceScrollDown: app_dialog_choice_scroll(app, 1); return true
+		case .PrefGrid, .PrefCoordinates, .PrefCoverage, .PrefElevations, .PrefLighting,
+		     .PrefPeople, .PrefControl, .PrefTemperature, .PrefWinds, .PrefClouds:
+			app_pref_update(app, h.kind)
 			return true
 		case .GameEndTurn:
 			if app.game.has_rt { app_end_turn(app) }
 			return true
+		case .GameControl:
+			app_game_control_click(app, Game_Control_Action(h.a), h.b != 0)
+			return true
+		case .GameMiniMap:
+			app_minimap_click(app, x, y, h.rect)
+			return true
 		case .GameAction:
 			app_game_action_click(app, h.a)
+			return true
+		case .GameDynAction:
+			app_dyn_action_click(app, Game_Dyn_Action(h.a), h.b, h.c)
+			return true
+		case .GameActionPagePrev:
+			app_dynamic_page_step(app, -1)
+			return true
+		case .GameActionPageNext:
+			app_dynamic_page_step(app, 1)
+			return true
+		case .GameActionHide:
+			app.dynamic_panel_visible = !app.dynamic_panel_visible
+			app.dirty = true
+			return true
+		case .GameUnitType:
+			app_unit_type_click(app, i32(h.a))
+			return true
+		case .GameUnitScrollUp:
+			if app.game.unit_list_scroll > 0 { app.game.unit_list_scroll -= 1 }
+			app.dirty = true
+			return true
+		case .GameUnitScrollDown:
+			app.game.unit_list_scroll += 1
+			app.dirty = true
 			return true
 		case .DesignTerrain:
 			if app.game.has_rt && len(app.game.rt.st.terrain.rows) > 0 {
@@ -2657,12 +3211,12 @@ app_handle_click :: proc(app: ^UI_App, x, y: int, button: u8) -> bool {
 			app.dirty = true
 			return true
 		case .GameMap:
-			app_game_map_click(app, x, y)
+			app_game_map_click(app, x, y, button)
 			return true
 		}
 	}
 	// Menu close on any other click.
-	if app.menu_open >= 0 { app.menu_open = -1; app.dirty = true; return true }
+	if app.menu_open >= 0 { app.menu_open = -1; app.menu_submenu_open = -1; app.dirty = true; return true }
 	// Clicking empty setup area commits world-field edits and clears search focus.
 	if app.screen == .Setup && setup_world_field_for_focus(app.text_focus) >= 0 {
 		app_setup_world_commit_focus(app)
@@ -3115,6 +3669,74 @@ app_design_apply_cell :: proc(app: ^UI_App, tx, ty: i32) {
 	app.dirty = true
 }
 
+app_design_apply_alt_cell :: proc(app: ^UI_App, tx, ty: i32) {
+	g := &app.game
+	if !g.has_rt { return }
+	x := tx; y := ty
+	radius := i32(g.design_radius)
+	ti := clamp(g.design_terrain, 0, max(0, len(g.rt.st.terrain.rows) - 1))
+	app_design_snapshot(app)
+	derr := ""
+	label := ""
+	switch g.design_tool {
+	case .Terrain:
+		if len(g.rt.st.terrain.rows) > 0 {
+			derr = engine.design_paint_cell(&g.rt.st, x, y, radius, 0)
+			label = fmt.tprintf("Erased terrain at %d,%d", tx, ty)
+		}
+	case .BorderAdd, .BorderRemove:
+		mode: i32 = 0 if g.design_tool == .BorderAdd else 1
+		derr = engine.design_paint_border(&g.rt.st, x, y, i32(g.design_dir), ti, mode)
+		label = fmt.tprintf("Inverted border edit at %d,%d", tx, ty)
+	case .ConnectionAdd, .ConnectionRemove:
+		mode: i32 = 0 if g.design_tool == .ConnectionAdd else 1
+		derr = engine.design_paint_connection(&g.rt.st, x, y, i32(g.design_dir), ti, mode)
+		label = fmt.tprintf("Inverted connection edit at %d,%d", tx, ty)
+	case .Coating:
+		derr = engine.design_paint_coating(&g.rt.st, x, y, radius, ti, 0)
+		label = fmt.tprintf("Erased coating at %d,%d", tx, ty)
+	case .People:
+		derr = engine.design_paint_people(&g.rt.st, x, y, radius, -1, true)
+		label = fmt.tprintf("Erased people at %d,%d", tx, ty)
+	case .Control:
+		derr = engine.design_paint_control(&g.rt.st, x, y, radius, -1, true)
+		label = fmt.tprintf("Erased control at %d,%d", tx, ty)
+	case .Feature:
+		derr = engine.design_paint_feature(&g.rt.st, x, y, radius, 0)
+		label = fmt.tprintf("Erased feature at %d,%d", tx, ty)
+	case .ElevationSet, .ElevationAdd:
+		derr = engine.design_paint_elevation(&g.rt.st, x, y, radius, 0, 0, 0)
+		label = fmt.tprintf("Cleared elevation at %d,%d", tx, ty)
+	case .Temperature:
+		derr = engine.design_paint_temperature(&g.rt.st, x, y, radius, 0)
+		label = fmt.tprintf("Cleared temperature at %d,%d", tx, ty)
+	case .Material:
+		if len(g.rt.st.materials.rows) > 0 {
+			mi := clamp(g.design_material, 0, len(g.rt.st.materials.rows) - 1)
+			derr = engine.design_paint_material(&g.rt.st, x, y, radius, mi, 0)
+			label = fmt.tprintf("Cleared material at %d,%d", tx, ty)
+		}
+	case .Clouds:
+		derr = engine.design_paint_clouds(&g.rt.st, x, y, radius, 0, 0, 0)
+		label = fmt.tprintf("Cleared clouds at %d,%d", tx, ty)
+	case .Winds:
+		derr = engine.design_paint_winds(&g.rt.st, x, y, radius, 0, 0)
+		label = fmt.tprintf("Cleared winds at %d,%d", tx, ty)
+	case .View:
+		side_id := g.design_side
+		if side_id <= 0 { side_id = g.viewer_side }
+		derr = engine.design_paint_view(&g.rt.st, side_id, x, y, radius, 0, 1)
+		label = fmt.tprintf("Cleared side view at %d,%d", tx, ty)
+	case .PlaceUnit, .TeleportUnit:
+		app_design_apply_cell(app, tx, ty)
+		return
+	}
+	if derr != "" { app_set_status(app, derr) }
+	else if len(label) > 0 { app_set_status(app, label) }
+	_ = app_game_refresh(app)
+	app.dirty = true
+}
+
 app_open_confirm :: proc(app: ^UI_App, title, message, cmd: string, text: string = "") {
 	app_open_dialog(app, .Confirm, title, message, "", cmd)
 	if len(text) > 0 { app.confirm_text = strings.clone(text) }
@@ -3260,7 +3882,371 @@ app_confirm_execute :: proc(app: ^UI_App, cmd: string, text: string) {
 	}
 }
 
-app_game_map_click :: proc(app: ^UI_App, px, py: int) {
+app_top_hot_at :: proc(app: ^UI_App, x, y: int) -> (Hot_Region, bool) {
+	for i := len(app.hots) - 1; i >= 0; i -= 1 {
+		h := app.hots[i]
+		if rect_contains(h.rect, x, y) { return h, true }
+	}
+	return {}, false
+}
+
+app_map_hovered :: proc(app: ^UI_App) -> bool {
+	if app.screen != .Game || app.dialog != .None || app.menu_open >= 0 { return false }
+	h, ok := app_top_hot_at(app, app.hover_x, app.hover_y)
+	return ok && h.kind == .GameMap
+}
+
+app_offer_available_kind :: proc(app: ^UI_App, kind: i32) -> bool {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return false }
+	if !g.offers_valid { app_refresh_offers(app) }
+	for &o in g.action_offers {
+		if o.kind == kind { return o.available }
+	}
+	return false
+}
+
+app_order_available_for_selection :: proc(app: ^UI_App, name: string) -> bool {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return false }
+	if app.net.connected { return true }
+	choices := engine.runtime_ui_order_choices(&g.rt, g.viewer_side, g.selected_unit)
+	defer delete(choices)
+	for c in choices {
+		if c.name == name { return c.available }
+	}
+	return false
+}
+
+app_game_control_enabled :: proc(app: ^UI_App, action: Game_Control_Action) -> bool {
+	g := &app.game
+	if !g.has_rt { return false }
+	switch action {
+	case .ModeToggle, .ZoomIn, .ZoomOut, .Iso, .Grid, .Recenter:
+		return true
+	case .Build:
+		return app_offer_available_kind(app, i32(engine.Action_Index.Produce))
+	case .Research:
+		return true
+	case .Return: return app_order_available_for_selection(app, "return")
+	case .Sleep: return app_order_available_for_selection(app, "sleep")
+	case .Wake: return app_order_available_for_selection(app, "wake")
+	case .Reserve: return app_order_available_for_selection(app, "reserve")
+	case .Delay: return app_order_available_for_selection(app, "delay")
+	case .AttackMode:
+		return g.selected_unit > 0
+	}
+	return false
+}
+
+app_game_control_click :: proc(app: ^UI_App, action: Game_Control_Action, enabled: bool) {
+	g := &app.game
+	if !g.has_rt { return }
+	if !enabled {
+		#partial switch action {
+		case .Build: app_set_status(app, "Build unavailable: select a unit that can produce")
+		case .Return, .Sleep, .Wake, .Reserve, .Delay:
+			app_set_status(app, "Order unavailable for the selected unit")
+		case .AttackMode: app_set_status(app, "Select a unit first")
+		case: app_set_status(app, "Control unavailable")
+		}
+		return
+	}
+	switch action {
+	case .ModeToggle: app_toggle_move_mode(app)
+	case .ZoomIn: _ = app_handle_menu_action(app, .ZoomIn)
+	case .ZoomOut: _ = app_handle_menu_action(app, .ZoomOut)
+	case .Iso: _ = app_handle_menu_action(app, .Isometric)
+	case .Grid: _ = app_handle_menu_action(app, .Grid)
+	case .Recenter: _ = app_handle_menu_action(app, .Recenter)
+	case .Build: _ = app_handle_menu_action(app, .Produce)
+	case .Research: _ = app_handle_menu_action(app, .Research)
+	case .Return: _ = app_handle_menu_action(app, .Return)
+	case .Sleep: _ = app_handle_menu_action(app, .Sleep)
+	case .Wake: _ = app_handle_menu_action(app, .Wake)
+	case .Reserve: _ = app_handle_menu_action(app, .Reserve)
+	case .Delay: _ = app_handle_menu_action(app, .Delay)
+	case .AttackMode: _ = app_handle_menu_action(app, .AttackMode)
+	}
+	app.dirty = true
+}
+
+
+app_dyn_order_name :: proc(ord: Game_Dyn_Order) -> string {
+	switch ord {
+	case .Return: return "return"
+	case .Wake: return "wake"
+	case .Sleep: return "sleep"
+	case .Reserve: return "reserve"
+	case .Idle: return "idle"
+	case .Delay: return "delay"
+	case .Auto: return "auto"
+	case .ClearPlan: return "clear-plan"
+	case .Embark: return "embark"
+	case .Disembark: return "disembark"
+	case .Replan: return "replan"
+	}
+	return ""
+}
+
+app_dyn_order_action :: proc(app: ^UI_App, ord: Game_Dyn_Order) {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return }
+	name := app_dyn_order_name(ord)
+	if len(name) == 0 { return }
+	if app.net.connected && app.net.started {
+		_ = app_net_command(app, fmt.tprintf("(%d %d %s)", app.net.assigned_side, g.selected_unit, name))
+		return
+	}
+	res := engine.runtime_ui_execute_unit_order(&g.rt, g.viewer_side, g.selected_unit, name)
+	app_finish_engine_result(app, &res, fmt.tprintf("ok %s", name))
+}
+
+app_start_offer_and_choose_value :: proc(app: ^UI_App, kind: i32, value: i32) -> bool {
+	if !app_start_offer_action(app, kind) { return false }
+	if app.pending_active && app.pending_kind == kind &&
+		app.pending_slot == 0 && len(app.pending_argtypes) > 0 && app.pending_argtypes[0] == 'u' {
+		_ = app_choose_arg_value(app, value)
+	}
+	return true
+}
+
+app_unit_type_click :: proc(app: ^UI_App, utype: i32) {
+	g := &app.game
+	if !g.has_rt { return }
+	g.selected_unit_type = utype
+	if app.pending_active && app.pending_kind > 0 &&
+		app.pending_slot >= 0 && app.pending_slot < len(app.pending_argtypes) &&
+		app.pending_argtypes[app.pending_slot] == 'u' {
+		if app_choose_arg_value(app, utype) { return }
+	}
+	if g.selected_unit > 0 {
+		kinds := [4]engine.Action_Index{.Change_Type, .Develop, .Create_At, .Create_In}
+		for kind in kinds {
+			if !app_offer_available_kind(app, i32(kind)) { continue }
+			base := engine.Action_State{kind = i32(kind)}
+			engine.runtime_ui_init_action_defaults(&g.rt, g.viewer_side, g.selected_unit, &base)
+			choices := engine.runtime_ui_action_arg_choices(&g.rt, g.viewer_side,
+				g.selected_unit, i32(kind), 0, base)
+			legal := false
+			for c in choices {
+				if c.value == utype && c.legal { legal = true; break }
+			}
+			delete(choices)
+			if !legal { continue }
+			if app_start_offer_action(app, i32(kind)) && app.pending_active && app.pending_kind == i32(kind) {
+				_ = app_choose_arg_value(app, utype)
+			}
+			app.dirty = true
+			return
+		}
+	}
+	name := fmt.tprintf("#%d", utype)
+	if int(utype) >= 0 && int(utype) < len(g.rt.st.units_def.rows) {
+		name = g.rt.st.units_def.rows[utype].name
+	}
+	app_set_status(app, fmt.tprintf("Selected unit type: %s", name))
+	app.dirty = true
+}
+
+app_dyn_action_click :: proc(app: ^UI_App, dyn: Game_Dyn_Action, b, c: int) {
+	g := &app.game
+	if !g.has_rt { return }
+	switch dyn {
+	case .Order:
+		app_dyn_order_action(app, Game_Dyn_Order(b))
+	case .ResearchTopic:
+		res := engine.runtime_ui_set_research_topic(&g.rt, g.viewer_side, i32(b))
+		app_finish_engine_result(app, &res, "Research topic updated")
+	case .AutoResearch:
+		res := engine.runtime_ui_toggle_auto_research(&g.rt, g.viewer_side)
+		app_finish_engine_result(app, &res, "Auto research toggled")
+	case .ArgAction:
+		_ = app_start_offer_and_choose_value(app, i32(c), i32(b))
+	}
+	app.dirty = true
+}
+
+app_minimap_click :: proc(app: ^UI_App, px, py: int, mm: Rect) {
+	tx, ty, ok := game_minimap_cell_at(app, mm, px, py)
+	if !ok { return }
+	g := &app.game
+	lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+	app_map_center_on(app, lr, f32(tx), f32(ty))
+	app_map_clamp(app, lr)
+	app_set_status(app, fmt.tprintf("Centered map on %d,%d", tx, ty))
+	app.dirty = true
+}
+
+app_game_autoscroll :: proc(app: ^UI_App) {
+	g := &app.game
+	if !g.has_rt || !g.proj_valid || !app_map_hovered(app) { return }
+	if app.mouse_down || app.drag_pan { return }
+	lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+	if !rect_contains(lr, app.hover_x, app.hover_y) { return }
+	edge :: 14
+	step :: 10
+	dx: int = 0
+	dy: int = 0
+	if app.hover_x - lr.x < edge { dx = -step } else if lr.x + lr.w - app.hover_x < edge { dx = step }
+	if app.hover_y - lr.y < edge { dy = step } else if lr.y + lr.h - app.hover_y < edge { dy = -step }
+	if dx != 0 || dy != 0 {
+		map_view_pan(&g.mapview, dx, dy)
+		app_map_clamp(app, lr)
+		app.dirty = true
+	}
+}
+
+ui_app_cursor_kind :: proc(app: ^UI_App) -> UI_Cursor_Kind {
+	if app.dialog != .None {
+		if app.text_focus == .DialogInput { return .Text }
+		return .Default
+	}
+	if app.text_focus != .None { return .Text }
+	if app.drag_pan { return .Move }
+	h, ok := app_top_hot_at(app, app.hover_x, app.hover_y)
+	if !ok { return .Default }
+	if h.kind == .GameMap {
+		g := &app.game
+		if g.has_rt && g.proj_valid && g.selected_unit > 0 {
+			lr := app_game_map_rect(app, app.canvas_w, app.canvas_h)
+			tx, ty, cell_ok := app_map_tile_at(app, lr, app.hover_x, app.hover_y)
+			if cell_ok {
+				for &e in g.proj.unit_views {
+					if e.x == tx && e.y == ty && e.siden != g.viewer_side {
+						return .Attack
+					}
+				}
+			}
+			if g.input_mode == .Move { return .Move }
+		}
+		return .Default
+	}
+	if h.kind != .None { return .Hand }
+	return .Default
+}
+
+app_unit_is_own :: proc(app: ^UI_App, uid: i32) -> bool {
+	if uid <= 0 { return false }
+	if app.net.connected {
+		if app.net.assigned_side <= 0 { return false }
+		q := app_projection_query_unit(app, uid)
+		return q.found && q.side_id == app.net.assigned_side
+	}
+	g := &app.game
+	if !g.has_rt { return false }
+	q := engine.runtime_query_unit_for_side(&g.rt, g.viewer_side, uid)
+	return q.found && q.side_id == g.viewer_side
+}
+
+app_select_own_from_stack :: proc(app: ^UI_App, stack: []i32) -> bool {
+	g := &app.game
+	own := make([dynamic]i32)
+	defer delete(own)
+	for uid in stack {
+		if app_unit_is_own(app, uid) { append(&own, uid) }
+	}
+	if len(own) == 0 { return false }
+	chosen := own[0]
+	if len(own) > 1 {
+		for id, i in own {
+			if id == g.selected_unit {
+				chosen = own[(i + 1) % len(own)]
+				break
+			}
+		}
+	}
+	return app_select_unit(app, chosen)
+}
+
+app_clicked_cell_has_own :: proc(app: ^UI_App, stack: []i32) -> bool {
+	for uid in stack {
+		if app_unit_is_own(app, uid) { return true }
+	}
+	return false
+}
+
+// Resolve a map click against engine-offered target actions before falling
+// back to a normal move. Attack/capture use visible enemy unit targets; right-
+// clicking an own transport tries Enter before Move.
+app_try_clicked_unit_targets :: proc(app: ^UI_App, tx, ty: i32, stack: []i32) -> bool {
+	g := &app.game
+	if !g.has_rt || g.selected_unit <= 0 { return false }
+	side := g.viewer_side
+	kinds := [2]engine.Action_Index{.Attack, .Capture}
+	for kind in kinds {
+		for uid in stack {
+			if app_unit_is_own(app, uid) { continue }
+			target, found := engine.runtime_ui_resolve_target(&g.rt, side,
+				g.selected_unit, i32(kind), tx, ty, uid)
+			if !found { continue }
+			res := engine.runtime_ui_execute_target_action(&g.rt, side,
+				g.selected_unit, i32(kind), target.unit_id, target.x, target.y)
+			if len(res.display_line) > 0 {
+				app_set_status(app, res.display_line)
+			} else {
+				name := "action"
+				if int(kind) < len(gdl.ACTION_DEFS) { name = gdl.ACTION_DEFS[int(kind)].name }
+				app_set_status(app, fmt.tprintf("%s %s", res.status == .Accepted ? "ok" : "reject", name))
+			}
+			engine.net_command_result_destroy(&res)
+			app_cancel_targeting(app)
+			_ = app_game_refresh(app)
+			app_check_game_over(app)
+			app.dirty = true
+			return true
+		}
+	}
+	for uid in stack {
+		if uid == g.selected_unit || !app_unit_is_own(app, uid) { continue }
+		target, found := engine.runtime_ui_resolve_target(&g.rt, side,
+			g.selected_unit, i32(engine.Action_Index.Enter), tx, ty, uid)
+		if !found { continue }
+		res := engine.runtime_ui_execute_target_action(&g.rt, side,
+			g.selected_unit, i32(engine.Action_Index.Enter), target.unit_id, target.x, target.y)
+		if len(res.display_line) > 0 {
+			app_set_status(app, res.display_line)
+		} else {
+			app_set_status(app, fmt.tprintf("%s enter", res.status == .Accepted ? "ok" : "reject"))
+		}
+		engine.net_command_result_destroy(&res)
+		app_cancel_targeting(app)
+		_ = app_game_refresh(app)
+		app_check_game_over(app)
+		app.dirty = true
+		return true
+	}
+	return false
+}
+
+app_click_move_selected :: proc(app: ^UI_App, tx, ty: i32) {
+	g := &app.game
+	res := engine.runtime_ui_execute_target_action(&g.rt, g.viewer_side,
+		g.selected_unit, i32(engine.Action_Index.Move), 0, tx, ty)
+	if len(res.display_line) > 0 {
+		app_set_status(app, res.display_line)
+	} else {
+		app_set_status(app, fmt.tprintf("%s move", res.status == .Accepted ? "ok" : "reject"))
+	}
+	engine.net_command_result_destroy(&res)
+	_ = app_game_refresh(app)
+	app_check_game_over(app)
+	app.dirty = true
+}
+
+app_click_cell_report :: proc(app: ^UI_App, tx, ty: i32) {
+	g := &app.game
+	if !g.has_rt || !g.proj_valid { return }
+	info := engine.runtime_ui_cell_info(&g.rt, &g.proj, tx, ty)
+	if info.in_area {
+		app_set_status(app, fmt.tprintf("Cell %d,%d: %s", tx, ty, info.terrain_name))
+	} else {
+		app_set_status(app, fmt.tprintf("Cell %d,%d is outside the area", tx, ty))
+	}
+	app.dirty = true
+}
+
+app_game_map_click :: proc(app: ^UI_App, px, py: int, button: u8 = 1) {
 	g := &app.game
 	if !g.has_rt || !g.proj_valid { return }
 	if engine.runtime_turn_loop_active(&g.rt) {
@@ -3272,7 +4258,7 @@ app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 	if !ok { return }
 	g.last_x = tx; g.last_y = ty
 	if app.net.connected && app.net.started {
-		_ = app_net_game_click(app, tx, ty)
+		_ = app_net_game_click(app, tx, ty, button)
 		return
 	}
 	if app.pending_active && app.pending_cell_slot >= 0 {
@@ -3302,9 +4288,11 @@ app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 		app.dirty = true
 		return
 	}
-	// Design mode applies the selected M14 authoring tool/parameters.
+	// Design mode applies the selected M14 authoring tool/parameters. Right-click
+	// invokes the inverse/erase variant for drag painting parity.
 	if g.design_mode {
-		app_design_apply_cell(app, tx, ty)
+		if button == 3 { app_design_apply_alt_cell(app, tx, ty) }
+		else { app_design_apply_cell(app, tx, ty) }
 		return
 	}
 	if !engine.runtime_ui_cell_info(&g.rt, &g.proj, tx, ty).visible {
@@ -3341,33 +4329,41 @@ app_game_map_click :: proc(app: ^UI_App, px, py: int) {
 		app.dirty = true
 		return
 	}
-	if len(stack) > 0 {
-		chosen := stack[0]
-		if len(stack) > 1 {
-			for id, i in stack {
-				if id == g.selected_unit {
-					chosen = stack[(i + 1) % len(stack)]
-					break
-				}
-			}
+	has_own := app_clicked_cell_has_own(app, stack)
+	// With a selected own unit, clicking a visible transport/other own unit that
+	// has a legal engine Enter target prefers that structured action over merely
+	// selecting the clicked stack (classic transport mouse behavior).
+	if button != 3 && has_own && g.selected_unit > 0 {
+		for uid in stack {
+			if uid == g.selected_unit || !app_unit_is_own(app, uid) { continue }
+			if app_try_clicked_unit_targets(app, tx, ty, stack) { return }
+			break
 		}
-		if app_select_unit(app, chosen) { return }
 	}
-	if g.selected_unit > 0 {
-		res := engine.runtime_ui_execute_target_action(&g.rt, g.viewer_side,
-			g.selected_unit, i32(engine.Action_Index.Move), 0, tx, ty)
-		if len(res.display_line) > 0 {
-			app_set_status(app, res.display_line)
-		} else {
-			app_set_status(app, fmt.tprintf("%s move", res.status == .Accepted ? "ok" : "reject"))
-		}
-		engine.net_command_result_destroy(&res)
-		_ = app_game_refresh(app)
-		app_check_game_over(app)
-		app.dirty = true
-	} else {
-		app_set_status(app, fmt.tprintf("Cell %d,%d selected (no unit)", tx, ty))
+	// Clicking your own unit (including repeated clicks on a stack) selects or
+	// cycles it. Survey-mode right-click on an own cell still acts as a target.
+	if button != 3 && has_own {
+		if app_select_own_from_stack(app, stack) { return }
 	}
+	if g.input_mode == .Survey && button == 1 && !has_own {
+		if g.selected_unit > 0 { app_cancel_targeting(app) }
+		g.selected_unit = -1
+		app_click_cell_report(app, tx, ty)
+		return
+	}
+	if g.selected_unit > 0 && (g.input_mode == .Move || button == 3) {
+		if app_try_clicked_unit_targets(app, tx, ty, stack) { return }
+		app_click_move_selected(app, tx, ty)
+		return
+	}
+	if button == 3 && has_own {
+		if app_select_own_from_stack(app, stack) { return }
+	}
+	if len(stack) > 0 && g.selected_unit <= 0 {
+		app_click_cell_report(app, tx, ty)
+		return
+	}
+	app_click_cell_report(app, tx, ty)
 }
 
 // ---- Draw dispatch ----
@@ -3386,14 +4382,35 @@ ui_app_draw :: proc(app: ^UI_App, fb: ^Framebuffer) {
 	if app.dialog != .None {
 		app_dialog_draw(app, &c)
 	}
-	app.hover_x = app.hover_x
+	// Generic mouseover description/tooltip for dialogs, menus and setup. The
+	// game scene draws its own cell/control tooltip above.
+	show_generic_tip := app.screen == .Setup || app.dialog != .None || app.menu_open >= 0
+	if show_generic_tip {
+		tip := ""
+		for i := len(app.hots) - 1; i >= 0; i -= 1 {
+			h := app.hots[i]
+			if !rect_contains(h.rect, app.hover_x, app.hover_y) { continue }
+			if h.kind == .DialogPanel || h.kind == .None || len(h.label) == 0 { continue }
+			tip = h.label
+			if h.kind == .MenuItem && h.b == 0 { tip = fmt.tprintf("%s (disabled)", h.label) }
+			break
+		}
+		if len(tip) > 0 {
+			tw := min(c.fb.width - 8, max(80, text_width(tip, 1.0) + 16))
+			tx := clamp(app.hover_x + 12, 2, max(2, c.fb.width - tw - 2))
+			ty := clamp(app.hover_y + 18, 2, max(2, c.fb.height - 20))
+			tr := Rect{x = tx, y = ty, w = tw, h = 18}
+			theme_panel(&c, tr, Theme_Color{20, 30, 46, 240})
+			theme_text_clipped(&c, tr, tr.x + 6, tr.y + 5, tip, T_TEXT, 1.0)
+		}
+	}
 	app.render_frames += 1
 	app.dirty = false
 }
 
 app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
-	// Dim background then modal centered and clipped to canvas.
-	canvas_fill_rect(c, 0, 0, c.fb.width, c.fb.height, 4, 8, 14, 150)
+	// Modal dialogs dim the scene; the design palette is non-modal and docked
+	// at the right edge so the map remains clickable for drag painting.
 	w := min(560, c.fb.width - 40)
 	h_plan := 0
 	if app.dialog == .Plan { h_plan = 30 + 30 * len(gdl.PLAN_DEFS) + 72 }
@@ -3401,18 +4418,28 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	if app.dialog == .Scores || app.dialog == .Research || app.dialog == .ResearchReport { h = 260 }
 	if app.dialog == .ActionArgs { h = min(c.fb.height - 20, 360) }
 	if app.dialog == .Open || app.dialog == .SaveAs { h = min(c.fb.height - 20, 320) }
-	if app.dialog == .Preferences { h = 270 }
+	if app.dialog == .Preferences { h = min(c.fb.height - 20, 420) }
 	if app.dialog == .SideControls || app.dialog == .Agreements || app.dialog == .StandingOrders {
 		h = min(c.fb.height - 20, 360)
 	}
-	if app.dialog == .Design { h = min(c.fb.height - 20, 460) }
+	if app.dialog == .Design { h = min(c.fb.height - 20, 500) }
+	if app.dialog == .Help { h = min(c.fb.height - 20, 290) }
 	if app.dialog == .Confirm { h = 200 }
 	if app.dialog == .NetLobby { h = min(c.fb.height - 20, 420) }
 	x := (c.fb.width - w) / 2
 	y := (c.fb.height - h) / 2
+	if app.dialog == .Design {
+		w = min(460, c.fb.width - 40)
+		x = c.fb.width - w - 8
+		y = 30
+	}
 	panel := Rect{x = x, y = y, w = w, h = h}
 	canvas_push_clip(c, Rect{x = 0, y = 0, w = c.fb.width, h = c.fb.height})
+	if app.dialog != .Design {
+		canvas_fill_rect(c, 0, 0, c.fb.width, c.fb.height, 4, 8, 14, 150)
+	}
 	theme_panel(c, panel)
+	app_list_add_hot(app, panel, .DialogPanel, 0, 0, "")
 	title := app.dialog_title
 	if len(title) == 0 {
 		#partial switch app.dialog {
@@ -3454,6 +4481,9 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	}
 	if app.dialog == .Confirm { msg_limit = y + 80 }
 	if app.dialog == .NetLobby { msg_limit = y + 56 }
+	if app.dialog == .Help { msg_limit = y + h - 74 }
+	if app.dialog == .GameOver { msg_limit = y + h - 66 }
+	if app.dialog == .Research { msg_limit = y + 96 }
 	// Parse lines/newlines manually.
 	start := 0
 	for i := 0; i <= len(message) && ly < msg_limit; i += 1 {
@@ -3584,7 +4614,9 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			r := Rect{x = x + 14, y = cy, w = w - 28, h = 13}
 			hot := rect_contains(r, app.hover_x, app.hover_y)
 			if hot { theme_fill(c, r, T_HOVER) }
-			theme_text_clipped(c, r, r.x + 4, r.y + 2, app.file_entries[fi], T_TEXT, 1.0)
+			disp := app_file_entry_display(app.file_entries[fi])
+			label := fmt.tprintf("[DIR] %s", disp) if strings.has_suffix(app.file_entries[fi], "/") else disp
+			theme_text_clipped(c, r, r.x + 4, r.y + 2, label, T_TEXT, 1.0)
 			app_list_add_hot(app, r, .FileEntry, fi, 0, app.file_entries[fi])
 			cy += 14
 		}
@@ -3611,6 +4643,29 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			theme_button(c, r, p.label, rect_contains(r, app.hover_x, app.hover_y), false, false)
 			app_list_add_hot(app, r, p.kind, 0, 0, p.label)
 			py += 26
+		}
+		// Clickable persistent map-view toggles.
+		mp := [10]struct{kind: Hot_Kind, label: string, val: bool}{
+			{.PrefGrid, "Map Grid", app.game.options.grid},
+			{.PrefCoordinates, "Coordinates", app.game.options.coordinates},
+			{.PrefCoverage, "Coverage", app.game.options.coverage},
+			{.PrefElevations, "Elevations", app.game.options.elevations},
+			{.PrefLighting, "Day/Night", app.game.options.lighting},
+			{.PrefPeople, "People", app.game.options.people},
+			{.PrefControl, "Control", app.game.options.control},
+			{.PrefTemperature, "Temperature", app.game.options.temperature},
+			{.PrefWinds, "Winds", app.game.options.winds},
+			{.PrefClouds, "Clouds", app.game.options.clouds},
+		}
+		mx := [2]int{x + 20, x + w / 2 + 4}
+		my := y + 234
+		for item, i in mp {
+			col := i % 2
+			row := i / 2
+			r := Rect{x = mx[col], y = my + row * 21, w = w / 2 - 24, h = 18}
+			lbl := fmt.tprintf("[%s] %s", "x" if item.val else " ", item.label)
+			theme_button(c, r, lbl, rect_contains(r, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, r, item.kind, 0, 0, item.label)
 		}
 	}
 	if app.dialog == .Design {
@@ -3650,12 +4705,12 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			{.UnitRename, "Rename Unit..."}, {.UnitResupply, "Resupply Unit"},
 			{.Teleport, "Teleport Tool"},
 		}
-		ay := y + h - 176
+		ay := y + h - 158
 		ai := 0
 		for a in actions {
-			col := ai % 4
-			row := ai / 4
-			r := Rect{x = x + 14 + col * 132, y = ay + row * 25, w = 128, h = 21}
+			col := ai % 3
+			row := ai / 3
+			r := Rect{x = x + 14 + col * 144, y = ay + row * 24, w = 140, h = 20}
 			theme_button(c, r, a.label, rect_contains(r, app.hover_x, app.hover_y), false, false)
 			app_list_add_hot(app, r, .DesignAction, int(a.act), 0, a.label)
 			ai += 1
@@ -3692,6 +4747,85 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		theme_text_clipped(c, Rect{x = x + 14, y = y + h - 58, w = w - 28, h = 14},
 			x + 14, y + h - 58, conn_line, T_TEXT_DIM, 1.0)
 	}
+	if app.dialog == .Research {
+		if app.game.has_rt {
+			choices := engine.runtime_ui_research_choices(&app.game.rt, app.game.viewer_side)
+			defer delete(choices)
+			theme_text_clipped(c, Rect{x = x + 14, y = y + 98, w = w - 28, h = 14},
+				x + 14, y + 98, "RESEARCH TOPICS (click to select)", T_ACCENT, 1.0)
+			index := 0
+			for ch in choices {
+				if !ch.legal { continue }
+				if ch.value < 0 { continue }
+				if index >= 8 { break }
+				col := index % 2
+				row := index / 2
+				label := fmt.tprintf("Topic %d", ch.value)
+				if int(ch.value) < len(app.game.rt.st.advances.rows) {
+					label = app.game.rt.st.advances.rows[ch.value].name
+				}
+				r := Rect{x = x + 16 + col * ((w - 32) / 2), y = y + 114 + row * 16, w = (w - 36) / 2, h = 14}
+				if rect_contains(r, app.hover_x, app.hover_y) { theme_fill(c, r, T_HOVER) }
+				theme_text_clipped(c, r, r.x + 4, r.y + 2, label, T_TEXT, 1.0)
+				app_list_add_hot(app, r, .ResearchTopicChoice, int(ch.value), 0, fmt.tprintf("Research: %s", label))
+				index += 1
+			}
+			if index == 0 {
+				theme_text_clipped(c, Rect{x = x + 14, y = y + 114, w = w - 28, h = 14},
+					x + 14, y + 114, "(no legal research topics)", T_TEXT_DIM, 1.0)
+			}
+		}
+		rb := Rect{x = x + 14, y = y + h - 32, w = 96, h = 22}
+		theme_button(c, rb, "Research...", rect_contains(rb, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, rb, .ResearchChoose, 0, 0, "Choose a research topic")
+		rest_r := Rect{x = x + 116, y = y + h - 32, w = 72, h = 22}
+		theme_button(c, rest_r, "Rest", rect_contains(rest_r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, rest_r, .ResearchRest, 0, 0, "Rest (no research topic)")
+	}
+	if app.dialog == .Help {
+		names := [5]string{"Quick", "Mouse", "Setup", "Design", "Keys"}
+		bx := x + 14
+		by := y + h - 62
+		for name, ti in names {
+			br := Rect{x = bx, y = by, w = 72, h = 20}
+			theme_button(c, br, name, rect_contains(br, app.hover_x, app.hover_y), app.help_topic == ti, false)
+			app_list_add_hot(app, br, .HelpTopic, ti, 0, fmt.tprintf("Help topic: %s", name))
+			bx += 76
+		}
+	}
+	if app.dialog == .GameOver {
+		btns := [3]struct{label: string, kind: Hot_Kind}{
+			{"New Game", .GameOverNew}, {"Setup", .GameOverSetup}, {"Quit", .GameOverQuit},
+		}
+		bx := x + 14
+		by := y + h - 62
+		for b in btns {
+			br := Rect{x = bx, y = by, w = 104, h = 21}
+			theme_button(c, br, b.label, rect_contains(br, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, br, b.kind, 0, 0, b.label)
+			bx += 110
+		}
+	}
+	if app.dialog == .ActionArgs && app.pending_kind == -2 {
+		r := Rect{x = x + 14, y = y + h - 32, w = 80, h = 22}
+		theme_button(c, r, "Rest", rect_contains(r, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, r, .DialogRest, 0, 0, "Rest (no research)")
+	}
+	if app.dialog == .Open || app.dialog == .SaveAs {
+		rows := max(1, (h - 56 - 72) / 14)
+		up := Rect{x = x + w - 42, y = y + 8, w = 30, h = 13}
+		theme_button(c, up, "^", rect_contains(up, app.hover_x, app.hover_y), false, app.file_scroll <= 0)
+		app_list_add_hot(app, up, .FileScrollUp, 0, 0, "Scroll files up")
+		dn := Rect{x = x + w - 42, y = y + 22, w = 30, h = 13}
+		theme_button(c, dn, "v", rect_contains(dn, app.hover_x, app.hover_y), false, app.file_scroll >= max(0, len(app.file_entries) - rows))
+		app_list_add_hot(app, dn, .FileScrollDown, 0, 0, "Scroll files down")
+		fup := Rect{x = x + 14, y = y + 8, w = 40, h = 14}
+		theme_button(c, fup, "Up", rect_contains(fup, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, fup, .FileUp, 0, 0, "Parent folder")
+		fref := Rect{x = x + 58, y = y + 8, w = 56, h = 14}
+		theme_button(c, fref, "Refresh", rect_contains(fref, app.hover_x, app.hover_y), false, false)
+		app_list_add_hot(app, fref, .FileRefresh, 0, 0, "Refresh file list")
+	}
 	if app.dialog == .ActionArgs && len(app.pending_choices) > 0 {
 		rows := max(1, (h - 60 - 40) / 14)
 		max_scroll := max(0, len(app.pending_choices) - rows)
@@ -3710,11 +4844,17 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			cy += 14
 		}
 		if len(app.pending_choices) > rows {
+			up := Rect{x = x + w - 42, y = y + 8, w = 30, h = 13}
+			theme_button(c, up, "^", rect_contains(up, app.hover_x, app.hover_y), false, app.pending_choice_scroll <= 0)
+			app_list_add_hot(app, up, .ChoiceScrollUp, 0, 0, "Scroll choices up")
+			dn := Rect{x = x + w - 42, y = y + 22, w = 30, h = 13}
+			theme_button(c, dn, "v", rect_contains(dn, app.hover_x, app.hover_y), false, app.pending_choice_scroll >= max_scroll)
+			app_list_add_hot(app, dn, .ChoiceScrollDown, 0, 0, "Scroll choices down")
 			hint := fmt.tprintf("%d-%d / %d (wheel)", app.pending_choice_scroll + 1,
 				min(app.pending_choice_scroll + rows, len(app.pending_choices)),
 				len(app.pending_choices))
-			theme_text_clipped(c, Rect{x = x + w - 190, y = y + 10, w = 150, h = 16},
-				x + w - 20 - text_width(hint, 1.0), y + 10, hint, T_TEXT_DIM, 1.0)
+			theme_text_clipped(c, Rect{x = x + w - 190, y = y + 30, w = 150, h = 16},
+				x + w - 20 - text_width(hint, 1.0), y + 30, hint, T_TEXT_DIM, 1.0)
 		}
 	}
 	if app.dialog == .CommandPrompt || app.dialog == .SaveAs || app.dialog == .Open || app.dialog == .Chat || app.dialog == .FindUnit || app.dialog == .SidePrompt ||
@@ -3723,10 +4863,24 @@ app_dialog_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		theme_fill(c, fr, Theme_Color{16, 22, 33, 255})
 		canvas_stroke_rect(c, fr.x, fr.y, fr.w, fr.h, 1, T_ACCENT[0], T_ACCENT[1], T_ACCENT[2], 255)
 		txt := app_text_string(app)
+		if app.text_select_all && len(txt) > 0 {
+			sel_w := min(text_width(txt, 1.2) + 4, fr.w - 14)
+			canvas_fill_rect(c, fr.x + 4, fr.y + 4, sel_w, fr.h - 8, T_SELECT[0], T_SELECT[1], T_SELECT[2], 255)
+		}
 		theme_text_clipped(c, fr, fr.x + 5, fr.y + 8, txt, T_TEXT, 1.2)
 		// Blinking-free caret marker.
 		cx0 := fr.x + 6 + text_width(txt, 1.2)
 		canvas_fill_rect(c, min(cx0, fr.x + fr.w - 2), fr.y + 5, 1, fr.h - 10, T_ACCENT[0], T_ACCENT[1], T_ACCENT[2], 255)
+		app_list_add_hot(app, fr, .DialogInput, 0, 0, "Click to focus text input (double-click selects)")
+		if app.dialog == .ActionArgs && app.pending_active && app.text_focus == .DialogInput &&
+			len(app.pending_choices) == 0 {
+			minus_r := Rect{x = fr.x + fr.w - 58, y = fr.y + 2, w = 24, h = fr.h - 4}
+			plus_r := Rect{x = fr.x + fr.w - 30, y = fr.y + 2, w = 26, h = fr.h - 4}
+			theme_button(c, minus_r, "-", rect_contains(minus_r, app.hover_x, app.hover_y), false, false)
+			theme_button(c, plus_r, "+", rect_contains(plus_r, app.hover_x, app.hover_y), false, false)
+			app_list_add_hot(app, minus_r, .DialogStepDown, 0, 0, "Decrease value")
+			app_list_add_hot(app, plus_r, .DialogStepUp, 0, 0, "Increase value")
+		}
 	}
 	// Buttons.
 	close_r := Rect{x = x + w - 96, y = y + h - 32, w = 80, h = 22}

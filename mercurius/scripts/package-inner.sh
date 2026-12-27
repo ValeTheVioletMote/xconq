@@ -256,6 +256,22 @@ env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
   --eval $'select duel\nstart 12345\nselect-unit 1\nchoose-action move\ntarget-cell 10 8\nassert-status action-done\ndump\n' \
   > /tmp/mercurius-packed-ui-structured.txt 2>&1
 grep -q 'action-done' /tmp/mercurius-packed-ui-structured.txt
+# P6 packaged pointer/menu/zoom/build smoke from a structured fixture save.
+packed_econ_dir=/tmp/mercurius-packed-econ
+rm -rf "$packed_econ_dir"
+mkdir -p "$packed_econ_dir"
+rm -f /tmp/mercurius-packed-pointer.txt
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli save-state \
+  --game "$src/mercurius/tests/fixtures/m7_economy.g" --seed 12345 \
+  --out "$packed_econ_dir/econ.mrcs" --save-root "$packed_econ_dir" >/dev/null
+env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
+  "$packed_extract/squashfs-root/AppRun" --cli ui-script --save-root "$packed_econ_dir" \
+  --eval $'mouse-hot setupopen\nmouse-hot fileentry econ.mrcs\nmouse-hot dialogconfirm\nmouse-hot menubar View\nmouse-hot menuitem Grid\nmouse-cell 3 3\nmouse-hot gamecontrol Zoom in\nmouse-hot gamecontrol Build/produce\nassert-dialog actionargs\ndump' \
+  > /tmp/mercurius-packed-pointer.txt 2>&1
+grep -q 'screen=game' /tmp/mercurius-packed-pointer.txt
+grep -q 'dialog=15' /tmp/mercurius-packed-pointer.txt
+grep -q 'Selected factory' /tmp/mercurius-packed-pointer.txt
 env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
   "$packed_extract/squashfs-root/AppRun" --cli audio-probe --cue laser \
   | grep -q '^audio cue=laser samples=[1-9][0-9]* rate=22050 ok=true$'

@@ -35,6 +35,7 @@ Event :: struct {
 	dx, dy:    int,
 	wheel_y:   int,
 	button:    u8, // 1=left, 2=middle, 3=right
+	clicks:    u8, // 1=single, 2=double, etc.
 	key:       Key_Code,
 	ctrl:      bool,
 	shift:     bool,
@@ -96,7 +97,19 @@ ui_event_text :: proc(text: string) -> Event {
 }
 
 ui_event_click :: proc(x, y: int, button: u8 = 1) -> Event {
-	return Event{kind = .Mouse_Down, x = x, y = y, button = button}
+	return Event{kind = .Mouse_Down, x = x, y = y, button = button, clicks = 1}
+}
+
+ui_event_mouse_down :: proc(x, y: int, button: u8 = 1, clicks: u8 = 1) -> Event {
+	return Event{kind = .Mouse_Down, x = x, y = y, button = button, clicks = clicks}
+}
+
+ui_event_mouse_up :: proc(x, y: int, button: u8 = 1) -> Event {
+	return Event{kind = .Mouse_Up, x = x, y = y, button = button}
+}
+
+ui_event_mouse_move :: proc(x, y: int) -> Event {
+	return Event{kind = .Mouse_Move, x = x, y = y}
 }
 
 ui_event_wheel :: proc(x, y, wheel_y: int) -> Event {

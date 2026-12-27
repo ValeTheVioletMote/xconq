@@ -18,7 +18,8 @@ the untouched historical `remaster`/Xconq `0.2.5` oracle. All oracle trees
 | M16 full corpus playthrough lane | `mercurius/scripts/m16_corpus.py` (via `m16-corpus.sh` or `test.sh`) | 77 modules: init MATCH all, 64 two-turn full-state MATCH, 13 classified oracle-save limitations; 32 `test/*.g`: 23 full-state MATCH, 1 documented reshape-OOB exception, 8 expected init errors |
 | M16 performance/memory/frame budgets | `mercurius/scripts/m16_perf_check.py` | pass (`ww2s-42` 0.54 s / 16.9 MiB; UI avg 7.85–9.16 ms; opal init 1.97 s) |
 | M17/P5 playable UI matrix, deterministic replay, audio decode, AI-active frames | `mercurius/scripts/playable-matrix.sh` + Odin `mercurius/ui` tests | pass (structured module/fixture flows, dual-run replay/snapshot identity, `audio-probe` classic AIFF/MACE assets, incremental AI frames/leak tracking) |
-| Packaged AppImage launch/headless/structured-UI/network/design/audio smoke + GLIBC floor | `mercurius/scripts/package-appimage.sh` | pass (Linux glibc 2.31 floor; final hash in `out/Xconq-mercurius.AppImage`) |
+| P6 mouse-driven GUI parity, pointer hit matrix, mouse-only replay/snapshots | `mercurius/scripts/p6-mouse-matrix.sh` + Odin `mercurius/ui` tests + P6 golden snapshots | pass (real pointer map/select/move/attack/drag, controls/minimap/dynamic panel/unit list/menus/submenus/dialogs/setup/design drag-paint, dual-run mouse-only module/fixture replay, pointer/panel/menu/help snapshots, pointer frame budget) |
+| Packaged AppImage launch/headless/structured/pointer UI/network/design/audio smoke + GLIBC floor | `mercurius/scripts/package-appimage.sh` | pass (Linux glibc 2.31 floor; final hash in `out/Xconq-mercurius.AppImage`) |
 
 ## Per-capability evidence
 
@@ -42,6 +43,7 @@ the untouched historical `remaster`/Xconq `0.2.5` oracle. All oracle trees
 | Playable network UI (P4) | `mercurius/ui/net_ui.odin` loopback host/join/lobby/chat/reconnect/shutdown and fog-filtered side snapshot/delta tests; shares server-authoritative engine command dispatch and projection renderer. |
 | Classic audio assets and optional playback (P5) | `mercurius/ui/audio_assets.odin` decodes the existing `sounds/*.aif` uncompressed AIFF and AIFC MACE 3:1 assets to mono S16/22050 Hz with mute/volume prefs; preview opens SDL audio only for interactive runs, and `audio-probe` exercises decode headlessly (including packed AppImage). |
 | P5 automated playable matrix | `mercurius/scripts/playable-matrix.sh` runs structured UI flows over `duel`, `fantasy`, `galaxy`, `ww2s-42`, combat/transport/economy/research/terrain/design/weather fixtures, deterministic dual-run replay, projection invariants, audio probe, and AI-active frame benchmark. |
+| P6 mouse-driven GUI parity | `mercurius/ui/m17_test.odin` pointer/hit-test/leak tests, `mercurius/scripts/p6-mouse-matrix.sh` dual-run mouse-only replay, P6 snapshot goldens (`p6_gold_*`), and packaged AppImage pointer/menu/zoom/build smoke cover map clicks/drag, control strip, minimap, dynamic actions/unit types/materials, menus/submenus/check/disabled states, setup/double-click/rename, file-browser navigation, dialogs/steppers/help/game-over, and non-modal design drag painting. |
 
 ## M16 corpus matrix summary
 
@@ -98,9 +100,9 @@ OK: M16 corpus parity lane passed
   all non-OOB fields match.
 - **Physical desktop manual UI sign-off:** headless dummy, real headless
   Wayland (OpenGL/GLES presentation), and Xvfb X11 software-framebuffer smoke
-  pass; real-desktop IME composition, fractional DPI/visual review, and manual
-  interaction sign-off remain manual release-gate checks (notes in
-  `M15-UI-REVIEW.md`).
+  pass; real-desktop IME composition, fractional DPI/visual review, hardware
+  cursor appearance, and manual pointer interaction sign-off remain manual
+  release-gate checks (notes in `M15-UI-REVIEW.md`).
 - **Windows packaging:** deferred by explicit earlier user decision; Odin
   sources avoid OS-excluding constructs and portability guard passes. Native
   Windows executable/package launch smoke remains an open follow-up.

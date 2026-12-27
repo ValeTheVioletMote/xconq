@@ -2473,6 +2473,92 @@ ui_script_draw :: proc(s: ^UI_Script_State) -> string {
 	return ""
 }
 
+ui_script_hot_kind :: proc(name: string) -> (ui.Hot_Kind, bool) {
+	switch name {
+	case "menubar": return .MenuBar, true
+	case "menuitem": return .MenuItem, true
+	case "menugiveunit": return .MenuGiveUnit, true
+	case "gamecontrol": return .GameControl, true
+	case "gamedynaction": return .GameDynAction, true
+	case "gameunittype": return .GameUnitType, true
+	case "gameunit-scroll-up": return .GameUnitScrollUp, true
+	case "gameunit-scroll-down": return .GameUnitScrollDown, true
+	case "gameaction": return .GameAction, true
+	case "actionpageprev": return .GameActionPagePrev, true
+	case "actionpagenext": return .GameActionPageNext, true
+	case "actionhide": return .GameActionHide, true
+	case "dialogclose": return .DialogClose, true
+	case "dialogconfirm": return .DialogConfirm, true
+	case "dialoginput": return .DialogInput, true
+	case "dialogstepup": return .DialogStepUp, true
+	case "dialogstepdown": return .DialogStepDown, true
+	case "dialogrest": return .DialogRest, true
+	case "actionchoice": return .ActionChoice, true
+	case "planchoice": return .PlanChoice, true
+	case "plantask": return .PlanTask, true
+	case "planstanding": return .PlanStanding, true
+	case "setupstart": return .SetupStart, true
+	case "setupmodule": return .SetupModule, true
+	case "setupvariant": return .SetupVariant, true
+	case "setupsearch": return .SetupSearch, true
+	case "setupopen": return .SetupOpen, true
+	case "setupprefs": return .SetupPrefs, true
+	case "setuphost": return .SetupHost, true
+	case "setupjoin": return .SetupJoin, true
+	case "setuphelp": return .SetupHelp, true
+	case "setupquit": return .SetupQuit, true
+	case "setuprename": return .SetupRename, true
+	case "setuprandomname": return .SetupRandomName, true
+	case "setupunfinished": return .SetupUnfinished, true
+	case "setupcategorynext": return .SetupCategoryNext, true
+	case "setupcategoryprev": return .SetupCategoryPrev, true
+	case "setupplayerrow": return .SetupPlayerRow, true
+	case "setupaddside": return .SetupAddSide, true
+	case "setupremoveside": return .SetupRemoveSide, true
+	case "helptopic": return .HelpTopic, true
+	case "researchchoose": return .ResearchChoose, true
+	case "researchrest": return .ResearchRest, true
+	case "researchtopicchoice": return .ResearchTopicChoice, true
+	case "fileentry": return .FileEntry, true
+	case "fileup": return .FileUp, true
+	case "filerefresh": return .FileRefresh, true
+	case "filescrollup": return .FileScrollUp, true
+	case "filescrolldown": return .FileScrollDown, true
+	case "choicescrollup", "choicesscrollup": return .ChoiceScrollUp, true
+	case "choicescrolldown", "choicesscrolldown": return .ChoiceScrollDown, true
+	case "designaction": return .DesignAction, true
+	case "designparam": return .DesignParam, true
+	case "designplace": return .DesignPlace, true
+	case "designtterrain", "design-terrain": return .DesignTerrain, true
+	case "designunit": return .DesignUnit, true
+	case "gameovernew": return .GameOverNew, true
+	case "gameoversetup": return .GameOverSetup, true
+	case "gameoverquit": return .GameOverQuit, true
+	case "prefautosave": return .PrefAutosave, true
+	case "prefai": return .PrefAI, true
+	case "prefaudio": return .PrefAudio, true
+	case "prefvolume": return .PrefVolume, true
+	case "prefscale": return .PrefScale, true
+	case "prefverbosity": return .PrefVerbosity, true
+	case "prefgrid": return .PrefGrid, true
+	case "prefcoordinates": return .PrefCoordinates, true
+	case "prefcoverage": return .PrefCoverage, true
+	case "prefelevations": return .PrefElevations, true
+	case "preflight": return .PrefLighting, true
+	case "prefpeople": return .PrefPeople, true
+	case "prefcontrol": return .PrefControl, true
+	case "preftemperature": return .PrefTemperature, true
+	case "prefwinds": return .PrefWinds, true
+	case "prefclouds": return .PrefClouds, true
+	case "gamemap": return .GameMap, true
+	case "gameminimap": return .GameMiniMap, true
+	case "gameendturn": return .GameEndTurn, true
+	case "noticescrollup": return .NoticeScrollUp, true
+	case "noticescrolldown": return .NoticeScrollDown, true
+	}
+	return .None, false
+}
+
 ui_script_key_code :: proc(name: string) -> ui.Key_Code {
 	switch name {
 	case "escape", "esc": return .Escape
@@ -2782,7 +2868,7 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		}
 		if !ui.app_start_game(app, seed) { return app.game.status }
 		return ""
-	case "click":
+	case "click", "mouse-click":
 		fields := strings.fields(rest)
 		defer delete(fields)
 		if len(fields) < 2 { return "click requires x y" }
@@ -2790,14 +2876,158 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		y, yok := strconv.parse_int(fields[1])
 		if !xok || !yok { return "bad click coords" }
 		button: u8 = 1
+		clicks: u8 = 1
 		if len(fields) > 2 {
 			b, bok := strconv.parse_int(fields[2])
 			if bok { button = u8(b) }
 		}
+		if len(fields) > 3 {
+			c, cok := strconv.parse_int(fields[3])
+			if cok { clicks = u8(c) }
+		}
 		if derr := ui_script_draw(s); derr != "" { return derr }
-		ev := ui.Event{kind = .Mouse_Down, x = x, y = y, button = button}
+		ev := ui.Event{kind = .Mouse_Down, x = x, y = y, button = button, clicks = clicks}
 		_ = ui.app_handle_event(app, ev)
 		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Up, x = x, y = y, button = button})
+		return ""
+	case "mouse-hot":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) < 1 { return "mouse-hot requires kind [button] [label]" }
+		kind, kok := ui_script_hot_kind(fields[0])
+		if !kok { return fmt.tprintf("unknown hot kind %s", fields[0]) }
+		button: u8 = 1
+		label_sub := ""
+		start_i := 1
+		if len(fields) > 1 && strings.has_prefix(fields[1], "#") {
+			b, bok := strconv.parse_int(fields[1][1:])
+			if !bok { return "bad mouse-hot button" }
+			button = u8(b)
+			start_i = 2
+		}
+		if len(fields) > start_i {
+			parts := make([dynamic]string)
+			defer delete(parts)
+			for f in fields[start_i:] { append(&parts, f) }
+			label_sub = strings.join(parts[:], " ")
+		}
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		found := false
+		hot: ui.Hot_Region
+		// Prefer an exact label match before substring matching so e.g. "Orders"
+		// selects the Orders menu rather than "More Orders".
+		for pass in 0 ..< 2 {
+			for i := len(app.hots) - 1; i >= 0; i -= 1 {
+				h := app.hots[i]
+				if h.kind != kind { continue }
+				if len(label_sub) > 0 {
+					if pass == 0 && h.label != label_sub { continue }
+					if pass == 1 && !strings.contains(h.label, label_sub) { continue }
+				}
+				hot = h
+				found = true
+				break
+			}
+			if found { break }
+		}
+		if !found {
+			return fmt.tprintf("visible hot not found: %s %s", fields[0], label_sub)
+		}
+		px := hot.rect.x + max(2, min(hot.rect.w / 2, 6))
+		py := hot.rect.y + max(2, min(hot.rect.h / 2, 6))
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Move, x = px, y = py})
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Down, x = px, y = py, button = button, clicks = 1})
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Up, x = px, y = py, button = button})
+		return ""
+	case "mouse-cell":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) < 2 { return "mouse-cell requires x y [button]" }
+		tx, xok := strconv.parse_int(fields[0])
+		ty, yok := strconv.parse_int(fields[1])
+		if !xok || !yok { return "bad mouse-cell coords" }
+		button: u8 = 1
+		if len(fields) > 2 {
+			b, bok := strconv.parse_int(fields[2]); if bok { button = u8(b) }
+		}
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		lr := ui.app_game_map_rect(app, app.canvas_w, app.canvas_h)
+		px, py: int
+		if app.game.options.isometric {
+			px, py = ui.map_iso_cell_center(lr, &app.game.mapview, int(tx), int(ty), int(app.game.rt.st.area.height))
+		} else {
+			px, py = ui.map_view_cell_screen(&app.game.mapview, lr, int(tx), int(ty), int(app.game.rt.st.area.height))
+		}
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Move, x = px, y = py})
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Down, x = px, y = py, button = button, clicks = 1})
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Up, x = px, y = py, button = button})
+		return ""
+	case "mouse-move":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) != 2 { return "mouse-move requires x y" }
+		x, xok := strconv.parse_int(fields[0])
+		y, yok := strconv.parse_int(fields[1])
+		if !xok || !yok { return "bad mouse coords" }
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Move, x = x, y = y})
+		return ""
+	case "mouse-down":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) < 2 { return "mouse-down requires x y" }
+		x, xok := strconv.parse_int(fields[0])
+		y, yok := strconv.parse_int(fields[1])
+		if !xok || !yok { return "bad mouse coords" }
+		button: u8 = 1
+		clicks: u8 = 1
+		if len(fields) > 2 {
+			b, bok := strconv.parse_int(fields[2]); if bok { button = u8(b) }
+		}
+		if len(fields) > 3 {
+			c, cok := strconv.parse_int(fields[3]); if cok { clicks = u8(c) }
+		}
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Down, x = x, y = y, button = button, clicks = clicks})
+		return ""
+	case "mouse-up":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) < 2 { return "mouse-up requires x y" }
+		x, xok := strconv.parse_int(fields[0])
+		y, yok := strconv.parse_int(fields[1])
+		if !xok || !yok { return "bad mouse coords" }
+		button: u8 = 1
+		if len(fields) > 2 {
+			b, bok := strconv.parse_int(fields[2]); if bok { button = u8(b) }
+		}
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Up, x = x, y = y, button = button})
+		return ""
+	case "mouse-drag":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) < 4 { return "mouse-drag requires x1 y1 x2 y2" }
+		x1, x1ok := strconv.parse_int(fields[0]); y1, y1ok := strconv.parse_int(fields[1])
+		x2, x2ok := strconv.parse_int(fields[2]); y2, y2ok := strconv.parse_int(fields[3])
+		if !x1ok || !y1ok || !x2ok || !y2ok { return "bad mouse drag coords" }
+		button: u8 = 3
+		if len(fields) > 4 {
+			b, bok := strconv.parse_int(fields[4]); if bok { button = u8(b) }
+		}
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Down, x = x1, y = y1, button = button, clicks = 1})
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Move, x = (x1 + x2) / 2, y = (y1 + y2) / 2})
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Move, x = x2, y = y2})
+		_ = ui.app_handle_event(app, ui.Event{kind = .Mouse_Up, x = x2, y = y2, button = button})
+		return ""
+	case "mouse-wheel":
+		fields := strings.fields(rest)
+		defer delete(fields)
+		if len(fields) != 3 { return "mouse-wheel requires x y delta" }
+		x, xok := strconv.parse_int(fields[0]); y, yok := strconv.parse_int(fields[1])
+		d, dok := strconv.parse_int(fields[2])
+		if !xok || !yok || !dok { return "bad wheel args" }
+		if derr := ui_script_draw(s); derr != "" { return derr }
+		_ = ui.app_handle_event(app, ui.ui_event_wheel(x, y, d))
 		return ""
 	case "click-cell":
 		fields := strings.fields(rest)
@@ -2911,6 +3141,7 @@ ui_script_run_line :: proc(s: ^UI_Script_State, raw: string) -> string {
 		case "standingorders": want = .StandingOrders
 		case "confirm": want = .Confirm
 		case "lobby": want = .NetLobby
+		case "actionargs": want = .ActionArgs
 		case "chatdlg": want = .Chat
 		case "preferences": want = .Preferences
 		case "save": want = .SaveAs
