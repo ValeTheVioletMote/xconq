@@ -21,5 +21,7 @@ jobs:
             tcl-dev tk-dev xvfb xauth file \
             python3 curl tar gzip xz-utils
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Verify Mercurius Linux lane
-        run: MERCURIUS_NATIVE=1 mercurius/scripts/test.sh
+        run: MERCURIUS_NATIVE=1 scripts/test.sh

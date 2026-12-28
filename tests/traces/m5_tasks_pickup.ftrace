@@ -1,0 +1,4 @@
+# @game tests/fixtures/m5_tasks.g
+# @seed 12345
+O| (1 2 task pickup 1 0 0)
+F| (1 2 task pickup 1 0 0)

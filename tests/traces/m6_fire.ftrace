@@ -1,0 +1,8 @@
+# @game tests/fixtures/m6_fire.g
+# @seed 12345
+O| (1 1 fire-at 2 -1)
+F| (1 1 fire-at 2 -1)
+O| (1 3 fire-into 7 4 0 -1)
+F| (1 3 fire-into 7 4 0 -1)
+O| (1 5 detonate 8 3 0)
+F| (1 5 detonate 8 3 0)

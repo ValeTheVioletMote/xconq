@@ -1,4 +1,0 @@
-# @game mercurius/tests/fixtures/m7_reject.g
-# @seed 12345
-O| (1 1 extract 3 3 1 2)
-F| (1 1 extract 3 3 1 2)

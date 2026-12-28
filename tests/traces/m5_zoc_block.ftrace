@@ -1,0 +1,6 @@
+# @game tests/fixtures/m5_zoc_block.g
+# @seed 12345
+O| (1 1 move 3 5 0)
+F| (1 1 move 3 5 0)
+O| (1 4 move 7 5 0)
+F| (1 4 move 7 5 0)

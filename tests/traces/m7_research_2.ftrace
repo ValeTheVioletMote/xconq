@@ -1,0 +1,6 @@
+# @game tests/fixtures/m7_research.g
+# @seed 2
+O| (1 1 none)
+F| (1 1 none)
+O| (eval (set side-can-research true))
+F| (eval (set side-can-research true))

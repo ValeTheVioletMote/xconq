@@ -1,8 +1,0 @@
-# @game mercurius/tests/fixtures/m7_starve_damage.g
-# @seed 12345
-O| (1 1 none)
-F| (1 1 none)
-O| (1 1 fin)
-F| (1 1 fin)
-O| (2 2 fin)
-F| (2 2 fin)

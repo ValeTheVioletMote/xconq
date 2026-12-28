@@ -1,0 +1,4 @@
+# @game tests/fixtures/m7_model1.g
+# @seed 12345
+O| (1 1 produce 0 100)
+F| (1 1 produce 0 100)

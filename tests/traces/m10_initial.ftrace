@@ -1,0 +1,4 @@
+# @game tests/fixtures/m10_initial.g
+# @seed 12345
+O| (1 1 move 3 10 0)
+F| (1 1 move 3 10 0)

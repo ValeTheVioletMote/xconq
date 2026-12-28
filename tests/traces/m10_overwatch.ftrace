@@ -1,0 +1,4 @@
+# @game tests/fixtures/m10_overwatch.g
+# @seed 12345
+O| (2 2 move 5 5 0)
+F| (2 2 move 5 5 0)

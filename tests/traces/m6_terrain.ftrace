@@ -1,0 +1,4 @@
+# @game tests/fixtures/m6_terrain.g
+# @seed 12345
+O| (1 1 detonate 2 3 0)
+F| (1 1 detonate 2 3 0)

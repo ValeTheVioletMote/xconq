@@ -2,21 +2,24 @@
 
 Date: 2026-12-23
 Branch: `mercurius` (created from `remaster` at `2a6674d`)
-Status: **M0–M16 complete and verified on branch `mercurius`, plus post-M16 playable roadmap P0–P5 complete and verified (`mercurius/PLAYABLE-PLAN.md`: Linux package smoke; Windows packaging deferred per explicit decision; physical desktop manual IME/DPI/visual sign-off and internet TLS deployment note tracked in `mercurius/PARITY.md`)**
+Status: **M0–M16 complete and verified on branch `mercurius`, plus post-M16 playable roadmap P0–P5 complete and verified (`PLAYABLE-PLAN.md`: Linux package smoke; Windows packaging deferred per explicit decision; physical desktop manual IME/DPI/visual sign-off and internet TLS deployment note tracked in `PARITY.md`)**
 
 ## 1. Goal and constraints
 
 Mercurius is a fresh native implementation of the shipped `remaster`/`0.2.5`
-application in **Odin**. It replaces the paused Rust `ferrugo` line; the
-historical tree remains the behavior oracle and is never edited.
+application in **Odin**. It replaces the paused Rust `ferrugo` line. The
+`mercurius` branch holds the Odin implementation at repository root plus the
+retained classic game data/assets; the historical C implementation remains on
+the `remaster` branch as the current-state behavior oracle and is never edited.
 
 Hard constraints:
 
 - Keep GDL central. Game rules, tables, properties, actions, tasks, plans,
   save data, and initialization semantics come from the historical GDL
   definitions and modules, not hard-coded substitutes.
-- Never modify historical oracle trees: `kernel/`, `lib/`, `images/`, `doc/`,
-  `test/`, or existing remaster sources while porting.
+- Keep the retained classic data/assets (`lib/`, `images/`, `sounds/`,
+  `test/*.g`, `kernel/*.def`) unchanged, and never edit the historical C
+  sources on the `remaster` branch while porting.
 - Preserve the original look, feel, assets, classic module behavior, small
   package size, and weak-machine usability.
 - One native monolith: Odin engine + native UI + server-authoritative network
@@ -24,7 +27,7 @@ Hard constraints:
 - Support Linux and Windows. Treat any unverified platform lane as open work,
   not as passing.
 - All build outputs, downloads, caches, and packaged artifacts stay inside the
-  repository (`out/`, `mercurius/bin/`, `mercurius/target/`) rather than
+  repository (`out/`, `bin/`, `target/`) rather than
   `/home/cozin/oc` or global temp locations.
 - Every chunk has deterministic fixtures/traces and honest reporting of
   remaining manual UI/network/platform validation.
@@ -67,20 +70,22 @@ than mixing two engine languages.
 
 ## 3. Architecture
 
-Proposed repository layout (new code only; historical directories unchanged):
+Repository layout (Odin at root; classic data/assets retained alongside it):
 
 ```
-mercurius/
+  app/          # unified headless CLI
   engine/       # authoritative state, RNG, rules, actions, tasks, plans
   gdl/          # lexer/parser/evaluator, generated definitions, init/save/export
-  rules/        # movement, combat, economy, turn phases, visibility, AI
   ui/           # native UI; software map/screen framebuffer + platform backend
   net/          # server-authoritative protocol and headless server
-  tools/        # CLI, oracle runner, inventory, definition generator
+  oracle/       # remaster skelconq runner and canonicalization
+  preview/      # native SDL3 preview shell
+  tools/        # definition generator
   tests/        # fixtures, .ftrace traces, goldens, fuzz/invariant checks
   scripts/      # build/test/package wrappers
-  third_party/  # only pinned thin bindings/vendor metadata if required
-  bin/          # build output (ignored)
+  containers/   # pinned dev/package container definitions
+  lib/ images/ sounds/ test/*.g kernel/*.def  # retained classic data/assets
+  out/          # build output (ignored)
 ```
 
 Engine conventions:
@@ -117,16 +122,16 @@ Engine conventions:
 
 Every chunk uses the same four-layer evidence standard:
 
-1. **Deterministic fixtures** under `mercurius/tests/fixtures/` for each rule,
+1. **Deterministic fixtures** under `tests/fixtures/` for each rule,
    branch, boundary, and rejection.
-2. **Differential oracle traces** under `mercurius/tests/traces/`:
+2. **Differential oracle traces** under `tests/traces/`:
    - `.ftrace` records seed, module/fixture, variants, and scripted commands.
    - Historical side runs the untouched `skelconq` oracle in an isolated
      `XCONQHOME`, records stdout result/event lines and full `.xcq` save.
    - Mercurius side runs the equivalent commands through the headless API and
      emits the same canonical model/result trace.
    - Normalize only documented nondeterministic fields; never normalize rule
-     state. Goldens live under `mercurius/tests/golden/` and are reviewed.
+     state. Goldens live under `tests/golden/` and are reviewed.
 3. **Invariants/fuzz/security:** resource/HP conservation, non-negative ACP/cost
    arithmetic, deterministic RNG sequences, save/replay equality, fog canaries,
    malformed GDL/save/network inputs, bounds and leak checks.
@@ -144,7 +149,7 @@ alive before rules grow sideways.
 
 ### M0 — Oracle harness and capability inventory
 - **Status:** `[x]` **Depends:** none
-- **Work:** Create `mercurius/scripts` and an Odin oracle tool that runs the
+- **Work:** Create `scripts` and an Odin oracle tool that runs the
   untouched remaster `skelconq`, canonicalizes save state/events, parses
   `.ftrace` scripts, and generates the action/task/plan/table/property/command
   inventory. Port the proven trace ideas from `ferrugo` as reference, not its
@@ -158,7 +163,7 @@ alive before rules grow sideways.
 ### M1 — Odin toolchain, build, and platform spike
 - **Status:** `[x]` (Linux lane, preview AppImage, and portability gate verified; Windows packaging deferred by explicit user decision) **Depends:** none
 - **Work:** Pin Odin compiler revision and document Linux/Windows toolchains;
-  scaffold `mercurius/` packages, build/test scripts, artifact directory rules,
+  scaffold Odin packages, build/test scripts, artifact directory rules,
   and portable-code checks + CI. Spike a minimal SDL3/platform window with a
   CPU framebuffer, keyboard/mouse events, text input hook, clipboard,
   resize/DPI, and clean teardown. Ship a launchable progress-preview AppImage
@@ -386,7 +391,7 @@ alive before rules grow sideways.
 - **Exit:** Mercurius reproduces `remaster` behavior through the live Odin
   runtime, not a snapshot or a C++ fallback.
 
-**Post-M16 playable follow-up:** `mercurius/PLAYABLE-PLAN.md` records the
+**Post-M16 playable follow-up:** `PLAYABLE-PLAN.md` records the
 completed P0–P5 playable interaction roadmap (structured engine UI APIs,
 orders/economy/plans/agreements, design/preferences/file browser, network UI,
 playable matrix/audio/package checks) layered over the unchanged M0–M16 oracle

@@ -1,0 +1,4 @@
+# @game tests/fixtures/m7_reject.g
+# @seed 12345
+O| (1 1 transfer 0 0 3)
+F| (1 1 transfer 0 0 3)

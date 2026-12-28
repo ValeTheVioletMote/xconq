@@ -1,0 +1,4 @@
+# @game tests/fixtures/m6_task_capture.g
+# @seed 12345
+O| (1 1 task capture 2 1 1)
+F| (1 1 task capture 2 1 1)

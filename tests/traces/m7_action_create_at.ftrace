@@ -1,0 +1,4 @@
+# @game tests/fixtures/m7_economy.g
+# @seed 12345
+O| (1 1 create-at 2 3 4 0)
+F| (1 1 create-at 2 3 4 0)
