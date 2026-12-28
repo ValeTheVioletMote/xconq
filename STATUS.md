@@ -516,9 +516,8 @@ Branch: `mercurius`
     Windows package smoke deferral, and internet-facing TLS deployment notes.
 
 - **Post-M16 playable roadmap (P0–P6 complete):**
-  - Added `PLAYABLE-PLAN.md`; all P0–P5 playable-game slices are
-    implemented and verified through `scripts/test.sh` plus the P5
-    playable matrix lane. M0–M16 historical parity, corpus, performance, and
+  - All P0–P5 playable-game slices are implemented and verified through
+    `scripts/test.sh` plus the P5 playable matrix lane. M0–M16 historical parity, corpus, performance, and
     packaging guardrails remain green.
   - **Structured UI/action core (P0/P1):** engine UI action offers/targets/
     structured execution/end-turn APIs share the authoritative command/turn
@@ -553,7 +552,7 @@ Branch: `mercurius`
     audio playback decoding `sounds/*.aif` AIFF/MACE 3:1 to mono S16 with
     mute/volume prefs and optional SDL device init; headless `audio-probe`;
     packaged-AppImage structured UI/audio smoke; updated `PARITY.md`, `PERF.md`,
-    `README`, `MERCURIUS-PLAN.md`, and `PLAYABLE-PLAN.md`.
+    and `README`.
   - Latest verified full `test.sh` run passed M0–M17 + P5 playable matrix, and
     the Linux AppImage was rebuilt/smoke-tested on the glibc 2.31 floor (final
     artifact size/SHA recorded in packaging output).
@@ -709,8 +708,8 @@ Branch: `mercurius`
   M16 corpus parity lane passes with classified oracle limitations,
   performance/frame budgets pass, and Linux AppImage launch/UI/network/design/
   audio/pointer/headless smoke passes on the glibc 2.31 floor
-  (`out/Xconq-mercurius.AppImage`, follow-up build 9,282,752 bytes,
-  sha256 `d67846e3da8262b560334f64a051b9f783f6c7cb480704918514b801b7a3b78f`).
+  (`out/Xconq-mercurius.AppImage`, follow-up build 9,274,560 bytes,
+  sha256 `40b9d9ce896542799b752351c87b67df29c4cf0a936f068bf9ea3f5285a173c4`).
 - Manual physical-desktop IME/DPI/visual sign-off remains tracked in
   `PARITY.md` and `M15-UI-REVIEW.md`.
 - Windows packaging remains deferred by explicit user decision; portability
