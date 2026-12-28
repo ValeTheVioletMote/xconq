@@ -119,7 +119,7 @@ GUI parity follow-up is complete and recorded in `MOUSE-UI-PLAN.md`.
     stays optional and headless/weak-machine paths skip device setup.
   - Updated `scripts/test.sh` and `scripts/package-inner.sh` with P5 matrix,
     audio-probe, and structured packaged UI smoke; docs updated in `PARITY.md`,
-    `PERF.md`, `STATUS.md`, `MERCURIUS-PLAN.md`, and `README.md`.
+    `PERF.md`, `STATUS.md`, `MERCURIUS-PLAN.md`, and `README`.
 
 ### P5 remaining manual/deferred notes
 

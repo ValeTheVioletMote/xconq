@@ -196,7 +196,7 @@ Original player-visible mouse capabilities to preserve or deliberately adapt:
 4. Extend leak/frame checks for the new panels/minimap/autoscroll and keep weak-
    machine budgets; run packaged AppImage pointer/menu/zoom/build smoke under
    Xvfb/Wayland dummy.
-5. Update `STATUS.md`, `PARITY.md`, `PERF.md`, `README.md`, `PLAYABLE-PLAN.md`,
+5. Update `STATUS.md`, `PARITY.md`, `PERF.md`, `README`, `PLAYABLE-PLAN.md`,
    and `M15-UI-REVIEW.md` with the new mouse surface and remaining manual
    desktop/IME/DPI/cursor sign-off notes.
 

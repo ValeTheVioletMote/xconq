@@ -68,7 +68,7 @@ fi
 cp "$ui_font" "$appdir/usr/share/xconq/fonts/ui.ttf"
 
 cp "$src/COPYING" "$src/COPYING.txt" "$src/MERCURIUS-PLAN.md" \
-  "$src/README.md" "$src/STATUS.md" \
+  "$src/README" "$src/STATUS.md" \
   "$src/PARITY.md" "$src/PERF.md" \
   "$appdir/usr/share/doc/mercurius/"
 

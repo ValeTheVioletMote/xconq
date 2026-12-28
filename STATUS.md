@@ -553,7 +553,7 @@ Branch: `mercurius`
     audio playback decoding `sounds/*.aif` AIFF/MACE 3:1 to mono S16 with
     mute/volume prefs and optional SDL device init; headless `audio-probe`;
     packaged-AppImage structured UI/audio smoke; updated `PARITY.md`, `PERF.md`,
-    `README.md`, `MERCURIUS-PLAN.md`, and `PLAYABLE-PLAN.md`.
+    `README`, `MERCURIUS-PLAN.md`, and `PLAYABLE-PLAN.md`.
   - Latest verified full `test.sh` run passed M0–M17 + P5 playable matrix, and
     the Linux AppImage was rebuilt/smoke-tested on the glibc 2.31 floor (final
     artifact size/SHA recorded in packaging output).
@@ -709,8 +709,8 @@ Branch: `mercurius`
   M16 corpus parity lane passes with classified oracle limitations,
   performance/frame budgets pass, and Linux AppImage launch/UI/network/design/
   audio/pointer/headless smoke passes on the glibc 2.31 floor
-  (`out/Xconq-mercurius.AppImage`, follow-up build 9,286,848 bytes,
-  sha256 `e6e3f3e203818530764b2fd488ff236fb2f3d2c8bd465432ee581f411c9e39e8`).
+  (`out/Xconq-mercurius.AppImage`, follow-up build 9,282,752 bytes,
+  sha256 `d67846e3da8262b560334f64a051b9f783f6c7cb480704918514b801b7a3b78f`).
 - Manual physical-desktop IME/DPI/visual sign-off remains tracked in
   `PARITY.md` and `M15-UI-REVIEW.md`.
 - Windows packaging remains deferred by explicit user decision; portability
