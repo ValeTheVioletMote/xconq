@@ -16,9 +16,12 @@ if [ -x "$skel" ]; then
 fi
 
 oracle_ref=${MERCURIUS_ORACLE_REF:-remaster}
+git_repo() {
+  git -C "$repo_root" -c safe.directory="$repo_root" "$@"
+}
 resolved_ref=""
 for candidate in "$oracle_ref" "origin/$oracle_ref" "github/$oracle_ref" "gitlab/$oracle_ref"; do
-  if git -C "$repo_root" rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null; then
+  if git_repo rev-parse --verify --quiet "${candidate}^{commit}" >/dev/null; then
     resolved_ref="$candidate"
     break
   fi
@@ -31,7 +34,7 @@ fi
 rm -rf "$src_copy"
 mkdir -p "$src_copy"
 echo "extracting historical oracle source from $resolved_ref"
-git -C "$repo_root" archive --format=tar "$resolved_ref" | (cd "$src_copy" && tar -xf -)
+git_repo archive --format=tar "$resolved_ref" | (cd "$src_copy" && tar -xf -)
 
 # Prefer the reproducible container toolchain when available; fall back to a
 # native compiler only when clang/lld/make/tcl configs are installed locally.

@@ -23,5 +23,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Ensure remaster oracle reference is available
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if ! git rev-parse --verify --quiet refs/remotes/origin/remaster >/dev/null; then
+            git fetch --depth 1 origin remaster:refs/remotes/origin/remaster
+          fi
       - name: Verify Mercurius Linux lane
         run: MERCURIUS_NATIVE=1 scripts/test.sh
