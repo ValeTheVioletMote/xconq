@@ -1,6 +1,6 @@
 # Mercurius status
 
-Date: 2026-12-26
+Date: 2026-12-27
 Branch: `mercurius`
 
 ## Completed (verified by `mercurius/scripts/test.sh` and packaging smoke)
@@ -579,10 +579,119 @@ Branch: `mercurius`
     with it selected and movable. Stack clicks prioritize ready occupants via
     the authoritative auto-next result, redundant Enter orders into the current
     transport are skipped, and classic map selection/health visuals frame only
-    the selected sprite (nested cargo retains a muted IN badge). Added
+    the selected sprite. Added
     `m17_intro_nested_infantry_autostart_selection_and_move` covering sync and
     incremental startup plus real pointer selection/movement; refreshed M15/P6
-    snapshot hashes (45 UI tests pass; full M0-M17/P5/P6 lane green).
+    snapshot hashes.
+  - **Classic legibility, nested visuals, build commands, auto-next, and damage
+    feedback follow-up:** replaced fractional stroke text with embedded classic
+    `images/font.bmp` 7x15 bitmap masks and integer scaling, and retuned
+    setup/game layouts for 960x600 and 640x480; added classic grouping-box
+    nested transport/occupant rendering at tile 24 plus incomplete-unit
+    construction border/fill/stipple; added bounded transient combat blast
+    events rendered from `blasts.imf` (excluded from saves/dumps/checksums);
+    wired town Build control/menu/unit-type clicks to authoritative
+    `runtime_ui_build_choices`/`runtime_ui_build_order` APIs; routed map clicks
+    through `runtime_ui_click_cell` (`advance_into_cell` order); switched
+    selection auto-next to `runtime_ui_autonext_unit` with out-of-moves
+    advancement; fixed intro AI side 2 mplayer scheduling. Added regression
+    coverage in `m17_intro_build_control_nested_autonext_and_blast_feedback`
+    and refreshed M15/P6 snapshot hashes and mouse-matrix overrun expectations.
+  - **High-resolution/icon/log/combat-timing follow-up:** removed the duplicate
+    font shadow pass; restored classic Tk power-8 map resolution (44x48
+    terrain, 32px unit icon cells) with best-size asset selection; raised the
+    native preview framebuffer to 1280x800; replaced text action/offer buttons
+    with a 24px hover-described icon grid and added unit icons to build choices
+    and the clickable unit-type list; unified chronological log history with
+    corrected compact/expanded scroll directions; and made combat blast
+    feedback sequential/timed for attack vs counterattack readability.
+    Regression coverage includes log scroll direction; 46 UI tests pass and the
+    full M0-M17/P5/P6 lane remains green.
+  - **System-font legibility, icon control strip, build palette, directional
+    pan cursors, and synchronized combat follow-up:** replaced the embedded
+    bitmap-only text path with system TrueType rasterization via a bundled
+    stb_truetype bridge (antialiased cached glyphs, AppImage-bundled DejaVu Sans,
+    classic bitmap fallback), restored readable line spacing for log/card/list
+    layouts, converted the left control strip to hover-described icons, turned
+    the build menu into a unit-icon/name/cost palette that queues construction
+    directly through engine build APIs, replaced raw `create-in` offer dialogs
+    with the build flow, added eight directional pan cursors tied to drag and
+    edge-scroll vectors, and froze the pre-action projection during queued
+    blast beats (with a capture hit beat) so removal/capture transitions align
+    with blood spray. Refreshed M15/P6 golden hashes; 46 UI tests and the full
+    M0-M17/P5/P6 lane pass.
+  - **Legibility, always-visible build list, offer icons, pan/blast, and
+    selection follow-up:** raised the system TTF base size to 14px and retuned
+    right-panel, card, unit-list, actions/offers, menu, and dialog geometry.
+    The right-side unit/build list is always shown with sprites, names, and
+    authoritative costs; buildable rows queue construction directly while rows
+    not legal for the selected target are dimmed/disabled. Every GDL offer
+    action now has a distinct pictogram (including toolup/create-at/create-in/
+    repair/retype/terrain variants), eliminating repeated Offer icons. Damage
+    blasts are capped to the unit's map box and scale from partial hits to a
+    full-unit max-damage/kill fill. Drag, edge/autoscroll, and keyboard panning
+    follow the grabbed map content (vertical inversion corrected), with
+    directional cursors matching. Clicking a sole selected unit toggles it off
+    while multi-unit stacks continue cycling. Reserve/Delay tooltips and labels
+    state skip-turn behavior, and `runtime_ui_unit_has_moves` excludes
+    reserve/asleep/delayed plans so accepting either order auto-advances to the
+    next ready unit. Fixed overlapping Actions headings, Plan/Preferences/Open/
+    Design/ActionArgs dialog text, and submenu click toggling. Added
+    `m17_reserve_delay_selection_advance_and_distinct_offer_icons`; 47 UI tests
+    and the full M0-M17/P5/P6 lane pass with refreshed M15/P6 golden hashes;
+    packaged AppImage rebuilt/smoke-tested on the glibc 2.31 floor.
+  - **Classic unit handles, faction names, single-attack click, allied stack
+    grid, build counts, and crisp presentation follow-up:** added fog-safe
+    authoritative handle APIs (`m9_unit_handle_fields`/
+    `m9_unit_handle_from_view`/`runtime_ui_unit_handle`) and exposed unit names
+    on `UI_Unit_Sprite` so selected-unit card, hover tooltip, status lines, and
+    map labels show classic faction-aware names (`your town Jinod`, `the
+    independent town Vetpi`, `your 2nd infantry`) instead of raw ids/numbers;
+    map unit names now default on and render named units beside their cell.
+    Direct enemy clicks resolve one `attack` action and leave the actor in
+    place with remaining ACP for disengagement, while explicit `overrun` stays
+    available in the offer list. Multiple allied units in the same
+    non-town/non-transport cell use the classic shrinking grid layout
+    (`map_stack_unit_width`/`map_top_level_unit_box`) so all are visible. The
+    build list renders completed counts alongside parenthesized in-production
+    counts (`game_build_row_label`). The SDL preview now forces strict
+    nearest-neighbour texture sampling instead of linear-filtering PIXELART
+    mode to eliminate map/text blur under fractional scaling. Added fixture
+    `m17_ui_handles_stack.g` and regression test
+    `m17_named_faction_handles_map_names_and_allied_stack_layout`; updated
+    pointer/mouse-matrix/package smoke expectations; 48 UI tests, P5/P6
+    matrices, full M0-M17 lane, refreshed M15/P6 golden hashes, and packaged
+    AppImage rebuild/smoke on the glibc 2.31 floor pass.
+  - **Map-label contrast, ranking scores, and post-game map inspection
+    follow-up:** map unit names now render as opaque white glyphs with an
+    eight-neighbour black halo (`map_draw_unit_label`) instead of translucent
+    grey text, verified by a pixel contrast regression. Side score displays
+    now mirror classic `side_score_desc` via authoritative
+    `sc_side_score_desc`/`sc_side_score_summary`/`sc_side_primary_score`
+    (`UI_Side_Status.score_text`), so `last-side-wins`/`last-alliance-wins`
+    report unit/alliance point values (e.g. `Last: 1`) rather than a raw zero
+    score counter in the sidebar, Scores dialog, and Game Over report. At game
+    end `projection_build` honors classic `show_all` to reveal all terrain and
+    every live unit view, and the Game Over dialog's primary action is now
+    `Continue` with a hint that dismisses the modal so the revealed map can be
+    zoomed, panned, and inspected. Added
+    `m17_game_over_reveals_map_and_all_units_for_inspection` and extended
+    game-over/win tests; 49 UI tests, P5/P6 matrices, full M0-M17 lane,
+    refreshed M15/P6 golden hashes, and packaged AppImage rebuild/smoke pass.
+  - **Build-row mouse gestures and high-resolution hover preview follow-up:**
+    left-clicking a legal build-list unit row keeps single-unit production
+    (`run = 1`) while right-clicking queues authoritative continuous production
+    through the classic 99-unit construct task (`UI_BUILD_CONTINUOUS_RUN`), with
+    resumed incomplete builds appending a queued continuation after the active
+    Build task. Build-row hover now renders a fitted 48px unit sprite beside
+    the name, authoritative cost, and left/right click hints instead of only a
+    small row icon/text tooltip. Extended the intro build regression with
+    real pointer-event left/right assertions and a rendered hover-icon pixel
+    check. Map left-click handling now selects/cycles friendly units whenever
+    the clicked cell contains them, rather than issuing an implicit adjacent
+    move/enter; right-click remains the definitive move/enter/attack gesture,
+    including onto friendly units/transports. Updated pointer tests and the P6
+    mouse-only transport sequence; 49 UI tests pass.
 
 ## Release notes and remaining manual checks
 
@@ -590,8 +699,8 @@ Branch: `mercurius`
   M16 corpus parity lane passes with classified oracle limitations,
   performance/frame budgets pass, and Linux AppImage launch/UI/network/design/
   audio/pointer/headless smoke passes on the glibc 2.31 floor
-  (`out/Xconq-mercurius.AppImage`, P6 follow-up build 8,754,368 bytes,
-  sha256 `06525757f01b024586766d9ad4e19e6637008b55afaa2e1e942e8fdce585d736`).
+  (`out/Xconq-mercurius.AppImage`, follow-up build 9,286,848 bytes,
+  sha256 `00907cf0e7c68dbbadab83e8415bbe96b258296c500231594abc2dda40e9bd65`).
 - Manual physical-desktop IME/DPI/visual sign-off remains tracked in
   `mercurius/PARITY.md` and `M15-UI-REVIEW.md`.
 - Windows packaging remains deferred by explicit user decision; portability

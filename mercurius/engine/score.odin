@@ -1,5 +1,8 @@
 package engine
 
+import "core:fmt"
+import "core:strings"
+
 // Historical scorekeeper, side-loss/victory, draw, game-end, and side-class
 // handling ported from kernel/score.c and kernel/side.c. M6 introduced the
 // minimal last-side-wins path; M9 completes expression/scoping/ranking
@@ -56,6 +59,94 @@ sc_side_point_value :: proc(st: ^Init_State, side_slot: int) -> i32 {
 		}
 	}
 	return total
+}
+
+sc_side_has_allies :: proc(st: ^Init_State, side_slot: int) -> bool {
+	if side_slot < 0 || side_slot >= len(st.sides) { return false }
+	for si := 0; si < len(st.sides); si += 1 {
+		if !st.sides[si].ingame || si == side_slot { continue }
+		if i_trusted_side(st, si, side_slot) { return true }
+	}
+	return false
+}
+
+sc_side_alliance_point_value :: proc(st: ^Init_State, side_slot: int) -> i32 {
+	if side_slot < 0 || side_slot >= len(st.sides) { return 0 }
+	total: i32 = 0
+	for si := 0; si < len(st.sides); si += 1 {
+		if !st.sides[si].ingame { continue }
+		if si == side_slot || i_trusted_side(st, si, side_slot) {
+			total += sc_side_point_value(st, si)
+		}
+	}
+	return total
+}
+
+// Authoritative equivalent of kernel/nlang.c:side_score_desc. Ranking
+// scorekeepers display side/alliance point values rather than the generic
+// numeric score counters.
+sc_side_score_desc :: proc(st: ^Init_State, side_slot: int, sk: ^I_Scorekeeper) -> string {
+	if sk == nil || !sk.keepscore { return strings.clone("") }
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	if len(sk.title) > 0 {
+		strings.write_string(&b, sk.title)
+	} else {
+		strings.write_string(&b, "Score")
+		if len(st.scorekeepers) > 1 { fmt.sbprintf(&b, " %d", sk.id) }
+	}
+	strings.write_string(&b, ": ")
+	if sk.body.kind == .Sym && sk.body.text == "last-side-wins" {
+		fmt.sbprintf(&b, "%d", sc_side_point_value(st, side_slot))
+	} else if sk.body.kind == .Sym && sk.body.text == "last-alliance-wins" {
+		if sc_side_has_allies(st, side_slot) {
+			fmt.sbprintf(&b, "%d (%d alone)", sc_side_alliance_point_value(st, side_slot),
+				sc_side_point_value(st, side_slot))
+		} else {
+			fmt.sbprintf(&b, "%d", sc_side_point_value(st, side_slot))
+		}
+	} else if sk.scorenum >= 0 && int(sk.scorenum) < len(st.sides[side_slot].scores) {
+		fmt.sbprintf(&b, "%d", st.sides[side_slot].scores[sk.scorenum])
+	}
+	return strings.clone(strings.to_string(b))
+}
+
+sc_side_score_summary :: proc(st: ^Init_State, side_slot: int) -> string {
+	if side_slot < 0 || side_slot >= len(st.sides) { return strings.clone("") }
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	wrote := false
+	for &sk in st.scorekeepers {
+		if !sk.keepscore { continue }
+		desc := sc_side_score_desc(st, side_slot, &sk)
+		if len(desc) > 0 {
+			if wrote { strings.write_string(&b, "; ") }
+			strings.write_string(&b, desc)
+			wrote = true
+		}
+		delete(desc)
+	}
+	return strings.clone(strings.to_string(b))
+}
+
+sc_side_primary_score :: proc(st: ^Init_State, side_slot: int) -> i64 {
+	if side_slot < 0 || side_slot >= len(st.sides) { return 0 }
+	for &sk in st.scorekeepers {
+		if !sk.keepscore { continue }
+		if sk.body.kind == .Sym && sk.body.text == "last-side-wins" {
+			return i64(sc_side_point_value(st, side_slot))
+		}
+		if sk.body.kind == .Sym && sk.body.text == "last-alliance-wins" {
+			if sc_side_has_allies(st, side_slot) {
+				return i64(sc_side_alliance_point_value(st, side_slot))
+			}
+			return i64(sc_side_point_value(st, side_slot))
+		}
+		if sk.scorenum >= 0 && int(sk.scorenum) < len(st.sides[side_slot].scores) {
+			return st.sides[side_slot].scores[sk.scorenum]
+		}
+	}
+	return 0
 }
 
 sc_record_event :: proc(st: ^Init_State, hevt: i32, observers: i32, data: []i32) {

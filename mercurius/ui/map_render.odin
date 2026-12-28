@@ -36,10 +36,33 @@ Map_View :: struct {
 	origin_y:  f32,
 }
 
-Map_Zoom_Levels := [9]int{8, 12, 16, 24, 32, 48, 64, 96, 128}
+// Historical overhead magnification steps (kernel hws powers 3..11).
+// Default matches the classic Tk map power 8 (44x48 cells, 32px unit icons).
+Map_Zoom_Levels := [9]int{8, 12, 18, 24, 34, 44, 64, 88, 128}
+Map_Default_Zoom_Idx :: 5
+
+map_unit_size :: proc(tile: int) -> int {
+	// Historical uws mapping for the zoom levels above (roughly 3/4 tile).
+	switch {
+	case tile >= 128: return 96
+	case tile >= 88: return 64
+	case tile >= 64: return 48
+	case tile >= 44: return 32
+	case tile >= 34: return 24
+	case tile >= 24: return 16
+	case tile >= 18: return 12
+	case tile >= 12: return 8
+	case tile >= 8: return 6
+	}
+	return max(1, tile / 2)
+}
 
 map_view_default :: proc() -> Map_View {
-	return Map_View{tile_size = 24, zoom_idx = 3, origin_x = 0, origin_y = 0}
+	return Map_View{
+		tile_size = Map_Zoom_Levels[Map_Default_Zoom_Idx],
+		zoom_idx = Map_Default_Zoom_Idx,
+		origin_x = 0, origin_y = 0,
+	}
 }
 
 map_floor_i :: proc(f: f32) -> int {
@@ -462,10 +485,391 @@ canvas_draw_image_iso_tile :: proc(c: ^Canvas, img: ^Image, cx, cy, half_w, half
 }
 
 
+// ---- Classic nested-unit sprite composition, completeness, and blasts ----
+
+Map_Sprite_Tree :: struct {
+	parent:      []int,
+	head:        []int,
+	next_sib:    []int,
+	child_count: []int,
+	stack_pos:   []int, // position among top-level units sharing a cell
+	stack_count: []int, // total top-level units sharing a cell
+}
+
+map_sprite_tree_build :: proc(sprites: []engine.UI_Unit_Sprite) -> Map_Sprite_Tree {
+	n := len(sprites)
+	tree := Map_Sprite_Tree{
+		parent = make([]int, n),
+		head = make([]int, n),
+		next_sib = make([]int, n),
+		child_count = make([]int, n),
+		stack_pos = make([]int, n),
+		stack_count = make([]int, n),
+	}
+	for i := 0; i < n; i += 1 {
+		tree.parent[i] = -1
+		tree.head[i] = -1
+		tree.next_sib[i] = -1
+		tree.stack_pos[i] = 0
+		tree.stack_count[i] = 1
+	}
+	if n == 0 { return tree }
+	index_of := make(map[i32]int)
+	defer delete(index_of)
+	for i := 0; i < n; i += 1 { index_of[sprites[i].uid] = i }
+	tail := make([]int, n)
+	defer delete(tail)
+	for i := 0; i < n; i += 1 { tail[i] = -1 }
+	for i := 0; i < n; i += 1 {
+		sp := &sprites[i]
+		if !sp.inside_transport || sp.transport_uid <= 0 { continue }
+		p, ok := index_of[sp.transport_uid]
+		if !ok || p == i || p < 0 { continue }
+		tree.parent[i] = p
+		tree.child_count[p] += 1
+		if tree.head[p] < 0 {
+			tree.head[p] = i
+		} else if tail[p] >= 0 {
+			tree.next_sib[tail[p]] = i
+		}
+		tail[p] = i
+	}
+	// Top-level units sharing a cell (non-transport stacks) are laid out in a
+	// classic shrinking grid rather than painted on top of each other.
+	for i := 0; i < n; i += 1 {
+		if tree.parent[i] >= 0 { continue }
+		count := 0
+		pos := 0
+		for j := 0; j < n; j += 1 {
+			if tree.parent[j] >= 0 { continue }
+			if sprites[j].x != sprites[i].x || sprites[j].y != sprites[i].y { continue }
+			if j == i { pos = count }
+			count += 1
+		}
+		tree.stack_pos[i] = pos
+		tree.stack_count[i] = max(count, 1)
+	}
+	return tree
+}
+
+map_sprite_tree_destroy :: proc(tree: ^Map_Sprite_Tree) {
+	delete(tree.parent)
+	delete(tree.head)
+	delete(tree.next_sib)
+	delete(tree.child_count)
+	delete(tree.stack_pos)
+	delete(tree.stack_count)
+	tree^ = {}
+}
+
+// Historical xform_unit_view/uview_width_in_rect grid sizing for top-level
+// unit stacks: 2-4 units use 1/2 unit size, 5-16 use 1/4, 17-64 use 1/8, etc.
+map_stack_unit_width :: proc(unit_size: int, count: int) -> int {
+	if unit_size <= 0 { return 1 }
+	if count <= 1 { return unit_size }
+	vpower := 1
+	vbracket := 1
+	for vpower < 13 {
+		if count >= vbracket + 1 && count <= vbracket * 4 { break }
+		vbracket *= 4
+		vpower += 1
+	}
+	return max(1, unit_size >> uint(vpower))
+}
+
+map_top_level_unit_box :: proc(
+	hw, hh, unit_size, stack_pos, stack_count: int,
+) -> Rect {
+	if stack_count <= 1 {
+		return Rect{x = (hw - unit_size) / 2, y = (hh - unit_size) / 2,
+			w = unit_size, h = unit_size}
+	}
+	side := map_stack_unit_width(unit_size, stack_count)
+	rows := max(1, unit_size / max(side, 1))
+	x := (hw - unit_size) / 2 + (stack_pos / rows) * side
+	y := (hh - unit_size) / 2 + (stack_pos % rows) * side
+	return Rect{x = x, y = y, w = side, h = side}
+}
+
+map_rgb_or :: proc(a: ^Asset_Library, name: string, fallback: [3]u8) -> [3]u8 {
+	if len(name) > 0 {
+		if rgb, ok := assets_color(a, name); ok { return rgb }
+	}
+	return fallback
+}
+
+map_draw_incomplete_box :: proc(c: ^Canvas, app: ^UI_App, sp: ^engine.UI_Unit_Sprite, box: Rect) {
+	if sp.complete || sp.cp_max <= 0 || box.w <= 0 || box.h <= 0 { return }
+	st := &app.game.rt.st
+	border_name := engine.i_u_prop_str(st, int(sp.utype), "construction-border-color")
+	if len(border_name) == 0 { border_name = "sandy-brown" }
+	fill_name := engine.i_u_prop_str(st, int(sp.utype), "construction-fill-color")
+	if len(fill_name) == 0 { fill_name = "brown" }
+	bc := map_rgb_or(&app.assets, border_name, [3]u8{244, 164, 96})
+	fc := map_rgb_or(&app.assets, fill_name, [3]u8{165, 42, 42})
+	canvas_stroke_rect(c, box.x, box.y, box.w, box.h, 1, bc[0], bc[1], bc[2], 255)
+	if sp.is_own && sp.cp >= 0 && box.w > 2 && box.h > 2 {
+		cp := clamp(sp.cp, 0, sp.cp_max)
+		alpha := 255 - (cp * 255) / sp.cp_max
+		if alpha > 0 {
+			canvas_fill_rect(c, box.x + 1, box.y + 1, box.w - 2, box.h - 2,
+				fc[0], fc[1], fc[2], u8(clamp(alpha, 0, 255)))
+		}
+	}
+}
+
+map_draw_incomplete_dither :: proc(c: ^Canvas, sp: ^engine.UI_Unit_Sprite, box: Rect) {
+	if sp.complete || box.w < 6 || box.h < 6 { return }
+	inset := 2 if box.w >= 16 else 1
+	x0 := box.x + inset
+	y0 := box.y + inset
+	x1 := box.x + box.w - inset
+	y1 := box.y + box.h - inset
+	if x1 <= x0 || y1 <= y0 { return }
+	for py := y0; py < y1; py += 1 {
+		for px := x0; px < x1; px += 1 {
+			if ((px + py + int(sp.uid)) & 1) == 0 {
+				canvas_blend_pixel(c, px, py, 24, 18, 14, 150)
+			}
+		}
+	}
+}
+
+map_draw_sprite_image :: proc(c: ^Canvas, app: ^UI_App, sp: ^engine.UI_Unit_Sprite, box: Rect, suppress_emblem: bool) {
+	if box.w <= 0 || box.h <= 0 { return }
+	img: ^Image = nil
+	meta: Asset_Image_Meta
+	have_meta := false
+	if len(sp.image_name) > 0 {
+		img, meta, _ = asset_lookup_image_fit_full(&app.assets, sp.image_name, box.w, box.h)
+		have_meta = img != nil
+	}
+	if img == nil && len(sp.utype_name) > 0 {
+		img, meta, _ = asset_lookup_image_fit_full(&app.assets, sp.utype_name, box.w, box.h)
+		have_meta = img != nil
+	}
+	if img != nil {
+		if img.width == 1 && img.height == 1 {
+			rp, gp, bp, _, okp := image_pixel(img, 0, 0)
+			if okp { canvas_fill_rect(c, box.x, box.y, box.w, box.h, rp, gp, bp, 255) }
+		} else {
+			canvas_draw_image_scaled(c, img, box.x, box.y, box.w, box.h)
+		}
+		if !suppress_emblem && box.w >= 8 && box.h >= 8 {
+			emblem := engine.runtime_ui_side_emblem(&app.game.rt, sp.side_id)
+			if len(emblem) > 0 && emblem != "none" {
+				if meta.embed_name == emblem {
+					// already embedded in the sprite
+				} else {
+					eimg, _ := assets_get_image(&app.assets, emblem)
+					if eimg == nil {
+						alt := fmt.tprintf("s%d", sp.side_id)
+						eimg, _ = assets_get_image(&app.assets, alt)
+					}
+					if eimg != nil && img.width > 0 && img.height > 0 {
+						ew: int
+						eh: int
+						if have_meta && meta.has_embed_size {
+							ew = max(1, (meta.embed_w * box.w) / img.width)
+							eh = max(1, (meta.embed_h * box.h) / img.height)
+						} else if eimg.width == 1 && eimg.height == 1 {
+							ew = min(box.w, max(8, box.w / 4))
+							eh = min(box.h, max(6, box.h / 5))
+						} else {
+							ew = min(box.w, max(6, box.w / 4))
+							eh = max(1, (ew * eimg.height) / max(eimg.width, 1))
+							if eh > box.h { eh = box.h; ew = max(1, (eh * eimg.width) / max(eimg.height, 1)) }
+						}
+						ex := box.x + box.w - ew
+						ey := box.y
+						if have_meta && meta.has_embed_at {
+							ex = box.x + (meta.embed_x * box.w) / img.width
+							ey = box.y + (meta.embed_y * box.h) / img.height
+						}
+						if ex + ew > box.x + box.w { ex = box.x + box.w - ew }
+						if ey + eh > box.y + box.h { ey = box.y + box.h - eh }
+						if ex < box.x { ex = box.x }
+						if ey < box.y { ey = box.y }
+						if eimg.width == 1 && eimg.height == 1 {
+							rp, gp, bp, _, okp := image_pixel(eimg, 0, 0)
+							if okp { canvas_fill_rect(c, ex, ey, ew, eh, rp, gp, bp, 255) }
+						} else {
+							canvas_draw_image_scaled(c, eimg, ex, ey, ew, eh)
+						}
+					}
+				}
+			}
+		}
+	} else {
+		col := map_side_color(sp.side_id)
+		inset := max(box.w / 4, 1)
+		side := max(min(box.w - inset * 2, box.h - inset * 2), 1)
+		canvas_fill_rect(c, box.x + inset, box.y + inset, side, side, col[0], col[1], col[2], 255)
+	}
+}
+
+map_draw_sprite_overlays :: proc(app: ^UI_App, c: ^Canvas, sp: ^engine.UI_Unit_Sprite, box: Rect) {
+	g := &app.game
+	if sp.is_own && sp.uid == g.selected_unit && box.w > 0 && box.h > 0 {
+		map_draw_marquee_rect(c, Rect{x = box.x - 2, y = box.y - 2, w = box.w + 4, h = box.h + 4}, app.marquee_phase)
+		if sp.hp_max > 0 {
+			bar_w := clamp(box.w, 12, 24)
+			map_draw_health_bar(c, box.x + (box.w - bar_w) / 2, box.y + box.h + 1, bar_w, 4, sp.hp, sp.hp_max)
+		}
+	}
+}
+
+map_draw_sprite_node :: proc(
+	c: ^Canvas,
+	app: ^UI_App,
+	sprites: []engine.UI_Unit_Sprite,
+	tree: ^Map_Sprite_Tree,
+	idx: int,
+	box: Rect,
+	map_rect: Rect,
+) {
+	if idx < 0 || idx >= len(sprites) { return }
+	sp := &sprites[idx]
+	has_children := tree.head[idx] >= 0
+	if has_children && box.w >= 16 && box.h >= 16 {
+		// Grouping box: border fill then interior fill, matching draw_uimg_gbox.
+		border_name := engine.init_globals_get_str(&app.game.rt.st, "unit-gbox-border-color")
+		fill_name := engine.init_globals_get_str(&app.game.rt.st, "unit-gbox-fill-color")
+		bc := map_rgb_or(&app.assets, border_name, [3]u8{0, 0, 0})
+		fc := map_rgb_or(&app.assets, fill_name, [3]u8{255, 255, 255})
+		canvas_fill_rect(c, box.x, box.y, box.w, box.h, bc[0], bc[1], bc[2], 255)
+		if box.w > 2 && box.h > 2 {
+			canvas_fill_rect(c, box.x + 1, box.y + 1, box.w - 2, box.h - 2, fc[0], fc[1], fc[2], 255)
+		}
+		tbox := Rect{x = box.x, y = box.y, w = max(1, box.w / 2), h = max(1, box.h / 2)}
+		map_draw_incomplete_box(c, app, sp, tbox)
+		map_draw_sprite_image(c, app, sp, tbox, false)
+		map_draw_incomplete_dither(c, sp, tbox)
+		map_draw_sprite_overlays(app, c, sp, tbox)
+		count := tree.child_count[idx]
+		nmx := 2 if count <= 2 else (4 if count <= 8 else (8 if count <= 128 else 16))
+		nmy := max(1, nmx / 2)
+		cw := max(1, box.w / nmx)
+		ch := max(1, (box.h / 2) / nmy)
+		n := 0
+		child := tree.head[idx]
+		for child >= 0 {
+			cx := box.x + cw * (n / nmy) + 1
+			cy := box.y + box.h / 2 + ch * (n % nmy)
+			if cx + cw > box.x + box.w { cx = box.x + box.w - cw }
+			if cy + ch > box.y + box.h { cy = box.y + box.h - ch }
+			if cx < box.x { cx = box.x }
+			if cy < box.y { cy = box.y }
+			cbox := Rect{x = cx, y = cy, w = max(1, cw), h = max(1, ch)}
+			map_draw_sprite_node(c, app, sprites, tree, child, cbox, map_rect)
+			n += 1
+			child = tree.next_sib[child]
+		}
+		return
+	}
+	map_draw_incomplete_box(c, app, sp, box)
+	suppress_emblem := false
+	if sp.inside_transport {
+		// Same-side occupants inherit the transport's visible emblem.
+		for i := 0; i < len(sprites); i += 1 {
+			if sprites[i].uid == sp.transport_uid {
+				suppress_emblem = sprites[i].side_id == sp.side_id
+				break
+			}
+		}
+	}
+	map_draw_sprite_image(c, app, sp, box, suppress_emblem)
+	map_draw_incomplete_dither(c, sp, box)
+	map_draw_sprite_overlays(app, c, sp, box)
+}
+
+// Classic map unit-name plate: opaque near-white glyphs with a 1px black halo
+// on all eight sides, matching draw_unit_name's black shadow treatment so
+// names remain legible over bright terrain and unit sprites.
+map_draw_unit_label :: proc(c: ^Canvas, clip_rect: Rect, x, y: int, text: string) {
+	if len(text) == 0 { return }
+	shadow := Theme_Color{0, 0, 0, 255}
+	offsets := [8][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1},
+		{-1, -1}, {1, -1}, {-1, 1}, {1, 1}}
+	for off in offsets {
+		theme_text_clipped(c, clip_rect, x + off[0], y + off[1], text, shadow, 1.0)
+	}
+	theme_text_clipped(c, clip_rect, x, y, text, Theme_Color{255, 255, 255, 255}, 1.0)
+}
+
+map_draw_blasts :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
+	g := &app.game
+	if !g.has_rt || !g.proj_valid { return }
+	blasts := engine.runtime_ui_blasts(&g.rt)
+	if len(blasts) == 0 { return }
+	p := app_display_projection(app)
+	world_w := int(p.geometry.width)
+	world_h := int(p.geometry.height)
+	tile := g.mapview.tile_size
+	for bi in 0 ..< min(len(blasts), 1) {
+		b := blasts[bi]
+		info := engine.runtime_ui_cell_info(&g.rt, p, b.x, b.y)
+		if !info.visible { continue }
+		cx: int
+		cy: int
+		usize := max(map_unit_size(tile), 8)
+		if g.options.isometric {
+			cx, cy = map_iso_cell_center(map_rect, &g.mapview, int(b.x), int(b.y), world_h)
+			// Match the upright billboard unit box, which sits above cell center.
+			cy += map_iso_tile_height(tile) / 2 - usize / 2
+		} else {
+			cx, cy = map_view_cell_screen(&g.mapview, map_rect, int(b.x), int(b.y), world_h)
+		}
+		if cx < map_rect.x - 64 || cx > map_rect.x + map_rect.w + 64 ||
+			cy < map_rect.y - 64 || cy > map_rect.y + map_rect.h + 64 { continue }
+		// Blast art is bounded to the unit's own map box: partial hits scale up
+		// toward that box, and maximum damage fills exactly the unit space.
+		size := usize
+		name := "hit"
+		#partial switch b.kind {
+		case .Miss:
+			name = "miss"
+			size = max(8, usize * 3 / 5)
+		case .Hit:
+			name = "hit"
+			sev := clamp(int(b.hit), 0, 8)
+			size = clamp(usize / 2 + (usize * sev) / 16, max(8, usize / 2), usize)
+		case .Kill:
+			name = "kill"
+			size = usize
+		case .Nuke:
+			elapsed := b.max_ttl - b.ttl
+			name = "nuke1" if elapsed < 14 else ("nuke2" if elapsed < 28 else "nuke3")
+			size = usize
+		}
+		alpha := u8(clamp((i64(b.ttl) * 255) / i64(max(b.max_ttl, 1)), 96, 255))
+		img, _ := assets_get_image_fit(&app.assets, name, max(size, 16), max(size, 16))
+		if img != nil {
+			canvas_draw_image_scaled_alpha(c, img, cx - size / 2, cy - size / 2, size, size, alpha)
+		} else {
+			// Scaled blood-spatter fallback if a blast asset cannot load.
+			seed := u32(b.x + 17) * 73856093 ~ u32(b.y + 31) * 19349663 ~ u32(len(name))
+			if seed == 0 { seed = 12345 }
+			dots := 10 + int(max(i32(0), b.hit))
+			if b.kind == .Nuke { dots = 22 }
+			for k := 0; k < dots; k += 1 {
+				seed = seed * 1664525 + 1013904223
+				dx := int(seed % u32(max(size, 1))) - size / 2
+				dy := int((seed >> 8) % u32(max(size, 1))) - size / 2
+				rr := max(1, (size / 6) - (k % 3)) if b.kind != .Miss else max(1, size / 12)
+				col_r := u8(190) if b.kind != .Miss else u8(150)
+				canvas_fill_rect(c, cx + dx, cy + dy, rr, max(1, rr * 2 / 3), col_r, 28, 22, alpha)
+			}
+		}
+	}
+	_ = world_w
+}
+
+
 render_map_iso_to_canvas :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
 	g := &app.game
 	if !g.has_rt || !g.proj_valid { return }
-	p := &g.proj
+	p := app_display_projection(app)
 	st := &g.rt.st
 	v := &g.mapview
 	opt := &g.options
@@ -517,12 +921,14 @@ render_map_iso_to_canvas :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
 			}
 			img: ^Image = nil
 			terr := ""
+			iso_dw := tile * 2
+			iso_dh := th * 2
 			if len(info.terrain_image) > 0 {
-				img, _ = assets_get_image(&app.assets, info.terrain_image)
+				img, _ = assets_get_image_fit(&app.assets, info.terrain_image, iso_dw, iso_dh)
 				terr = info.terrain_image
 			}
 			if img == nil && len(info.terrain_name) > 0 {
-				img, _ = assets_get_image(&app.assets, info.terrain_name)
+				img, _ = assets_get_image_fit(&app.assets, info.terrain_name, iso_dw, iso_dh)
 				terr = info.terrain_name
 			}
 			if img != nil {
@@ -607,55 +1013,39 @@ render_map_iso_to_canvas :: proc(app: ^UI_App, c: ^Canvas, map_rect: Rect) {
 
 	// Upright billboard unit sprites (never skewed/tilted toward camera).
 	sprites := engine.runtime_ui_unit_sprites(&g.rt, p)
-	defer delete(sprites)
+	defer engine.runtime_ui_unit_sprites_destroy(sprites)
+	tree := map_sprite_tree_build(sprites)
+	defer map_sprite_tree_destroy(&tree)
 	// Draw sorted by (x+y) back-to-front.
 	for pass_sum := 0; pass_sum <= world_w + world_h; pass_sum += 1 {
-		for &sp in sprites {
+		for i := 0; i < len(sprites); i += 1 {
+			if tree.parent[i] >= 0 { continue }
+			sp := &sprites[i]
 			if int(sp.x) < 0 || int(sp.y) < 0 || int(sp.x) >= world_w || int(sp.y) >= world_h { continue }
 			if int(sp.x) + int(sp.y) != pass_sum { continue }
 			sx, sy := map_iso_cell_center(map_rect, v, int(sp.x), int(sp.y), world_h)
 			if sx + tile < map_rect.x || sx - tile > map_rect.x + map_rect.w ||
 			   sy + tile < map_rect.y || sy - tile > map_rect.y + map_rect.h { continue }
-			img: ^Image = nil
-			if len(sp.image_name) > 0 { img, _ = assets_get_image(&app.assets, sp.image_name) }
-			if img == nil && len(sp.utype_name) > 0 { img, _ = assets_get_image(&app.assets, sp.utype_name) }
-			s := max(tile * 2, 16)
-			if sp.inside_transport { s = max(12, (s * 3) / 4) }
+			s := max(map_unit_size(tile), 8)
 			bx := sx - s / 2
 			by := sy - s + th / 2
-			if sp.inside_transport { bx = sx - s / 2 - max(tile / 3, 2); by += max(tile / 3, 2) }
-			if img != nil {
-				canvas_draw_image_scaled(c, img, bx, by, s, s)
-			} else {
-				col := map_side_color(sp.side_id)
-				inset := max(s / 4, 1)
-				canvas_fill_rect(c, bx + inset, by + inset, s - inset * 2, s - inset * 2, col[0], col[1], col[2], 255)
-			}
-			if sp.inside_transport {
-				canvas_stroke_rect(c, bx, by, s, s, 1, 82, 128, 176, 190)
-				ig_r := Rect{x = bx, y = by, w = 15, h = 8}
-				theme_fill(c, ig_r, Theme_Color{32, 62, 98, 230})
-				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{232, 242, 252, 235}, 0.72)
-			}
-			if sp.occupant_count > 0 {
-				canvas_stroke_rect(c, bx, by, s, s, 1, 235, 193, 96, 220)
-				label := fmt.tprintf("+%d", sp.occupant_count)
-				bw := max(14, text_width(label, 0.75) + 4)
-				bg_r := Rect{x = bx + s - bw, y = by + s - 10, w = bw, h = 10}
-				theme_fill(c, bg_r, Theme_Color{92, 68, 22, 240})
-				theme_text_clipped(c, bg_r, bg_r.x + 2, bg_r.y + 1, label, Theme_Color{255, 235, 170, 255}, 0.75)
-			}
-			if sp.is_own && sp.uid == g.selected_unit {
-				map_draw_marquee_rect(c, Rect{x = bx - 2, y = by - 2, w = s + 4, h = s + 4}, app.marquee_phase)
-				if sp.hp_max > 0 {
-					map_draw_health_bar(c, bx, by + s + 3, s, 4, sp.hp, sp.hp_max)
+			box := Rect{x = bx, y = by, w = s, h = s}
+			if tree.stack_count[i] > 1 {
+				side := map_stack_unit_width(s, tree.stack_count[i])
+				rows := max(1, s / max(side, 1))
+				box = Rect{
+					x = bx + (tree.stack_pos[i] / rows) * side,
+					y = by + (tree.stack_pos[i] % rows) * side,
+					w = side, h = side,
 				}
 			}
-			if opt.unit_names && len(sp.utype_name) > 0 {
-				theme_text_clipped(c, map_rect, sx - 10, by - 10, sp.utype_name, Theme_Color{235, 240, 248, 230}, 1.0)
+			map_draw_sprite_node(c, app, sprites, &tree, i, box, map_rect)
+			if opt.unit_names && len(sp.name) > 0 {
+				map_draw_unit_label(c, map_rect, box.x + box.w + 2, box.y + 1, sp.name)
 			}
 		}
 	}
+	map_draw_blasts(app, c, map_rect)
 	canvas_pop_clip(c, old_clip)
 }
 
@@ -666,7 +1056,7 @@ render_map_to_canvas :: proc(
 ) {
 	g := &app.game
 	if !g.has_rt || !g.proj_valid { return }
-	p := &g.proj
+	p := app_display_projection(app)
 	st := &g.rt.st
 	v := &g.mapview
 	opt := &g.options
@@ -799,11 +1189,11 @@ render_map_to_canvas :: proc(
 			img: ^Image = nil
 			terr := ""
 			if len(info.terrain_image) > 0 {
-				img, _ = assets_get_image(&app.assets, info.terrain_image)
+				img, _ = assets_get_image_fit(&app.assets, info.terrain_image, hw, hh)
 				terr = info.terrain_image
 			}
 			if img == nil && len(info.terrain_name) > 0 {
-				img, _ = assets_get_image(&app.assets, info.terrain_name)
+				img, _ = assets_get_image_fit(&app.assets, info.terrain_name, hw, hh)
 				terr = info.terrain_name
 			}
 			if img != nil {
@@ -885,11 +1275,16 @@ render_map_to_canvas :: proc(
 		}
 	}
 
-	// Unit sprites, drawn with classic embedded emblem overlays.
+	// Unit sprites with classic grouping boxes, nested occupants, emblems,
+	// completeness/fadeout visuals, and transient combat blasts.
 	sprites := engine.runtime_ui_unit_sprites(&g.rt, p)
-	defer delete(sprites)
+	defer engine.runtime_ui_unit_sprites_destroy(sprites)
+	tree := map_sprite_tree_build(sprites)
+	defer map_sprite_tree_destroy(&tree)
 	period := f32(world_w * hw)
-	for &sp in sprites {
+	for i := 0; i < len(sprites); i += 1 {
+		if tree.parent[i] >= 0 { continue }
+		sp := &sprites[i]
 		if sp.x < 0 || sp.y < 0 || int(sp.x) >= world_w || int(sp.y) >= world_h { continue }
 		base_sx := f32(int(sp.x) * hw) + f32(int(sp.y)) * f32(hw) * 0.5
 		k_lo := 0
@@ -907,120 +1302,23 @@ render_map_to_canvas :: proc(
 			sy := map_rect.y + int(f32(world_h - 1 - int(sp.y)) * f32(hch) - v.origin_y)
 			if sx >= map_rect.x + map_rect.w || sx + hw <= map_rect.x ||
 			   sy >= map_rect.y + map_rect.h || sy + hh <= map_rect.y { continue }
-			usize := hw
-			if sp.inside_transport && hw >= 16 { usize = max(10, (hw * 3) / 4) }
-			ux := sx + (hw - usize) / 2
-		uy := sy + (hh - usize) / 2
-			if sp.inside_transport && hw >= 16 {
-				ux = sx + 2
-				uy = sy + hh - usize - 2
-			}
-			img: ^Image = nil
-			meta: Asset_Image_Meta
-			if len(sp.image_name) > 0 {
-				img, meta, _ = assets_get_image_full(&app.assets, sp.image_name)
-			}
-			if img == nil && len(sp.utype_name) > 0 {
-				img, meta, _ = assets_get_image_full(&app.assets, sp.utype_name)
-			}
-			if img != nil && hw >= 12 {
-				img_w := img.width
-				img_h := img.height
-				if img_w == 1 && img_h == 1 {
-					r0p, g0p, b0p, _, okp := image_pixel(img, 0, 0)
-					if okp { canvas_fill_hex(c, sx, sy, hw, hh, hch, r0p, g0p, b0p, 255) }
-				} else {
-					canvas_draw_image_scaled(c, img, ux, uy, usize, usize)
-				}
-				// Draw side emblem at historical embed location unless the unit
-				// sprite already embeds the matching emblem.
-				emblem := engine.runtime_ui_side_emblem(&g.rt, sp.side_id)
-				if len(emblem) > 0 && emblem != "none" {
-					if meta.embed_name == emblem { /* already embedded */ }
-					else {
-						eimg, _ := assets_get_image(&app.assets, emblem)
-						if eimg == nil {
-							alt := fmt.tprintf("s%d", sp.side_id)
-							eimg, _ = assets_get_image(&app.assets, alt)
-						}
-						if eimg != nil && img_w > 0 && img_h > 0 {
-							ew: int
-							eh: int
-							if meta.has_embed_size {
-								ew = max(1, (meta.embed_w * usize) / img_w)
-								eh = max(1, (meta.embed_h * usize) / img_h)
-							} else if eimg.width == 1 && eimg.height == 1 {
-								ew = min(usize, max(8, usize / 4))
-								eh = min(usize, max(6, usize / 5))
-							} else {
-								ew = min(usize, max(8, usize / 4))
-								eh = max(1, (ew * eimg.height) / max(eimg.width, 1))
-								if eh > usize { eh = usize; ew = max(1, (eh * eimg.width) / max(eimg.height, 1)) }
-							}
-							ex := ux + usize - ew
-							ey := uy
-							if meta.has_embed_at {
-								ex = ux + (meta.embed_x * usize) / img_w
-								ey = uy + (meta.embed_y * usize) / img_h
-							}
-							if ex + ew > ux + usize { ex = ux + usize - ew }
-							if ey + eh > uy + usize { ey = uy + usize - eh }
-							if ex < ux { ex = ux }
-							if ey < uy { ey = uy }
-							if eimg.width == 1 && eimg.height == 1 {
-								rp, gp, bp, _, okp := image_pixel(eimg, 0, 0)
-								if okp { canvas_fill_rect(c, ex, ey, ew, eh, rp, gp, bp, 255) }
-							} else {
-								canvas_draw_image_scaled(c, eimg, ex, ey, ew, eh)
-							}
-						}
-					}
-				}
-			} else {
-				// Missing asset fallback: side-colored marker (smaller when inside).
-				col := map_side_color(sp.side_id)
-				inset := max(usize / 4, 1)
-				side := max(usize - inset * 2, 2)
-				canvas_fill_rect(c, ux + inset, uy + inset, side, side, col[0], col[1], col[2], 255)
-			}
-			if sp.is_own && hw >= 16 {
-				canvas_fill_rect(c, sx + 1, sy + hh - 2, hw - 2, 1, 108, 214, 142, 160)
-			}
-			if sp.inside_transport && hw >= 12 {
-				// Muted nesting marker (distinct from the bright selected marquee).
-				canvas_stroke_rect(c, ux, uy, usize, usize, 1, 82, 128, 176, 190)
-				ig_r := Rect{x = ux, y = uy, w = 14, h = 8}
-				theme_fill(c, ig_r, Theme_Color{32, 62, 98, 230})
-				theme_text_clipped(c, ig_r, ig_r.x + 2, ig_r.y + 1, "IN", Theme_Color{232, 242, 252, 235}, 0.72)
-			}
-			if sp.occupant_count > 0 && hw >= 12 {
-				canvas_stroke_rect(c, ux, uy, usize, usize, 1, 235, 193, 96, 220)
-				label := fmt.tprintf("+%d", sp.occupant_count)
-				bw := max(14, text_width(label, 0.75) + 4)
-				bg_r := Rect{x = sx + hw - bw - 1, y = sy + hh - 11, w = bw, h = 10}
-				theme_fill(c, bg_r, Theme_Color{92, 68, 22, 240})
-				theme_text_clipped(c, bg_r, bg_r.x + 2, bg_r.y + 1, label, Theme_Color{255, 235, 170, 255}, 0.75)
-			}
+			usize := map_unit_size(hw)
+			ubox := map_top_level_unit_box(hw, hh, usize, tree.stack_pos[i], tree.stack_count[i])
+			map_draw_sprite_node(c, app, sprites, &tree, i,
+				Rect{x = sx + ubox.x, y = sy + ubox.y, w = ubox.w, h = ubox.h}, map_rect)
 			if opt.ai_info {
 				sidx := engine.init_side_index_by_id(st, sp.side_id)
 				if sidx >= 0 && engine.sc_side_has_ai(st, sidx) {
 					canvas_fill_rect(c, sx, sy, hw, max(hh / 12, 2), 255, 225, 40, 230)
 				}
 			}
-			if opt.unit_names && hw >= 16 && len(sp.utype_name) > 0 {
-				theme_text_clipped(c, map_rect, sx + 1, sy + hh - 9, sp.utype_name, Theme_Color{235, 240, 248, 230}, 1.0)
-			}
-			if sp.is_own && sp.uid == g.selected_unit {
-				// Frame only the selected unit's own sprite; nested cargo keeps
-				// its compact IN badge without looking like a second selection.
-				map_draw_marquee_rect(c, Rect{x = ux - 2, y = uy - 2, w = usize + 4, h = usize + 4}, app.marquee_phase)
-				if sp.hp_max > 0 {
-					bar_w := clamp(usize, 12, 24)
-					map_draw_health_bar(c, ux + (usize - bar_w) / 2, uy + usize + 1, bar_w, 4, sp.hp, sp.hp_max)
-				}
+			if opt.unit_names && hw >= 16 && len(sp.name) > 0 {
+				// Classic draw_unit_name places the unit proper name just to the
+				// right of the cell, vertically centered.
+				map_draw_unit_label(c, map_rect, sx + hw + 1, sy + hh / 2, sp.name)
 			}
 		}
 	}
-
+	map_draw_blasts(app, c, map_rect)
 	canvas_pop_clip(c, old_clip)
 }

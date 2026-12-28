@@ -252,7 +252,8 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	theme_fill(c, lay.header, Theme_Color{31, 42, 62, 255})
 	canvas_fill_rect(c, 0, lay.header.h - 1, lay.header.w, 1, T_ACCENT[0], T_ACCENT[1], T_ACCENT[2], 255)
 	theme_text_clipped(c, lay.header, 14, 9, "XCONQ MERCURIUS", T_TEXT, 1.8)
-	theme_text_clipped(c, lay.header, 220, 12, "NEW GAME SETUP", T_ACCENT, 1.4)
+	sub_x := 14 + text_width("XCONQ MERCURIUS", 1.8) + 10
+	theme_text_clipped(c, lay.header, sub_x, 12, "NEW GAME SETUP", T_ACCENT, 1.4)
 	header_btns := [6]struct{label: string, kind: Hot_Kind}{
 		{"Open", .SetupOpen}, {"Prefs", .SetupPrefs}, {"Host", .SetupHost},
 		{"Join", .SetupJoin}, {"Help", .SetupHelp}, {"Quit", .SetupQuit},
@@ -561,10 +562,14 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		role_label = "Role"
 	}
 	btn_defs := [8]struct{label: string, w: int}{
-		{role_label, 46}, {"Exch", 38}, {"Rand", 42}, {"Rename", 54}, {"+Side", 44}, {"Remove", 50}, {"Adv-", 36}, {"Adv+", 36},
+		{role_label, 43}, {"Exch", 36}, {"Rand", 36}, {"Rename", 50}, {"+Side", 43}, {"Remove", 50}, {"Adv-", 36}, {"Adv+", 36},
 	}
 	bx := pb.x
 	selected_ok := m.selected_player >= 0 && m.selected_player < len(m.players)
+	btn_gap := 2
+	total_btn_w := 0
+	for b in btn_defs { total_btn_w += b.w }
+	if total_btn_w + btn_gap * (len(btn_defs) - 1) > pb.w { btn_gap = 1 }
 	for b, bi in btn_defs {
 		if bx + b.w > pb.x + pb.w { break }
 		br := Rect{x = bx, y = pb.y + 1, w = b.w, h = 18}
@@ -581,7 +586,7 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		case 7: hot_kind = .SetupAdvUp
 		}
 		app_list_add_hot(app, br, hot_kind, m.selected_player, 0, b.label)
-		bx += b.w + 3
+		bx += b.w + btn_gap
 	}
 
 	// Start Game button.
@@ -594,6 +599,16 @@ setup_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	// Footer.
 	theme_fill(c, lay.footer, T_FOOTER)
 	canvas_fill_rect(c, 0, lay.footer.y, lay.footer.w, 1, T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
-	theme_text_clipped(c, lay.footer, 8, lay.footer.y + 6, "Click module  |  Tab search  |  Up/Down select  |  Wheel/^/v scroll  |  Start Game", T_TEXT_DIM, 1.0)
-	theme_text_clipped(c, lay.footer, max(300, lay.footer.w - 160), lay.footer.y + 6, "Esc quits setup", T_TEXT_DIM, 1.0)
+	right_hint := "Esc quits setup"
+	right_w := text_width(right_hint, 1.0)
+	right_x := lay.footer.w - right_w - 8
+	left_full := "Click module  |  Tab search  |  Up/Down select  |  Wheel/^/v scroll  |  Start Game"
+	left_short := "Click module | Search | Start Game"
+	left_hint := left_full
+	if text_width(left_full, 1.0) + 16 + right_w + 8 > lay.footer.w {
+		left_hint = left_short
+	}
+	left_clip := Rect{x = 0, y = lay.footer.y, w = max(1, right_x - 8), h = lay.footer.h}
+	theme_text_clipped(c, left_clip, 8, lay.footer.y + 6, left_hint, T_TEXT_DIM, 1.0)
+	theme_text_clipped(c, lay.footer, right_x, lay.footer.y + 6, right_hint, T_TEXT_DIM, 1.0)
 }

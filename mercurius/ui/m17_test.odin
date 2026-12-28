@@ -7,6 +7,7 @@ import "core:testing"
 import "core:time"
 
 import "mercurius:engine"
+import "mercurius:gdl"
 
 // M17 P0/P1 proof: structured action offers, target mode, and deterministic
 // parity with the equivalent scripted command path.
@@ -551,6 +552,9 @@ m17_unit_orders_tasks_standing_orders_side_controls_and_agreements :: proc(t: ^t
 	testing.expect(t, asleep)
 	testing.expect(t, app_handle_menu_action(&app, .Wake))
 	testing.expect(t, strings.contains(app.game.status, "ok wake"))
+	// Sleeping the previously selected unit advances selection; return to the
+	// factory before queueing the sentry task.
+	testing.expect(t, app_select_unit(&app, 1))
 
 	// Task picker queues a sentry task with numeric argument.
 	testing.expect(t, app_handle_menu_action(&app, .Tasks))
@@ -1352,9 +1356,70 @@ m17_playable_matrix_representative_modules_save_load_and_game_over :: proc(t: ^t
 	testing.expect(t, app_run_command(&app2, "(1 1 finall)"))
 	testing.expect_value(t, app2.dialog, .GameOver)
 	testing.expect(t, strings.contains(app2.game.status, "Game over"))
-	app_close_dialog(&app2)
+	// Ranking scorekeepers report authoritative unit point values, not a raw
+	// zero score counter.
+	score_rows := engine.runtime_ui_side_statuses(&app2.game.rt)
+	found_winner_score := false
+	for &row in score_rows {
+		if row.id == 1 {
+			found_winner_score = row.score > 0 && strings.contains(row.score_text, "Last:")
+		}
+	}
+	engine.runtime_ui_side_statuses_destroy(score_rows)
+	testing.expect(t, found_winner_score)
+	score_report := app_side_report(&app2, true)
+	testing.expect(t, strings.contains(score_report, "Last:"))
+	testing.expect(t, !strings.contains(score_report, "score=0"))
+	delete(score_report)
+	// Continue dismisses the game-over modal and allows inspecting/panning/zooming
+	// the revealed post-game map.
+	fb_go, go_err := framebuffer_create(960, 600)
+	testing.expect_value(t, go_err, "")
+	defer framebuffer_destroy(&fb_go)
+	ui_app_draw(&app2, &fb_go)
+	continue_hot, cok := app_test_find_hot(&app2, .DialogClose)
+	testing.expect(t, cok && continue_hot.label == "Continue")
+	testing.expect(t, app_test_click_hot(&app2, &fb_go, .DialogClose))
+	testing.expect_value(t, app2.dialog, .None)
+	lrg := app_game_map_rect(&app2, fb_go.width, fb_go.height)
+	app_map_center_on(&app2, lrg, 4, 4)
+	app_map_clamp(&app2, lrg)
+	z_before := app2.game.mapview.zoom_idx
+	_ = app_handle_event(&app2, ui_event_wheel(lrg.x + lrg.w / 2, lrg.y + lrg.h / 2, 1))
+	testing.expect(t, app2.game.mapview.zoom_idx != z_before)
+	ox_before := app2.game.mapview.origin_x
+	_ = app_handle_event(&app2, ui_event_mouse_down(lrg.x + lrg.w / 2, lrg.y + lrg.h / 2, 3))
+	_ = app_handle_event(&app2, ui_event_mouse_move(lrg.x + lrg.w / 2 + 32, lrg.y + lrg.h / 2))
+	_ = app_handle_event(&app2, ui_event_mouse_up(lrg.x + lrg.w / 2 + 32, lrg.y + lrg.h / 2, 3))
+	testing.expect(t, app2.game.mapview.origin_x != ox_before)
 	testing.expect(t, app_handle_menu_action(&app2, .NewGame))
 	testing.expect_value(t, app2.screen, .Setup)
+}
+
+@(test)
+m17_game_over_reveals_map_and_all_units_for_inspection :: proc(t: ^testing.T) {
+	app, err := ui_app_new("lib", ".")
+	testing.expect_value(t, err, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "intro")
+	testing.expect(t, app_start_game(&app, 12345))
+	// A far cell is initially fogged in the intro projection.
+	before := engine.runtime_ui_cell_info(&app.game.rt, &app.game.proj, 18, 9)
+	testing.expect(t, !before.visible)
+	// End-of-game show_all reveals the complete map and every live unit view.
+	engine.sc_end_the_game(&app.game.rt.st)
+	p, ok := engine.projection_build(&app.game.rt.st, 1)
+	testing.expect(t, ok)
+	defer engine.projection_clear(&p)
+	after := engine.runtime_ui_cell_info(&app.game.rt, &p, 18, 9)
+	testing.expect(t, after.visible)
+	actual_tt := engine.i_terrain_at(&app.game.rt.st, 18, 9)
+	testing.expect_value(t, after.terrain_type, actual_tt)
+	found_vetpi := false
+	for &e in p.unit_views {
+		if e.name == "Vetpi" { found_vetpi = true }
+	}
+	testing.expect(t, found_vetpi)
 }
 
 @(test)
@@ -1513,6 +1578,11 @@ m17_real_pointer_map_click_select_move_attack_modes_and_drag :: proc(t: ^testing
 	_ = app_handle_event(&app, ui_event_mouse_move(px, py))
 	_ = app_handle_event(&app, ui_event_mouse_down(px, py, 1))
 	_ = app_handle_event(&app, ui_event_mouse_up(px, py, 1))
+	// The starting unit is auto-selected; clicking it toggles selection off,
+	// and clicking it again re-selects it.
+	testing.expect_value(t, app.game.selected_unit, i32(-1))
+	_ = app_handle_event(&app, ui_event_mouse_down(px, py, 1))
+	_ = app_handle_event(&app, ui_event_mouse_up(px, py, 1))
 	testing.expect_value(t, app.game.selected_unit, i32(1))
 
 	ui_app_draw(&app, &fb)
@@ -1549,6 +1619,8 @@ m17_real_pointer_map_click_select_move_attack_modes_and_drag :: proc(t: ^testing
 	testing.expect(t, app_start_game(&app_s, 12345))
 	testing.expect(t, app_handle_menu_action(&app_s, .SurveyMode))
 	testing.expect_value(t, app_s.game.input_mode, Input_Mode.Survey)
+	m17_test_pointer_click_cell(&app_s, &fb, 10, 7, 1)
+	testing.expect_value(t, app_s.game.selected_unit, i32(-1))
 	m17_test_pointer_click_cell(&app_s, &fb, 10, 7, 1)
 	testing.expect_value(t, app_s.game.selected_unit, i32(1))
 	// Left click on an empty cell clears selection without moving.
@@ -1588,6 +1660,19 @@ m17_real_pointer_map_click_select_move_attack_modes_and_drag :: proc(t: ^testing
 	testing.expect(t, strings.contains(app_a.game.status, "action-done"))
 	enemy2 := engine.runtime_query_unit_for_side(&app_a.game.rt, 1, 4)
 	testing.expect(t, !enemy2.found || !enemy2.alive || enemy2.hp <= hp_before)
+	// One attack is resolved without locking the actor into an overrun/full
+	// fight: it remains in place with ACP left and can disengage to another cell.
+	attack_q := app_selected_query(&app_a)
+	testing.expect_value(t, app_a.game.selected_unit, i32(3))
+	testing.expect(t, attack_q.found && attack_q.acp > 0)
+	testing.expect_value(t, attack_q.x, i32(4))
+	testing.expect_value(t, attack_q.y, i32(2))
+	m17_test_pointer_click_cell(&app_a, &fb, 3, 2, 1)
+	testing.expect(t, strings.contains(app_a.game.status, "tries [move"))
+	moved_q := app_selected_query(&app_a)
+	testing.expect(t, moved_q.found)
+	testing.expect_value(t, moved_q.x, i32(3))
+	testing.expect_value(t, moved_q.y, i32(2))
 }
 
 app_s_selected_query :: proc(app: ^UI_App) -> engine.Query_Unit_Result {
@@ -1726,7 +1811,14 @@ m17_visible_map_controls_minimap_hover_and_autoscroll :: proc(t: ^testing.T) {
 	ox := app.game.mapview.origin_x
 	_ = app_handle_event(&app, ui_event_mouse_move(lr.x + lr.w - 3, lr.y + lr.h / 2))
 	testing.expect(t, app.game.mapview.origin_x != ox || app.game.mapview.origin_y != 0)
-	testing.expect_value(t, ui_app_cursor_kind(&app), UI_Cursor_Kind.Move)
+	testing.expect_value(t, ui_app_cursor_kind(&app), UI_Cursor_Kind.PanE)
+	// Drag panning reports the live movement direction rather than a static
+	// four-way move cursor.
+	_ = app_handle_event(&app, ui_event_mouse_move(lr.x + lr.w / 2, lr.y + lr.h / 2))
+	_ = app_handle_event(&app, ui_event_mouse_down(lr.x + lr.w / 2, lr.y + lr.h / 2, 3))
+	_ = app_handle_event(&app, ui_event_mouse_move(lr.x + lr.w / 2 + 24, lr.y + lr.h / 2 + 18))
+	testing.expect_value(t, ui_app_cursor_kind(&app), UI_Cursor_Kind.PanSE)
+	_ = app_handle_event(&app, ui_event_mouse_up(lr.x + lr.w / 2 + 24, lr.y + lr.h / 2 + 18, 3))
 	ui_app_draw(&app, &fb)
 	z_hot, _ := find_ctrl(&app, .ZoomIn)
 	_ = app_handle_event(&app, ui_event_mouse_move(z_hot.rect.x + 4, z_hot.rect.y + 4))
@@ -2388,7 +2480,14 @@ m17_mouse_only_playthrough_modules_and_fixtures :: proc(t: ^testing.T) {
 			ui_app_draw(&app, &fb)
 			app_map_center_on(&app, app_game_map_rect(&app, app.canvas_w, app.canvas_h), 10, 8)
 			app_map_clamp(&app, app_game_map_rect(&app, app.canvas_w, app.canvas_h))
-			m17_test_pointer_click_cell(&app, &fb, 10, 7, 1)
+			if app.game.selected_unit != 1 {
+				m17_test_pointer_click_cell(&app, &fb, 10, 7, 1)
+			} else {
+				// Toggle off then back on through real pointer clicks.
+				m17_test_pointer_click_cell(&app, &fb, 10, 7, 1)
+				testing.expect_value(t, app.game.selected_unit, i32(-1))
+				m17_test_pointer_click_cell(&app, &fb, 10, 7, 1)
+			}
 			testing.expect_value(t, app.game.selected_unit, i32(1))
 			m17_test_pointer_click_cell(&app, &fb, 10, 8, 1)
 			testing.expect(t, strings.contains(app.game.status, "action-done"))
@@ -2419,9 +2518,21 @@ m17_mouse_only_playthrough_modules_and_fixtures :: proc(t: ^testing.T) {
 	m17_test_pointer_click_cell(&app_c, &fb, own.x, own.y, 1)
 	testing.expect_value(t, app_c.game.selected_unit, i32(3))
 	m17_test_pointer_click_cell(&app_c, &fb, enemy.x, enemy.y, 1)
+	testing.expect(t, strings.contains(app_c.game.status, "tries [attack"))
 	testing.expect(t, strings.contains(app_c.game.status, "action-done"))
+	// While blast beats play, the map keeps the pre-combat projection so blood
+	// spray and removal/capture transitions stay synchronized; it clears after
+	// the queue drains to the authoritative final state.
+	testing.expect(t, len(engine.runtime_ui_blasts(&app_c.game.rt)) > 0)
+	testing.expect(t, app_c.game.anim_proj_valid)
+	for i := 0; i < 400 && len(engine.runtime_ui_blasts(&app_c.game.rt)) > 0; i += 1 {
+		app_tick_turn(&app_c)
+	}
+	testing.expect_value(t, len(engine.runtime_ui_blasts(&app_c.game.rt)), 0)
+	testing.expect(t, !app_c.game.anim_proj_valid)
 
-	// Transport fixture: pointer select tank, click own barge to enter.
+	// Transport fixture: left click selects another own unit; right click is the
+	// always-move/enter gesture even onto a friendly transport.
 	tr_save := "out/mercurius/tmp/m17_p64_transport.mrcs"
 	rtt, rt_err := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m5_transport.g", 12345)
 	testing.expect_value(t, rt_err, "")
@@ -2437,10 +2548,31 @@ m17_mouse_only_playthrough_modules_and_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, tank.found && barge.found)
 	app_map_center_on(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h), f32(tank.x), f32(tank.y))
 	app_map_clamp(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h))
+	if app_t.game.selected_unit == 1 {
+		m17_test_pointer_click_cell(&app_t, &fb, tank.x, tank.y, 1)
+		testing.expect_value(t, app_t.game.selected_unit, i32(-1))
+	}
 	m17_test_pointer_click_cell(&app_t, &fb, tank.x, tank.y, 1)
 	testing.expect_value(t, app_t.game.selected_unit, i32(1))
+	// Left click on the adjacent friendly barge selects it instead of moving or
+	// loading the previously selected tank.
 	m17_test_pointer_click_cell(&app_t, &fb, barge.x, barge.y, 1)
+	testing.expect_value(t, app_t.game.selected_unit, i32(2))
+	q_barge_sel := app_selected_query(&app_t)
+	testing.expect_value(t, q_barge_sel.x, barge.x)
+	testing.expect_value(t, q_barge_sel.y, barge.y)
+	testing.expect(t, !strings.contains(app_t.game.status, "action-done"))
+	qt_still := engine.runtime_query_unit_for_side(&app_t.game.rt, 1, 1)
+	testing.expect_value(t, qt_still.x, tank.x)
+	testing.expect_value(t, qt_still.y, tank.y)
+	testing.expect_value(t, qt_still.transport_uid, i32(-1))
+	// Select the tank again, then right-click the barge to enter it.
+	m17_test_pointer_click_cell(&app_t, &fb, tank.x, tank.y, 1)
+	testing.expect_value(t, app_t.game.selected_unit, i32(1))
+	m17_test_pointer_click_cell(&app_t, &fb, barge.x, barge.y, 3)
 	testing.expect(t, strings.contains(app_t.game.status, "action-done"))
+	qt_entered := engine.runtime_query_unit_for_side(&app_t.game.rt, 1, 1)
+	testing.expect_value(t, qt_entered.transport_uid, i32(2))
 
 	// Economy fixture: select factory, click Extract offer, target cell, choose
 	// material and step numeric value through mouse hot regions.
@@ -2458,6 +2590,10 @@ m17_mouse_only_playthrough_modules_and_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, fac.found)
 	app_map_center_on(&app_e, app_game_map_rect(&app_e, app_e.canvas_w, app_e.canvas_h), f32(fac.x), f32(fac.y))
 	app_map_clamp(&app_e, app_game_map_rect(&app_e, app_e.canvas_w, app_e.canvas_h))
+	if app_e.game.selected_unit == 1 {
+		m17_test_pointer_click_cell(&app_e, &fb, fac.x, fac.y, 1)
+		testing.expect_value(t, app_e.game.selected_unit, i32(-1))
+	}
 	m17_test_pointer_click_cell(&app_e, &fb, fac.x, fac.y, 1)
 	testing.expect_value(t, app_e.game.selected_unit, i32(1))
 	ui_app_draw(&app_e, &fb)
@@ -2497,6 +2633,10 @@ m17_mouse_only_playthrough_modules_and_fixtures :: proc(t: ^testing.T) {
 	testing.expect(t, lab.found)
 	app_map_center_on(&app_r, app_game_map_rect(&app_r, app_r.canvas_w, app_r.canvas_h), f32(lab.x), f32(lab.y))
 	app_map_clamp(&app_r, app_game_map_rect(&app_r, app_r.canvas_w, app_r.canvas_h))
+	if app_r.game.selected_unit == 1 {
+		m17_test_pointer_click_cell(&app_r, &fb, lab.x, lab.y, 1)
+		testing.expect_value(t, app_r.game.selected_unit, i32(-1))
+	}
 	m17_test_pointer_click_cell(&app_r, &fb, lab.x, lab.y, 1)
 	testing.expect_value(t, app_r.game.selected_unit, i32(1))
 	ui_app_draw(&app_r, &fb)
@@ -2653,8 +2793,10 @@ m17_log_wrap_expand_select_copy_and_transport_visibility :: proc(t: ^testing.T) 
 	app_map_center_on(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h), 4, 6)
 	app_map_clamp(&app_t, app_game_map_rect(&app_t, app_t.canvas_w, app_t.canvas_h))
 	m17_test_pointer_click_cell(&app_t, &fb, 4, 6, 1)
+	testing.expect_value(t, app_t.game.selected_unit, i32(-1))
+	m17_test_pointer_click_cell(&app_t, &fb, 4, 6, 1)
 	testing.expect_value(t, app_t.game.selected_unit, i32(1))
-	m17_test_pointer_click_cell(&app_t, &fb, 5, 6, 1)
+	m17_test_pointer_click_cell(&app_t, &fb, 5, 6, 3)
 	testing.expect(t, strings.contains(app_t.game.status, "action-done"))
 	q_tank := app_selected_query(&app_t)
 	testing.expect(t, q_tank.found)
@@ -2672,7 +2814,7 @@ m17_log_wrap_expand_select_copy_and_transport_visibility :: proc(t: ^testing.T) 
 		if sp.uid == 1 && sp.inside_transport && sp.transport_uid == 2 { found_inside = true }
 		if sp.uid == 2 && sp.occupant_count >= 1 { found_cargo = true }
 	}
-	delete(sprites)
+	engine.runtime_ui_unit_sprites_destroy(sprites)
 	testing.expect(t, found_inside && found_cargo)
 
 	// Selected-unit marquee animates and card/map health bar renders.
@@ -2694,8 +2836,8 @@ m17_log_wrap_expand_select_copy_and_transport_visibility :: proc(t: ^testing.T) 
 	}
 	testing.expect(t, diff > 0)
 	lay := game_layout(app_t.canvas_w, app_t.canvas_h)
-	bar_x := lay.card.x + 24 + max(20, lay.card.w - 38) / 2
-	bar_y := lay.card.y + 17 + 25 + 1 + 4
+	bar_x := lay.card.x + 28 + max(20, lay.card.w - 38) / 2
+	bar_y := lay.card.y + 17 + 33 + 2 + 4
 	i_bar := (bar_y * fb.width + bar_x) * 4
 	testing.expect_value(t, fb.pixels[i_bar], u8(104))
 	testing.expect_value(t, fb.pixels[i_bar + 1], u8(214))
@@ -2735,10 +2877,10 @@ m17_intro_nested_infantry_autostart_selection_and_move :: proc(t: ^testing.T) {
 	ui_app_draw(&app, &fb)
 	m17_test_pointer_click_cell(&app, &fb, 12, 10, 1)
 	testing.expect_value(t, app.game.selected_unit, i32(12))
-	testing.expect(t, strings.contains(app.game.status, "Selected town #12"))
+	testing.expect(t, strings.contains(app.game.status, "Selected your town Jinod"))
 	m17_test_pointer_click_cell(&app, &fb, 12, 10, 1)
 	testing.expect_value(t, app.game.selected_unit, i32(14))
-	testing.expect(t, strings.contains(app.game.status, "Selected infantry #14"))
+	testing.expect(t, strings.contains(app.game.status, "Selected your 1st infantry"))
 	m17_test_pointer_click_cell(&app, &fb, 13, 10, 1)
 	testing.expect(t, strings.contains(app.game.status, "move 13 10 0"))
 	testing.expect(t, strings.contains(app.game.status, "action-done"))
@@ -2765,4 +2907,381 @@ m17_intro_nested_infantry_autostart_selection_and_move :: proc(t: ^testing.T) {
 	testing.expect(t, !engine.runtime_turn_loop_active(&app_inc.game.rt))
 	testing.expect_value(t, engine.init_globals_get_int(&app_inc.game.rt.st, "turn"), i64(4))
 	testing.expect_value(t, app_inc.game.selected_unit, i32(14))
+}
+
+@(test)
+m17_intro_build_control_nested_autonext_and_blast_feedback :: proc(t: ^testing.T) {
+	app, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app)
+	app_setup_select_module(&app, "intro")
+	testing.expect(t, app_start_game(&app, 12345))
+	// Intro's AI opponent must be scheduled as an authoritative mplayer.
+	testing.expect_value(t, app_current_side_ai_type(&app, 2), "mplayer")
+	// Log lines are chronological and notice scrolling moves the viewport toward
+	// older lines when clicking the up arrow.
+	testing.expect(t, len(app.game.log_lines) > 0)
+	last_line := app.game.log_lines[len(app.game.log_lines) - 1]
+	testing.expect(t, strings.has_prefix(last_line, "Started intro."))
+	for li in 0 ..< 12 {
+		app_set_status(&app, fmt.tprintf("log scroll probe line %d", li))
+	}
+	fb_log, ferr_log := framebuffer_create(960, 600)
+	testing.expect_value(t, ferr_log, "")
+	defer framebuffer_destroy(&fb_log)
+	ui_app_draw(&app, &fb_log)
+	testing.expect(t, app.notice_max_scroll > 0)
+	app.notice_scroll = 0
+	ui_app_draw(&app, &fb_log)
+	up_before := app.notice_scroll
+	for h in app.hots {
+		if h.kind == .NoticeScrollUp {
+			_ = app_handle_event(&app, ui_event_mouse_down(h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2, 1))
+			_ = app_handle_event(&app, ui_event_mouse_up(h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2, 1))
+			break
+		}
+	}
+	testing.expect(t, app.notice_scroll > up_before)
+	ui_app_draw(&app, &fb_log)
+	for h in app.hots {
+		if h.kind == .NoticeScrollDown {
+			_ = app_handle_event(&app, ui_event_mouse_down(h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2, 1))
+			_ = app_handle_event(&app, ui_event_mouse_up(h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2, 1))
+			break
+		}
+	}
+	testing.expect_value(t, app.notice_scroll, 0)
+	testing.expect(t, app_select_unit(&app, 12))
+
+	// Nested town occupant exists in the side projection and groups under the town.
+	sprites := engine.runtime_ui_unit_sprites(&app.game.rt, &app.game.proj)
+	defer engine.runtime_ui_unit_sprites_destroy(sprites)
+	town_idx := -1
+	inf_idx := -1
+	inf_inside := false
+	for &sp, si in sprites {
+		if sp.uid == 12 && sp.utype_name == "town" {
+			town_idx = si
+			testing.expect(t, sp.occupant_count > 0)
+		}
+		if sp.uid == 14 && sp.utype_name == "infantry" {
+			inf_idx = si
+			inf_inside = sp.inside_transport && sp.transport_uid == 12
+		}
+	}
+	testing.expect(t, town_idx >= 0 && inf_idx >= 0 && inf_inside)
+	tree := map_sprite_tree_build(sprites)
+	defer map_sprite_tree_destroy(&tree)
+	testing.expect_value(t, tree.parent[inf_idx], town_idx)
+	testing.expect(t, tree.child_count[town_idx] >= 1)
+
+	// Build menu/control opens authoritative choices; clicking the unit-type
+	// panel entry queues a build order for the town instead of only changing the
+	// selected-type display.
+	inf_type := -1
+	for &row, ri in app.game.rt.st.units_def.rows {
+		if row.name == "infantry" { inf_type = ri; break }
+	}
+	testing.expect(t, inf_type >= 0)
+	construct_before := 0
+	for &u in app.game.rt.st.units {
+		if u.used && u.id == 12 {
+			for &task in u.tasks {
+				if task.kind == i32(engine.Task_Index.Construct) &&
+					task.args[0] == i32(inf_type) {
+					construct_before += 1
+				}
+			}
+			break
+		}
+	}
+	build_cost := engine.runtime_ui_build_cost_text(&app.game.rt, app.game.viewer_side, 12, i32(inf_type))
+	testing.expect(t, strings.contains(build_cost, "CP"))
+	delete(build_cost)
+	// Unit-list rows expose both completed and in-progress counts.
+	build_label := game_build_row_label(engine.UI_Unit_Type_Info{
+		name = "infantry", count = 2, incomplete = 1,
+	})
+	testing.expect(t, strings.contains(build_label, "infantry"))
+	testing.expect(t, strings.contains(build_label, "2"))
+	testing.expect(t, strings.contains(build_label, "(1)"))
+	// The right-side build list is always available; buildable rows queue
+	// construction directly without first opening a separate Build palette.
+	ui_app_draw(&app, &fb_log)
+	build_row_found := false
+	build_row_rect: Rect
+	build_row_type: i32
+	for h in app.hots {
+		if h.kind == .GameUnitType && h.b != 0 {
+			build_row_found = true
+			build_row_rect = h.rect
+			build_row_type = i32(h.a)
+			break
+		}
+	}
+	testing.expect(t, build_row_found)
+	testing.expect(t, !app.pending_active)
+	app_unit_type_click(&app, i32(inf_type))
+	if app.pending_active && app.pending_kind == -8 {
+		ui_app_click_cell(&app, 12, 10)
+	}
+	testing.expect(t, !app.pending_active)
+	testing.expect(t, strings.contains(app.game.status, "will build"))
+	construct_after := 0
+	for &u in app.game.rt.st.units {
+		if u.used && u.id == 12 {
+			for &task in u.tasks {
+				if task.kind == i32(engine.Task_Index.Construct) &&
+					task.args[0] == i32(inf_type) {
+					construct_after += 1
+				}
+			}
+			break
+		}
+	}
+	testing.expect(t, construct_after > construct_before)
+	single_run_found := false
+	for &u in app.game.rt.st.units {
+		if u.used && u.id == 12 {
+			for &task in u.tasks {
+				if task.kind == i32(engine.Task_Index.Construct) &&
+					task.args[0] == i32(inf_type) && task.args[1] == 1 {
+					single_run_found = true
+				}
+			}
+			break
+		}
+	}
+	testing.expect(t, single_run_found)
+
+	// Hovering a build row shows the large unit icon and click hints.
+	// Re-select the town after refresh auto-next so its build row is live.
+	testing.expect(t, app_select_unit(&app, 12))
+	ui_app_draw(&app, &fb_log)
+	build_row_rect = {}
+	build_row_type = 0
+	for h in app.hots {
+		if h.kind == .GameUnitType && h.b != 0 && h.label == "infantry" {
+			build_row_rect = h.rect
+			build_row_type = i32(h.a)
+			break
+		}
+	}
+	testing.expect(t, build_row_type == i32(inf_type))
+	_ = app_handle_event(&app, ui_event_mouse_move(build_row_rect.x + 4, build_row_rect.y + 4))
+	ui_app_draw(&app, &fb_log)
+	// The build-row hover panel renders a large 48px unit icon beside the name,
+	// cost, and click hints (not just the 13px row-list icon or text only).
+	lay_hover := game_layout(960, 600)
+	cost_tip := engine.runtime_ui_build_cost_text(&app.game.rt, app.game.viewer_side, 12, i32(inf_type))
+	def_tip_w := max(text_width("infantry", 1.05),
+		max(text_width(cost_tip, 0.85), max(text_width("Left-click: single production", 0.9),
+			text_width("Right-click: continuous production", 0.9))))
+	delete(cost_tip)
+	tip_w := min(lay_hover.map_rect.w - 8, max(180, 48 + def_tip_w + 28))
+	tip_h := max(48, 62) + 12
+	tip_x := clamp(build_row_rect.x + 4 + 12, lay_hover.map_rect.x + 2,
+		lay_hover.map_rect.x + lay_hover.map_rect.w - tip_w - 2)
+	tip_y := clamp(build_row_rect.y + 4 + 18, lay_hover.map_rect.y + 2,
+		lay_hover.map_rect.y + lay_hover.map_rect.h - tip_h - 2)
+	icon_lit := 0
+	for yy in tip_y + 13 ..< tip_y + 13 + 48 {
+		for xx in tip_x + 7 ..< tip_x + 7 + 48 {
+			i := (yy * fb_log.width + xx) * 4
+			if abs(int(fb_log.pixels[i]) - 20) > 24 ||
+				abs(int(fb_log.pixels[i + 1]) - 30) > 24 ||
+				abs(int(fb_log.pixels[i + 2]) - 46) > 24 {
+				icon_lit += 1
+			}
+		}
+	}
+	testing.expect(t, icon_lit > 100)
+
+	// Right-click queues continuous production (classic run length 99);
+	// left-click remains a single-unit order above.
+	_ = app_handle_event(&app, ui_event_mouse_down(build_row_rect.x + 4, build_row_rect.y + 4, 3))
+	_ = app_handle_event(&app, ui_event_mouse_up(build_row_rect.x + 4, build_row_rect.y + 4, 3))
+	testing.expect(t, strings.contains(app.game.status, "keep building"))
+	continuous_run_found := false
+	for &u in app.game.rt.st.units {
+		if u.used && u.id == 12 {
+			for &task in u.tasks {
+				if task.kind == i32(engine.Task_Index.Construct) &&
+					task.args[0] == build_row_type &&
+					task.args[1] == i32(engine.UI_BUILD_CONTINUOUS_RUN) {
+					continuous_run_found = true
+				}
+			}
+			break
+		}
+	}
+	testing.expect(t, continuous_run_found)
+
+	// Auto-next: exhausting the selected actor advances selection to another
+	// ready owned unit through the authoritative engine policy/UI refresh.
+	auto_path := "out/mercurius/tmp/m17_intro_autonext.mrcs"
+	rt_auto, rerr := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m6_attack.g", 12345)
+	testing.expect_value(t, rerr, "")
+	_ = engine.runtime_run_turn(&rt_auto)
+	testing.expect_value(t, engine.runtime_save_file(&rt_auto, auto_path, "."), "")
+	engine.runtime_destroy(&rt_auto)
+	app_auto, aaerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aaerr, "")
+	defer ui_app_destroy(&app_auto)
+	testing.expect(t, app_load_game_file(&app_auto, auto_path))
+	testing.expect(t, app_select_unit(&app_auto, 3))
+	for &u in app_auto.game.rt.st.units {
+		if u.used && u.id == 3 { u.acp = 0; break }
+	}
+	testing.expect_value(t, engine.runtime_ui_autonext_unit(
+		&app_auto.game.rt, app_auto.game.viewer_side, 3), i32(5))
+	_ = app_game_refresh(&app_auto)
+	testing.expect(t, app_auto.game.selected_unit > 0 && app_auto.game.selected_unit != 3)
+
+	// Blast feedback is generated from authoritative combat and expires by TTL.
+	rt, rerr2 := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m6_attack.g", 12345)
+	testing.expect_value(t, rerr2, "")
+	_ = engine.runtime_run_turn(&rt)
+	defer engine.runtime_destroy(&rt)
+	enemy := engine.runtime_query_unit_for_side(&rt, 1, 4)
+	testing.expect(t, enemy.found)
+	res, handled := engine.runtime_ui_click_cell(&rt, 1, 3, enemy.x, enemy.y, 4)
+	testing.expect(t, handled)
+	engine.net_command_result_destroy(&res)
+	testing.expect(t, len(engine.runtime_ui_blasts(&rt)) > 0)
+	for i := 0; i < 300 && len(engine.runtime_ui_blasts(&rt)) > 0; i += 1 {
+		_ = engine.runtime_ui_tick_blasts(&rt)
+	}
+	testing.expect_value(t, len(engine.runtime_ui_blasts(&rt)), 0)
+}
+
+@(test)
+m17_reserve_delay_selection_advance_and_distinct_offer_icons :: proc(t: ^testing.T) {
+	// Every GDL action offer glyph must be distinct and meaningful.
+	kinds := make([dynamic]Action_Icon_Kind)
+	defer delete(kinds)
+	for i in 1 ..< len(gdl.ACTION_DEFS) {
+		k := action_icon_for_offer(gdl.ACTION_DEFS[i].name)
+		testing.expect(t, k != .Star)
+		for prev in kinds { testing.expect(t, prev != k) }
+		append(&kinds, k)
+	}
+	testing.expect_value(t, len(kinds), len(gdl.ACTION_DEFS) - 1)
+
+	save_path := "out/mercurius/tmp/m17_reserve_delay.mrcs"
+	_ = os.make_directory_all("out/mercurius/tmp")
+	rt, err := engine.runtime_init_game("lib", "mercurius/tests/fixtures/m7_economy.g", 12345)
+	testing.expect_value(t, err, "")
+	_ = engine.runtime_run_turn(&rt)
+	testing.expect_value(t, engine.runtime_save_file(&rt, save_path, "."), "")
+	engine.runtime_destroy(&rt)
+
+	app, aerr := ui_app_new("lib", ".")
+	testing.expect_value(t, aerr, "")
+	defer ui_app_destroy(&app)
+	testing.expect(t, app_load_game_file(&app, save_path))
+
+	// Reserve skips the unit's turn and advances the UI to another ready unit.
+	testing.expect(t, app_select_unit(&app, 1))
+	testing.expect(t, engine.runtime_ui_unit_has_moves(&app.game.rt, app.game.viewer_side, 1))
+	app_dyn_order_action(&app, .Reserve)
+	testing.expect(t, !engine.runtime_ui_unit_has_moves(&app.game.rt, app.game.viewer_side, 1))
+	testing.expect(t, app.game.selected_unit > 0 && app.game.selected_unit != 1)
+	reserved := false
+	for &u in app.game.rt.st.units {
+		if u.used && u.id == 1 { reserved = u.plan_reserve; break }
+	}
+	testing.expect(t, reserved)
+
+	// Delay also skips the selected unit for now and advances selection.
+	testing.expect(t, app_select_unit(&app, 2))
+	testing.expect(t, engine.runtime_ui_unit_has_moves(&app.game.rt, app.game.viewer_side, 2))
+	testing.expect(t, app_handle_menu_action(&app, .Delay))
+	testing.expect(t, !engine.runtime_ui_unit_has_moves(&app.game.rt, app.game.viewer_side, 2))
+	testing.expect(t, app.game.selected_unit > 0 && app.game.selected_unit != 2)
+	delayed := false
+	for &u in app.game.rt.st.units {
+		if u.used && u.id == 2 { delayed = u.plan_delayed; break }
+	}
+	testing.expect(t, delayed)
+}
+
+@(test)
+m17_named_faction_handles_map_names_and_allied_stack_layout :: proc(t: ^testing.T) {
+	rt, err := engine.runtime_init_game("lib",
+		"mercurius/tests/fixtures/m17_ui_handles_stack.g", 12345)
+	testing.expect_value(t, err, "")
+	defer engine.runtime_destroy(&rt)
+
+	h_own := engine.runtime_ui_unit_handle(&rt, 1, 1)
+	testing.expect_value(t, h_own, "your town Jinod")
+	delete(h_own)
+	h_indep := engine.runtime_ui_unit_handle(&rt, 1, 2)
+	testing.expect_value(t, h_indep, "the independent town Vetpi")
+	delete(h_indep)
+	h_enemy := engine.runtime_ui_unit_handle(&rt, 1, 5)
+	testing.expect(t, strings.contains(h_enemy, "two town Robots"))
+	delete(h_enemy)
+	unit_handle := engine.runtime_ui_unit_handle(&rt, 1, 3)
+	testing.expect(t, strings.contains(unit_handle, "infantry"))
+	testing.expect(t, !strings.contains(unit_handle, "#"))
+	delete(unit_handle)
+
+	p, ok := engine.projection_build(&rt.st, 1)
+	testing.expect(t, ok)
+	defer engine.projection_clear(&p)
+
+	// Fog-safe tooltip uses classic faction-aware handles, not raw unit ids.
+	tip := engine.runtime_ui_cell_tooltip(&rt, &p, 5, 4)
+	defer delete(tip)
+	testing.expect(t, strings.contains(tip, "the independent town Vetpi"))
+	testing.expect(t, !strings.contains(tip, "Vetpi #"))
+
+	// Sprites expose names for map labels and handles for UI text.
+	sprites := engine.runtime_ui_unit_sprites(&rt, &p)
+	defer engine.runtime_ui_unit_sprites_destroy(sprites)
+	found_jinod := false
+	found_vetpi := false
+	stack_a := -1
+	stack_b := -1
+	for &sp, i in sprites {
+		if sp.uid == 1 && sp.name == "Jinod" &&
+			strings.contains(sp.handle, "your town Jinod") { found_jinod = true }
+		if sp.uid == 2 && sp.name == "Vetpi" &&
+			strings.contains(sp.handle, "the independent town Vetpi") { found_vetpi = true }
+		if sp.uid == 3 { stack_a = i }
+		if sp.uid == 4 { stack_b = i }
+	}
+	testing.expect(t, found_jinod && found_vetpi)
+	testing.expect(t, stack_a >= 0 && stack_b >= 0)
+
+	// Two allied units sharing a non-town/non-transport cell get distinct
+	// shrunk grid boxes instead of painting over one another.
+	tree := map_sprite_tree_build(sprites)
+	defer map_sprite_tree_destroy(&tree)
+	testing.expect_value(t, tree.stack_count[stack_a], 2)
+	testing.expect_value(t, tree.stack_count[stack_b], 2)
+	testing.expect(t, tree.stack_pos[stack_a] != tree.stack_pos[stack_b])
+	box_a := map_top_level_unit_box(44, 48, 32, tree.stack_pos[stack_a], tree.stack_count[stack_a])
+	box_b := map_top_level_unit_box(44, 48, 32, tree.stack_pos[stack_b], tree.stack_count[stack_b])
+	testing.expect(t, box_a.w < 32 && box_b.w < 32)
+	testing.expect(t, box_a.x != box_b.x || box_a.y != box_b.y)
+
+	// Map name labels use opaque bright text with a black halo so they remain
+	// legible over bright terrain instead of blending into grey.
+	fb, ferr := framebuffer_create(220, 60)
+	testing.expect_value(t, ferr, "")
+	defer framebuffer_destroy(&fb)
+	c := canvas_init(&fb)
+	canvas_fill_rect(&c, 0, 0, 220, 60, 120, 210, 70, 255)
+	map_draw_unit_label(&c, Rect{x = 0, y = 0, w = 220, h = 60}, 8, 12, "Jinod")
+	bright := 0
+	dark := 0
+	for i := 0; i + 3 < len(fb.pixels); i += 4 {
+		r := fb.pixels[i]; g := fb.pixels[i + 1]; b := fb.pixels[i + 2]
+		if r >= 180 && g >= 180 && b >= 150 { bright += 1 }
+		if r <= 20 && g <= 20 && b <= 20 { dark += 1 }
+	}
+	testing.expect(t, bright > 20)
+	testing.expect(t, dark > 20)
 }

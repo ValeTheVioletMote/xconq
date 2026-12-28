@@ -15,8 +15,8 @@ import SDL "vendor:sdl3"
 // forwards keyboard/mouse/text/DPI events. Launching without --module opens the
 // responsive classic new-game setup screen.
 
-CANVAS_WIDTH  :: 960
-CANVAS_HEIGHT :: 600
+CANVAS_WIDTH  :: 1280
+CANVAS_HEIGHT :: 800
 
 sdl_error :: proc() -> string {
 	err := SDL.GetError()
@@ -24,6 +24,52 @@ sdl_error :: proc() -> string {
 		return "unknown SDL error"
 	}
 	return string(err)
+}
+
+preview_arrow_hit :: proc(along, perp, extra: f32) -> bool {
+	// Shaft from the tail (-10) to the head base; triangular head to +10.
+	if along >= -10 - extra && along <= 2 && abs(perp) <= 2 + extra { return true }
+	if along >= 1 - extra && along <= 10 + extra {
+		half := (10 + extra - along) * (6 + extra) / (9 + extra)
+		if abs(perp) <= half { return true }
+	}
+	return false
+}
+
+preview_make_pan_cursor :: proc(dx, dy: f32) -> ^SDL.Cursor {
+	W :: 28
+	H :: 28
+	surf := SDL.CreateSurface(W, H, .RGBA32)
+	if surf == nil { return nil }
+	defer SDL.DestroySurface(surf)
+	if !SDL.LockSurface(surf) { return nil }
+	pix := ([^]u8)(surf.pixels)
+	if pix == nil { SDL.UnlockSurface(surf); return nil }
+	length := math.sqrt(dx * dx + dy * dy)
+	if length <= 0 { length = 1 }
+	nx := dx / length
+	ny := dy / length
+	for y := 0; y < H; y += 1 {
+		for x := 0; x < W; x += 1 {
+			i := y * int(surf.pitch) + x * 4
+			fx := f32(x) - 13.5
+			fy := f32(y) - 13.5
+			along := fx * nx + fy * ny
+			perp := -fx * ny + fy * nx
+			pix[i + 0] = 0; pix[i + 1] = 0; pix[i + 2] = 0; pix[i + 3] = 0
+			if preview_arrow_hit(along, perp, 1.5) {
+				pix[i + 0] = 8; pix[i + 1] = 12; pix[i + 2] = 18; pix[i + 3] = 255
+			}
+			if preview_arrow_hit(along, perp, -0.5) {
+				pix[i + 0] = 245; pix[i + 1] = 248; pix[i + 2] = 255; pix[i + 3] = 255
+			}
+			if preview_arrow_hit(along, perp, -2.0) {
+				pix[i + 0] = 60; pix[i + 1] = 78; pix[i + 2] = 104; pix[i + 3] = 255
+			}
+		}
+	}
+	SDL.UnlockSurface(surf)
+	return SDL.CreateColorCursor(surf, c.int(W / 2), c.int(H / 2))
 }
 
 cstring_to_string :: proc(p: cstring) -> string {
@@ -273,8 +319,25 @@ main :: proc() {
 	audio_stream: ^SDL.AudioStream = nil
 	audio_seq: u64 = 0
 	last_cursor_kind: ui.UI_Cursor_Kind = .Default
-	cursors: [6]^SDL.Cursor
+	cursors: [14]^SDL.Cursor
+	pan_dirs := [8][2]f32{{0, -1}, {1, -1}, {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}}
 	for i in 0 ..< len(cursors) {
+		if i >= 6 {
+			cur := preview_make_pan_cursor(pan_dirs[i - 6][0], pan_dirs[i - 6][1])
+			if cur != nil {
+				cursors[i] = cur
+			} else {
+				fallback: SDL.SystemCursor = .MOVE
+				switch i {
+				case 6, 10: fallback = .NS_RESIZE
+				case 7, 11: fallback = .NWSE_RESIZE
+				case 8, 12: fallback = .EW_RESIZE
+				case 9, 13: fallback = .NESW_RESIZE
+				}
+				cursors[i] = SDL.CreateSystemCursor(fallback)
+			}
+			continue
+		}
 		sys: SDL.SystemCursor = .DEFAULT
 		switch i {
 		case 1: sys = .TEXT
@@ -331,10 +394,10 @@ main :: proc() {
 	}
 	defer SDL.DestroyTexture(texture)
 	// Keep the classic CPU framebuffer crisp when DPI/window scaling is
-	// fractional; the default linear filter blurs the bitmap text.
-	if !SDL.SetTextureScaleMode(texture, .PIXELART) {
-		_ = SDL.SetTextureScaleMode(texture, .NEAREST)
-	}
+	// fractional. PIXELART uses linear filtering internally on some SDL
+	// backends, which smears the original palette colors; force strict
+	// nearest-neighbour sampling so map tiles and bitmap text stay sharp.
+	_ = SDL.SetTextureScaleMode(texture, .NEAREST)
 
 	fb, ferr := ui.framebuffer_create(CANVAS_WIDTH, CANVAS_HEIGHT)
 	if ferr != "" {

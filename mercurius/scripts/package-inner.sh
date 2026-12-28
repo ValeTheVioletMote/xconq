@@ -38,7 +38,7 @@ cli="$src/out/mercurius/bin/xconq"
 rm -rf "$appdir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/lib" \
   "$appdir/usr/share/xconq/lib" "$appdir/usr/share/xconq/images" \
-  "$appdir/usr/share/xconq/sounds" \
+  "$appdir/usr/share/xconq/sounds" "$appdir/usr/share/xconq/fonts" \
   "$appdir/usr/share/doc/mercurius" \
   "$appdir/usr/share/icons/hicolor/256x256/apps" \
   "$appdir/usr/share/metainfo"
@@ -52,6 +52,20 @@ cp "$src"/lib/*.g "$src"/lib/*.dir "$src"/lib/*.imf "$src"/lib/news.txt \
   "$appdir/usr/share/xconq/lib/"
 cp "$src"/images/*.gif "$src"/images/*.bmp "$appdir/usr/share/xconq/images/"
 cp "$src"/sounds/* "$appdir/usr/share/xconq/sounds/" 2>/dev/null || true
+
+# Bundle one system UI TrueType face so the AppImage renders the same crisp
+# text on hosts without DejaVu installed; native builds discover host fonts.
+ui_font=""
+for f in /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+         /usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf \
+         /usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf; do
+  if [ -f "$f" ]; then ui_font="$f"; break; fi
+done
+if [ -z "$ui_font" ]; then
+  echo "ERROR: no system UI TrueType font found in packaging image" >&2
+  exit 1
+fi
+cp "$ui_font" "$appdir/usr/share/xconq/fonts/ui.ttf"
 
 cp "$src/COPYING" "$src/COPYING.txt" "$src/MERCURIUS-PLAN.md" \
   "$src/mercurius/README.md" "$src/mercurius/STATUS.md" \
@@ -108,6 +122,7 @@ export XCONQLIB="$here/usr/share/xconq/lib"
 export XCONQIMAGES="$here/usr/share/xconq/images"
 export XCONQSOUNDS="$here/usr/share/xconq/sounds"
 export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XCONQ_UI_FONT="$here/usr/share/xconq/fonts/ui.ttf"
 
 if [ "${1:-}" = "--cli" ]; then
   shift
@@ -244,7 +259,7 @@ test -s /tmp/mercurius-packed-extract-game.ppm
 # M15 headless UI script/snapshot smoke from extracted AppImage (XCONQLIB set by AppRun).
 env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
   "$packed_extract/squashfs-root/AppRun" --cli ui-script --save-root . \
-  --eval $'select duel\nstart 12345\nclick-cell 10 7\nclick-cell 10 8\ndump' \
+  --eval $'select duel\nstart 12345\nclick-cell 10 7\nclick-cell 10 7\nclick-cell 10 8\ndump' \
   > /tmp/mercurius-packed-ui-script.txt 2>&1
 grep -q 'action-done' /tmp/mercurius-packed-ui-script.txt
 env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
@@ -271,7 +286,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
   > /tmp/mercurius-packed-pointer.txt 2>&1
 grep -q 'screen=game' /tmp/mercurius-packed-pointer.txt
 grep -q 'dialog=15' /tmp/mercurius-packed-pointer.txt
-grep -q 'Selected factory' /tmp/mercurius-packed-pointer.txt
+grep -q 'Selected your factory' /tmp/mercurius-packed-pointer.txt
 env -u DISPLAY -u WAYLAND_DISPLAY timeout -k 1 20 \
   "$packed_extract/squashfs-root/AppRun" --cli audio-probe --cue laser \
   | grep -q '^audio cue=laser samples=[1-9][0-9]* rate=22050 ok=true$'

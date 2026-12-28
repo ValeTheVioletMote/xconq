@@ -50,7 +50,7 @@ Original player-visible mouse capabilities to preserve or deliberately adapt:
 
 | Area | Original mouse behavior |
 |---|---|
-| Map selection/movement | Survey mode: left-click selects your unit / clears otherwise; right-click moves selected unit. Move mode: left or right click moves selected unit. Clicking an enemy/transport in target range attacks/enters using engine rules. Clicks also set view focus. |
+| Map selection/movement | Survey mode: left-click selects your unit / clears otherwise; right-click moves selected unit. Move mode: left-click selects/cycles friendly units on the clicked cell and otherwise resolves move/attack/enter through engine rules; right-click always resolves move/enter/attack on the clicked cell, including friendly units/transports. Clicks also set view focus. |
 | Map feedback | Mouseover pane describes cell/unit/terrain; cursor changes to attack/build/move cursors when applicable; map auto-scrolls when pointer nears edges. |
 | World map | Clicking the minimap/world-map pane recenters the main map; outline shows current viewport. |
 | Map control buttons | Survey/Move toggle, Build (`produce-unit`), Return, Sleep, Reserve/Skip, Delay, Zoom In/Closer, Zoom Out/Farther, Isometric/Overhead toggle (and disabled rotate buttons). X11 also exposes map-view toggles: terrain/grid/names/people/control/elevation/temperature/clouds/winds/coverage/all/meridians. |
@@ -93,11 +93,12 @@ Original player-visible mouse capabilities to preserve or deliberately adapt:
    after threshold, while a click without drag dispatches map interaction.
 3. Add `Game_Input_Mode` (`Survey`, `Move`, default `Move`) to game state and a
    visible toggle button/menu item/key `z`. Define click rules:
-   - left click on own unit selects/cycles own stack (no enemy selection by
-     default);
-   - move mode: left/right click resolves move/attack/enter/etc. for selected
-     own unit to the clicked cell/unit through engine `runtime_ui_resolve_target`
-     / structured action execution;
+   - left click on a friendly-occupied cell selects/cycles own stack (no enemy
+     selection by default) and never implicitly moves/enters;
+   - move mode: left click on a non-friendly cell resolves move/attack/enter/etc.
+     for selected own unit through engine `runtime_ui_resolve_target` /
+     structured action execution; right click always resolves move/enter/attack
+     on any clicked cell/unit, including friendly transports;
    - survey mode: left click selects own unit or clears selection; right click
      resolves move/attack/enter etc.;
    - clicking visible enemy/transport with a selected own unit prefers engine

@@ -44,6 +44,8 @@ UI_Unit_Sprite :: struct {
 	uid:        i32,
 	utype:      i32,
 	utype_name: string, // borrowed
+	name:       string, // owned unit proper name (fog-safe view or own live name)
+	handle:     string, // owned classic faction-aware display handle
 	image_name: string, // borrowed from runtime/image prop; may be owned when explicit
 	image_owned: bool,
 	x:             i32,
@@ -56,6 +58,9 @@ UI_Unit_Sprite :: struct {
 	occupant_count: i32,
 	hp:            i32,
 	hp_max:        i32,
+	complete:      bool,
+	cp:            i32,
+	cp_max:        i32,
 }
 
 ui_unit_image_name :: proc(st: ^Init_State, utype: i32) -> string {
@@ -140,6 +145,38 @@ runtime_ui_feature_list :: proc(rt: ^Runtime) -> []UI_Feature_Info {
 	return out
 }
 
+ui_unit_handle_view :: proc(st: ^Init_State, viewer_slot: int, e: ^Unit_View_Entry) -> string {
+	return m9_unit_handle_from_view(st, viewer_slot, e.utype, e.siden, e.name, e.x, e.y)
+}
+
+runtime_ui_unit_handle :: proc(rt: ^Runtime, side_id, unit_id: i32) -> string {
+	st := &rt.st
+	viewer_slot := m9_side_slot_by_id(st, side_id)
+	if viewer_slot < 0 { return strings.clone("") }
+	slot := action_find_unit_alive(st, unit_id)
+	if slot >= 0 && int(st.units[slot].side) == viewer_slot {
+		return m9_unit_handle_slot(st, viewer_slot, slot)
+	}
+	p, ok := projection_build(st, side_id)
+	if !ok { return strings.clone("") }
+	defer projection_clear(&p)
+	for &e in p.unit_views {
+		if e.uid == unit_id {
+			return ui_unit_handle_view(st, viewer_slot, &e)
+		}
+	}
+	return strings.clone("")
+}
+
+runtime_ui_unit_sprites_destroy :: proc(sprites: []UI_Unit_Sprite) {
+	for &sp in sprites {
+		if len(sp.name) > 0 { delete(sp.name) }
+		if len(sp.handle) > 0 { delete(sp.handle) }
+		if sp.image_owned && len(sp.image_name) > 0 { delete(sp.image_name) }
+	}
+	delete(sprites)
+}
+
 // Collect visible unit sprites for a side projection, deduplicating view
 // entries so each unit is drawn once (topmost/first entry wins).
 runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_Sprite {
@@ -149,6 +186,7 @@ runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_
 	own_ids := make(map[i32]bool)
 	defer delete(own_ids)
 	for &ou in p.own_units { own_ids[ou.id] = true }
+	viewer_slot := m9_side_slot_by_id(&rt.st, p.side_id)
 	for &e in p.unit_views {
 		if seen[e.uid] { continue }
 		seen[e.uid] = true
@@ -160,12 +198,16 @@ runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_
 		append(&out, UI_Unit_Sprite{
 			uid = e.uid, utype = e.utype,
 			utype_name = rt.st.units_def.rows[e.utype].name if e.utype >= 0 && int(e.utype) < len(rt.st.units_def.rows) else "",
+			name = strings.clone(e.name),
+			handle = ui_unit_handle_view(&rt.st, viewer_slot, &e),
 			image_name = img, image_owned = owned,
 			x = e.x, y = e.y, side_id = e.siden,
 			is_own = own_ids[e.uid], visible = true,
 			inside_transport = e.transport_uid > 0, transport_uid = e.transport_uid,
 			occupant_count = e.occupant_count,
 			hp = -1, hp_max = i32(i_u_prop_int(&rt.st, int(e.utype), "hp-max")),
+			complete = e.complete != 0, cp = -1,
+			cp_max = i32(i_u_prop_int(&rt.st, int(e.utype), "cp")),
 		})
 	}
 	// Ensure own units appear even if their view was not stored (e.g. map view
@@ -177,14 +219,27 @@ runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_
 				if sp.uid == ou.id { found = si; break }
 			}
 		}
+		own_slot := action_find_unit_alive(&rt.st, ou.id)
+		own_handle := ""
+		if own_slot >= 0 && viewer_slot >= 0 && int(rt.st.units[own_slot].side) == viewer_slot {
+			own_handle = m9_unit_handle_slot(&rt.st, viewer_slot, own_slot)
+		}
 		if found >= 0 {
 			sp := &out[found]
+			if len(sp.handle) > 0 { delete(sp.handle) }
+			sp.handle = own_handle if len(own_handle) > 0 else strings.clone("")
+			if len(own_handle) == 0 { delete(own_handle) }
+			if len(sp.name) > 0 { delete(sp.name) }
+			sp.name = strings.clone(ou.name)
 			sp.is_own = true
 			sp.inside_transport = ou.transport_uid > 0
 			sp.transport_uid = ou.transport_uid
 			sp.occupant_count = ou.occupant_count
 			sp.hp = ou.hp
 			sp.hp_max = ou.hp_max
+			sp.complete = ou.complete
+			sp.cp = ou.cp
+			sp.cp_max = i32(i_u_prop_int(&rt.st, int(ou.utype), "cp"))
 			continue
 		}
 		seen[ou.id] = true
@@ -193,10 +248,14 @@ runtime_ui_unit_sprites :: proc(rt: ^Runtime, p: ^Side_Projection) -> []UI_Unit_
 		append(&out, UI_Unit_Sprite{
 			uid = ou.id, utype = ou.utype,
 			utype_name = rt.st.units_def.rows[ou.utype].name if ou.utype >= 0 && int(ou.utype) < len(rt.st.units_def.rows) else "",
+			name = strings.clone(ou.name),
+			handle = own_handle if len(own_handle) > 0 else strings.clone(""),
 			image_name = img, x = ou.x, y = ou.y, side_id = ou.side_id,
 			is_own = true, visible = true,
 			inside_transport = ou.transport_uid > 0, transport_uid = ou.transport_uid,
 			occupant_count = ou.occupant_count, hp = ou.hp, hp_max = ou.hp_max,
+			complete = ou.complete, cp = ou.cp,
+			cp_max = i32(i_u_prop_int(&rt.st, int(ou.utype), "cp")),
 		})
 	}
 	return out[:]
@@ -490,6 +549,87 @@ runtime_ui_next_own_unit :: proc(rt: ^Runtime, side_id: i32) -> i32 {
 	return -1
 }
 
+// Authoritative next-unit selection mirroring historical autonext_unit:
+// keep the current unit when it is ready, otherwise scan the side action
+// vector from the current position/start, undeleting delayed actors if only
+// delayed actors remain with ACP.
+runtime_ui_unit_has_moves :: proc(rt: ^Runtime, side_id, unit_id: i32) -> bool {
+	st := &rt.st
+	slot := action_find_unit_alive(st, unit_id)
+	if slot < 0 { return false }
+	si := runtime_net_find_side_slot(rt, side_id)
+	if si < 0 || !action_side_controls_unit(st, si, slot) { return false }
+	if !runtime_unit_is_active(st, slot) || !runtime_unit_has_acp_left(st, slot) {
+		return false
+	}
+	// Reserve/delay/sleep explicitly take the unit out of the current round of
+	// actionable actors even if it still has ACP, so UI selection advances.
+	u := &st.units[slot]
+	if u.plan_present && (u.plan_asleep || u.plan_reserve || u.plan_delayed) {
+		return false
+	}
+	return true
+}
+
+runtime_ui_autonext_unit :: proc(rt: ^Runtime, side_id: i32, current_unit_id: i32) -> i32 {
+	st := &rt.st
+	si := runtime_net_find_side_slot(rt, side_id)
+	if si < 0 || si >= len(st.sides) { return -1 }
+	s := &st.sides[si]
+	if !s.ingame || s.finished_turn || si >= len(st.action_vectors) { return -1 }
+	vec := st.action_vectors[si]
+	if len(vec) == 0 { return runtime_ui_next_own_unit(rt, side_id) }
+	cur_slot := -1
+	if current_unit_id > 0 { cur_slot = action_find_unit_alive(st, current_unit_id) }
+	if cur_slot >= 0 && runtime_ui_could_be_next_unit(st, si, cur_slot) {
+		return st.units[cur_slot].id
+	}
+	start := -1
+	for s32, i in vec {
+		slot := int(s32)
+		if slot == cur_slot { start = i; break }
+	}
+	if start < 0 {
+		for s32, i in vec {
+			slot := int(s32)
+			if slot >= 0 && slot < len(st.units) && i_hu_in_play(st, slot) &&
+				action_side_controls_unit(st, si, slot) {
+				start = i
+				break
+			}
+		}
+	}
+	if start < 0 { return -1 }
+	for retry := 0; retry < 3; retry += 1 {
+		numdelayed := 0
+		n := len(vec)
+		for k := 0; k < n; k += 1 {
+			slot := int(vec[(start + k) % n])
+			if slot < 0 || slot >= len(st.units) { continue }
+			if runtime_ui_could_be_next_unit(st, si, slot) {
+				return st.units[slot].id
+			}
+			u := &st.units[slot]
+			if u.plan_present && u.plan_delayed && runtime_unit_has_acp_left(st, slot) &&
+				action_side_controls_unit(st, si, slot) {
+				numdelayed += 1
+			}
+		}
+		if numdelayed > 0 {
+			for s32 in vec {
+				slot := int(s32)
+				if slot >= 0 && slot < len(st.units) && st.units[slot].plan_present {
+					ph_delay_unit(st, slot, false)
+				}
+			}
+			start = 0
+			continue
+		}
+		break
+	}
+	return -1
+}
+
 runtime_ui_active_side_id :: proc(rt: ^Runtime) -> i32 {
 	st := &rt.st
 	// Prefer an unfinished ingame side with a human display.
@@ -516,6 +656,7 @@ UI_Side_Status :: struct {
 	active:       bool,
 	finished:     bool,
 	score:        i64,
+	score_text:   string, // owned classic side_score_desc summary
 	advance_name: string, // owned
 	treasury_sum: i64,
 	unit_count:   int,
@@ -523,6 +664,7 @@ UI_Side_Status :: struct {
 
 ui_side_status_destroy :: proc(row: ^UI_Side_Status) {
 	delete(row.name)
+	delete(row.score_text)
 	delete(row.advance_name)
 	row^ = {}
 }
@@ -536,10 +678,9 @@ runtime_ui_side_statuses :: proc(rt: ^Runtime) -> []UI_Side_Status {
 			human = sc_side_has_display(&rt.st, si),
 			ai = sc_side_has_ai(&rt.st, si),
 			active = s.ingame, finished = s.finished_turn || s.finished_by_user,
+			score = sc_side_primary_score(&rt.st, si),
+			score_text = sc_side_score_summary(&rt.st, si),
 			advance_name = strings.clone(""),
-		}
-		if len(s.scores) > 0 {
-			for v in s.scores { row.score += v }
 		}
 		for v in s.treasury { row.treasury_sum += v }
 		if s.current_advance >= 0 && int(s.current_advance) < len(rt.st.advances.rows) {
@@ -1137,4 +1278,23 @@ runtime_ui_set_plan :: proc(rt: ^Runtime, unit_id, plan_kind: i32) -> string {
 	if !rt.st.units[slot].plan_present { return "unit has no plan" }
 	ph_set_unit_plan_type(&rt.st, slot, plan_kind)
 	return ""
+}
+
+runtime_ui_blasts :: proc(rt: ^Runtime) -> []UI_Blast {
+	return rt.st.ui_blasts[:]
+}
+
+runtime_ui_blast_seq :: proc(rt: ^Runtime) -> u64 {
+	return rt.st.ui_blast_seq
+}
+
+runtime_ui_tick_blasts :: proc(rt: ^Runtime) -> bool {
+	if len(rt.st.ui_blasts) == 0 { return false }
+	// Play blasts one at a time so attack and counterattack feedback read as
+	// distinct beats instead of flashing simultaneously.
+	rt.st.ui_blasts[0].ttl -= 1
+	if rt.st.ui_blasts[0].ttl <= 0 {
+		ordered_remove(&rt.st.ui_blasts, 0)
+	}
+	return len(rt.st.ui_blasts) > 0
 }

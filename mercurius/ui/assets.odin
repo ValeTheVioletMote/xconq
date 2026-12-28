@@ -31,6 +31,11 @@ IMF_Def :: struct {
 	has_embed_size:  bool,
 	embed_w:         int,
 	embed_h:         int,
+	is_tile:         bool,
+	is_terrain:      bool,
+	is_border:       bool,
+	is_connection:   bool,
+	is_transition:   bool,
 }
 
 imf_def_destroy :: proc(d: ^IMF_Def) {
@@ -373,6 +378,17 @@ imf_parse_def :: proc(name: string, spec: []gdl.Expr, colors: ^map[string][3]u8)
 		imf_def_destroy(&d); return {}, "invalid IMF dimensions"
 	}
 	d.width = int(w64); d.height = int(h64)
+	for di := 2; di < len(dims); di += 1 {
+		if tag, tok := gdl.expr_symbol_or_string(dims[di]); tok {
+			switch tag {
+			case "tile": d.is_tile = true
+			case "terrain": d.is_terrain = true
+			case "border": d.is_border = true
+			case "connection": d.is_connection = true
+			case "transition": d.is_transition = true
+			}
+		}
+	}
 	// Flat colour form ((1 1) r g b).
 	if len(spec) >= 4 && imf_expr_all_numbers(spec[1:]) {
 		vals := make([dynamic]i64)
@@ -746,6 +762,15 @@ assets_ensure_inline_loaded :: proc(a: ^Asset_Library) {
 	}
 }
 
+asset_size_match_score :: proc(wa_in, ha_in, wb_in, hb_in: int) -> i64 {
+	wa := max(wa_in, 1)
+	ha := max(ha_in, 1)
+	wb := max(wb_in, 1)
+	hb := max(hb_in, 1)
+	return i64((wa * 100) / wb + (wb * 100) / wa +
+		(ha * 100) / hb + (hb * 100) / ha - 400)
+}
+
 asset_pick_def_index :: proc(defs: []IMF_Def, name: string) -> (int, bool) {
 	best := -1
 	best_score: i64 = -1
@@ -756,6 +781,37 @@ asset_pick_def_index :: proc(defs: []IMF_Def, name: string) -> (int, bool) {
 		if score > best_score { best_score = score; best = di }
 	}
 	return best, best >= 0
+}
+
+// Historical best_image selection: prefer a non-tile image whose dimensions
+// best match the requested draw box, using the original aspect/orientation and
+// size_score rules instead of blindly downscaling the largest asset.
+asset_pick_def_index_fit :: proc(defs: []IMF_Def, name: string, w, h: int) -> (int, bool) {
+	best := -1
+	best_score: i64 = 1 << 60
+	best_tile := -1
+	tile_score: i64 = 1 << 60
+	for &d, di in defs {
+		if d.name != name { continue }
+		terrain_like := d.is_terrain || d.is_border || d.is_connection || d.is_transition
+		if terrain_like {
+			if d.width > d.height && w <= h { continue }
+			if d.width <= d.height && w > h { continue }
+		}
+		score := asset_size_match_score(w, h, d.width, d.height)
+		if d.is_tile {
+			if best_tile < 0 || score < tile_score {
+				best_tile = di
+				tile_score = score
+			}
+		} else if best < 0 || score < best_score {
+			best = di
+			best_score = score
+		}
+	}
+	if best >= 0 { return best, true }
+	if best_tile >= 0 { return best_tile, true }
+	return -1, false
 }
 
 Asset_Image_Meta :: struct {
@@ -799,10 +855,16 @@ asset_def_image :: proc(a: ^Asset_Library, def: ^IMF_Def) -> (img: Image, meta: 
 	return img, meta, ""
 }
 
-asset_lookup_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Asset_Image_Meta, string) {
+asset_lookup_image_common :: proc(
+	a: ^Asset_Library,
+	name: string,
+	cache_key: string,
+	fit: bool,
+	fit_w, fit_h: int,
+) -> (^Image, Asset_Image_Meta, string) {
 	if len(name) == 0 { return nil, {}, "empty asset name" }
 	// Cache hit.
-	if slot, ok := a.cache_index[name]; ok && slot >= 0 && slot < len(a.cache) && a.cache[slot].alive {
+	if slot, ok := a.cache_index[cache_key]; ok && slot >= 0 && slot < len(a.cache) && a.cache[slot].alive {
 		a.cache_tick += 1
 		a.cache[slot].tick = a.cache_tick
 		e := &a.cache[slot]
@@ -820,20 +882,27 @@ asset_lookup_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Ass
 		file := a.index[row_i].file
 		fi, ferr := asset_load_imf_file(a, file)
 		if ferr == "" {
-			best, bok := asset_pick_def_index(a.files[fi].defs[:], name)
+			best, bok := 0, false
+			if fit {
+				best, bok = asset_pick_def_index_fit(a.files[fi].defs[:], name, fit_w, fit_h)
+			} else {
+				best, bok = asset_pick_def_index(a.files[fi].defs[:], name)
+			}
 			if bok {
 				def := &a.files[fi].defs[best]
 				img, meta, ferr = asset_def_image(a, def)
 				if ferr == "" { found = true }
 			}
 		}
-		if !found && ferr != "" {
-			// Fall through to inline definitions which may supply the family.
-		}
 	}
 	if !found {
 		assets_ensure_inline_loaded(a)
-		best, bok := asset_pick_def_index(a.inline_defs[:], name)
+		best, bok := 0, false
+		if fit {
+			best, bok = asset_pick_def_index_fit(a.inline_defs[:], name, fit_w, fit_h)
+		} else {
+			best, bok = asset_pick_def_index(a.inline_defs[:], name)
+		}
 		if !bok {
 			if indexed { return nil, {}, "asset definition missing" }
 			return nil, {}, "asset not indexed"
@@ -862,7 +931,7 @@ asset_lookup_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Ass
 	if slot < 0 {
 		slot = len(a.cache)
 		append(&a.cache, Image_Cache_Entry{
-			name = strings.clone(name), img = img, tick = a.cache_tick,
+			name = strings.clone(cache_key), img = img, tick = a.cache_tick,
 			bytes = bytes, alive = true,
 			embed_name = embed_name,
 			has_embed_at = meta.has_embed_at, embed_x = meta.embed_x, embed_y = meta.embed_y,
@@ -874,7 +943,7 @@ asset_lookup_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Ass
 		delete(old.name)
 		delete(old.embed_name)
 		old^ = Image_Cache_Entry{
-			name = strings.clone(name), img = img, tick = a.cache_tick,
+			name = strings.clone(cache_key), img = img, tick = a.cache_tick,
 			bytes = bytes, alive = true,
 			embed_name = embed_name,
 			has_embed_at = meta.has_embed_at, embed_x = meta.embed_x, embed_y = meta.embed_y,
@@ -891,8 +960,26 @@ asset_lookup_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Ass
 	}, ""
 }
 
+asset_lookup_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Asset_Image_Meta, string) {
+	return asset_lookup_image_common(a, name, name, false, 0, 0)
+}
+
+asset_lookup_image_fit_full :: proc(
+	a: ^Asset_Library,
+	name: string,
+	w, h: int,
+) -> (^Image, Asset_Image_Meta, string) {
+	key := fmt.tprintf("%s@%dx%d", name, w, h)
+	return asset_lookup_image_common(a, name, key, true, w, h)
+}
+
 assets_get_image_full :: proc(a: ^Asset_Library, name: string) -> (^Image, Asset_Image_Meta, string) {
 	return asset_lookup_image_full(a, name)
+}
+
+assets_get_image_fit :: proc(a: ^Asset_Library, name: string, w, h: int) -> (^Image, string) {
+	img, _, err := asset_lookup_image_fit_full(a, name, w, h)
+	return img, err
 }
 
 assets_get_image :: proc(a: ^Asset_Library, name: string) -> (^Image, string) {

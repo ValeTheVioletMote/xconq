@@ -154,20 +154,24 @@ projection_build :: proc(st: ^Init_State, side_id: i32) -> (p: Side_Projection, 
 		image_name = strings.clone(st.area.image_name),
 	}
 	n := i_cell_count(st)
+	show_all := st.view_sim.show_all || st.endofgame
 	// Coverage.
 	if slot < len(st.view_sim.cover) && len(st.view_sim.cover[slot]) == n {
 		projection_copy_i16(&p.coverage, st.view_sim.cover[slot][:])
 	} else {
 		projection_copy_i16_fill(&p.coverage, n)
 	}
-	// Terrain view effective values.
+	// Terrain view effective values. Game-over/show-all reveals the whole
+	// world (classic side->show_all) so the completed map can be inspected.
 	projection_copy_i16_fill(&p.terrain_view, n)
 	for x := i32(0); x < st.area.width; x += 1 {
 		for y := i32(0); y < st.area.height; y += 1 {
 			if !i_in_area(st, x, y) { continue }
 			idx := i_cell_index(st, x, y)
 			if idx < 0 || idx >= n { continue }
-			if side.terrview_alloc && idx < len(side.terrain_view_vals) {
+			if show_all {
+				p.terrain_view[idx] = i16(i_terrain_at(st, x, y) + 1)
+			} else if side.terrview_alloc && idx < len(side.terrain_view_vals) {
 				p.terrain_view[idx] = side.terrain_view_vals[idx]
 			} else {
 				p.terrain_view[idx] = i16(i_terrain_at(st, x, y) + 1)
@@ -279,8 +283,37 @@ projection_build :: proc(st: ^Init_State, side_id: i32) -> (p: Side_Projection, 
 	if len(side.windview_date) > 0 {
 		projection_copy_i16(&p.wind_view_dates, side.windview_date[:])
 	}
-	// Unit views exactly as stored for this side.
-	if side.unit_views_alloc {
+	// Unit views: game-over/show-all synthesizes a complete authoritative view
+	// of every live unit; otherwise use exactly the stored side views.
+	if show_all {
+		for ui := 0; ui < len(st.units); ui += 1 {
+			u := &st.units[ui]
+			if !u.used || !u.alive || !i_in_area(st, u.x, u.y) { continue }
+			transport_uid: i32 = -1
+			if int(u.transport_id) >= 0 && int(u.transport_id) < len(st.units) {
+				tr := &st.units[int(u.transport_id)]
+				if tr.used && tr.alive { transport_uid = tr.id }
+			}
+			occ_count: i32 = 0
+			for &other in st.units {
+				if !other.used || !other.alive { continue }
+				if int(other.transport_id) == ui { occ_count += 1 }
+			}
+			siden: i32 = 0
+			if int(u.side) >= 0 && int(u.side) < len(st.sides) {
+				siden = st.sides[int(u.side)].id
+			}
+			append(&p.unit_views, Unit_View_Entry{
+				utype = u.utype, siden = siden, size = 0,
+				x = u.x, y = u.y,
+				complete = 1 if i_hu_completed(st, ui) else 0,
+				date = p.turn, uid = u.id,
+				transport_uid = transport_uid, occupant_count = occ_count,
+				name = strings.clone(u.name),
+				image_name = strings.clone(u.image_name),
+			})
+		}
+	} else if side.unit_views_alloc {
 		for x := i32(0); x < st.area.width; x += 1 {
 			for y := i32(0); y < st.area.height; y += 1 {
 				if !i_x_in_area(st, x, y) { continue }
@@ -390,6 +423,75 @@ projection_build :: proc(st: ^Init_State, side_id: i32) -> (p: Side_Projection, 
 		}
 	}
 	return p, true
+}
+
+// Deep-copy a side projection for transient presentation snapshots (combat
+// timing freezes the pre-action map view while authoritative state has already
+// advanced). Caller owns the clone and releases it with projection_clear.
+projection_clone :: proc(src: ^Side_Projection) -> (dst: Side_Projection) {
+	dst.side_id = src.side_id
+	dst.side_name = strings.clone(src.side_name)
+	dst.turn = src.turn
+	dst.geometry = src.geometry
+	dst.geometry.image_name = strings.clone(src.geometry.image_name)
+	clone_i16 :: proc(out: ^[dynamic]i16, vals: []i16) {
+		out^ = make([dynamic]i16)
+		append(out, ..vals)
+	}
+	clone_i16(&dst.coverage, src.coverage[:])
+	clone_i16(&dst.terrain_view, src.terrain_view[:])
+	clone_i16(&dst.terrain_view_dates, src.terrain_view_dates[:])
+	for sl in src.aux_terrain_views {
+		ns := Side_Layer{side_id = sl.side_id, param = sl.param}
+		append(&ns.cells, ..sl.cells[:])
+		append(&dst.aux_terrain_views, ns)
+	}
+	for sl in src.material_views {
+		ns := Side_Layer{side_id = sl.side_id, param = sl.param}
+		append(&ns.cells, ..sl.cells[:])
+		append(&dst.material_views, ns)
+	}
+	for sl in src.material_view_dates {
+		ns := Side_Layer{side_id = sl.side_id, param = sl.param}
+		append(&ns.cells, ..sl.cells[:])
+		append(&dst.material_view_dates, ns)
+	}
+	clone_i16(&dst.temperature_view, src.temperature_view[:])
+	clone_i16(&dst.temperature_view_dates, src.temperature_view_dates[:])
+	clone_i16(&dst.cloud_view, src.cloud_view[:])
+	clone_i16(&dst.cloud_bottom_view, src.cloud_bottom_view[:])
+	clone_i16(&dst.cloud_height_view, src.cloud_height_view[:])
+	clone_i16(&dst.cloud_view_dates, src.cloud_view_dates[:])
+	clone_i16(&dst.wind_view, src.wind_view[:])
+	clone_i16(&dst.wind_view_dates, src.wind_view_dates[:])
+	for &e in src.unit_views {
+		ne := e
+		ne.name = strings.clone(e.name)
+		ne.image_name = strings.clone(e.image_name)
+		append(&dst.unit_views, ne)
+	}
+	for &ou in src.own_units {
+		no := ou
+		no.name = strings.clone(ou.name)
+		no.image_name = strings.clone(ou.image_name)
+		no.supply = make([dynamic]i64)
+		append(&no.supply, ..ou.supply[:])
+		append(&dst.own_units, no)
+	}
+	for &ev in src.history {
+		ne := ev
+		ne.typ = strings.clone(ev.typ)
+		append(&dst.history, ne)
+	}
+	for &pu in src.past_units {
+		np := pu
+		np.name = strings.clone(pu.name)
+		append(&dst.past_units, np)
+	}
+	for line in src.notices {
+		append(&dst.notices, strings.clone(line))
+	}
+	return dst
 }
 
 runtime_side_projection :: proc(rt: ^Runtime, side_id: i32) -> (Side_Projection, bool) {

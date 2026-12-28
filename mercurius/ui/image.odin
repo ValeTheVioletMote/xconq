@@ -120,6 +120,27 @@ canvas_draw_image_scaled :: proc(c: ^Canvas, img: ^Image, dx, dy, dw, dh: int, f
 	}
 }
 
+canvas_draw_image_scaled_alpha :: proc(c: ^Canvas, img: ^Image, dx, dy, dw, dh: int, alpha_mul: u8 = 255) {
+	if img == nil || img.width <= 0 || img.height <= 0 || dw <= 0 || dh <= 0 || alpha_mul == 0 { return }
+	x0 := max(dx, c.clip.x)
+	y0 := max(dy, c.clip.y)
+	x1 := min(dx + dw, c.clip.x + c.clip.w)
+	y1 := min(dy + dh, c.clip.y + c.clip.h)
+	if x0 >= x1 || y0 >= y1 { return }
+	for oy := y0 - dy; oy < y1 - dy; oy += 1 {
+		sy := (i64(oy) * i64(img.height)) / i64(dh)
+		for ox := x0 - dx; ox < x1 - dx; ox += 1 {
+			sx := (i64(ox) * i64(img.width)) / i64(dw)
+			si := (int(sy) * img.width + int(sx)) * 4
+			if si + 3 >= len(img.pixels) { continue }
+			a := u8((u16(img.pixels[si + 3]) * u16(alpha_mul)) / 255)
+			if a == 0 { continue }
+			canvas_blend_pixel(c, dx + ox, dy + oy,
+				img.pixels[si], img.pixels[si + 1], img.pixels[si + 2], a)
+		}
+	}
+}
+
 image_format_summary :: proc(img: ^Image) -> string {
 	return fmt.tprintf("image %dx%d rgba=%d", img.width, img.height, len(img.pixels))
 }

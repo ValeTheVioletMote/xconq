@@ -186,13 +186,73 @@ plus deterministic `mouse-hot`/`mouse-cell` helpers for replay. Long notices
 wrap in the side log; clicking Expand opens a larger modal viewer with mouse
 drag text selection, Ctrl+A/Ctrl+C and Copy/Select All clipboard actions.
 Selected units use an animated black/white dashed marquee and health bar
-anchored to the selected sprite; units inside transports show a muted IN
-badge/inset and containing transports show a cargo count badge, with
-inside/cargo details repeated in the selected unit card. Starting an
+anchored to the selected sprite. Transports with occupants draw the classic
+grouping box (`unit-gbox-border-color`/`unit-gbox-fill-color`) with the
+transport in the upper-left half and an occupant grid in the lower half
+(including at the default 24px tile size), so nested town/infantry contents are
+visible instead of overlapping. Incomplete units show a construction border,
+progress-dependent fill, and stipple/fadeover; damage feedback renders the
+classic `blasts.imf` miss/hit/kill and nuclear sprites as bounded transient
+combat events that are never saved or included in dumps/checksums, queued and
+timed so attack/counterattack beats read separately. During queued blasts the
+map holds a deep-copied pre-action projection snapshot and swaps to the final
+authoritative projection when the queue drains, so unit death and town capture
+transitions line up with the blood-spray animation (successful captures also
+emit a timed hit beat). Text uses an installed system TrueType UI face through
+the bundled stb_truetype bridge (`font_system.c`), with cached antialiased
+glyphs and the classic `font.bmp` masks retained only as a fallback; the
+AppImage bundles DejaVu Sans for deterministic rendering; the base UI size is
+now 14px with layout/dialog spacing retuned around it. Left-strip controls are
+compact hover-described icons, unit action/offer buttons are icon grids with a
+distinct pictogram per GDL action, and the always-visible right-side unit/build
+list shows unit sprites, names, and authoritative CP/ACP/material costs: legal
+rows are enabled and queue construction directly at the builder cell (left-click
+for single-unit production, right-click for continuous production), while
+rows unsuitable for the selected target are dimmed/disabled (no separate Build
+palette click is required). Hovering a build-selection row shows a larger 48px
+unit icon alongside the unit name, authoritative cost, and click hints. Map magnification defaults to classic Tk power 8
+(44x48 cell sprites, 32px unit icons) with historical best-size asset selection
+(44x48 terrain instead of downscaled 64x64 tiles), and the native preview uses a
+1280x800 framebuffer. Map panning drags the grabbed map content in the pointer
+direction (including corrected vertical signs) and uses directional cursor
+arrows that follow the active drag/edge-scroll vector. Clicking a sole selected
+unit toggles it off; multi-unit stacks keep deterministic cycling. Reserve and
+Delay indicate skip-turn semantics in their order labels/tooltips and advance
+selection to the next ready actor. Damage blasts are bounded to the unit's map
+box (scaling with damage and filling that space at maximum damage/kill) instead
+of overflowing neighboring cells. The clickable unit-type list and construct
+buttons show the original unit sprites. The side log is merged chronologically
+(engine notices and UI statuses in order), clears on new/load games, and
+scrolls up for older lines with matching scrollbar/button/wheel direction.
+Build choices/orders and map-cell click resolution route through authoritative
+engine APIs (`runtime_ui_build_choices`/`runtime_ui_build_order` and
+`runtime_ui_click_cell`), and auto-next selection follows
+`kernel/ui.c:autonext_unit` (`runtime_ui_autonext_unit`). Starting an
 interactive UI game keeps classic autofinish enabled and auto-selects the next
-ready actor, so the introductory game resolves to the completed 1st infantry
-on turn 4, selected and movable.
-`mercurius/M15-UI-REVIEW.md` records the visual/interaction review notes;
+ready actor, so the introductory game resolves to the completed 1st infantry on
+turn 4, selected and movable; the same auto-next path advances selection when
+the current actor spends all moves or enters reserve/asleep/delayed state.
+Unit text now uses the classic fog-safe faction-aware handles (for example
+`your town Jinod`, `the independent town Vetpi`, `your 2nd infantry`) in the
+selected-unit card, hover tooltips, notices/status text, and map name labels
+(names enabled by default and drawn beside named units). A direct click on an
+enemy resolves one attack and leaves the actor in place with remaining ACP so
+it can disengage; explicit Overrun remains in the action offers. Multiple
+allied units sharing a non-town/non-transport cell are laid out in the classic
+shrinking stack grid instead of painting over one another, and the unit/build
+list shows the completed count alongside parenthesized in-production counts.
+Map clicks treat left-click on a cell containing friendly units as selection or
+stack cycling (never an implicit move/enter), while right-click is the
+definitive move/enter/attack gesture on the clicked cell, including onto a
+friendly unit or transport. Map name labels render as opaque white glyphs with a
+black halo for high-contrast reading over bright terrain. Side scores follow classic
+`side_score_desc` behavior (including unit/alliance point totals for ranking
+scorekeepers), and at game end the entire map and all live unit views are
+revealed; the Game Over dialog offers `Continue` so the modal can be dismissed
+to zoom, pan, and inspect how the game ended. The native preview presents the
+1280x800 CPU framebuffer with strict nearest-neighbour texture sampling so map
+tiles and bitmap text stay crisp under fractional DPI/window scaling. `mercurius/M15-UI-REVIEW.md` records the
+visual/interaction review notes;
 `mercurius/PARITY.md` records per-capability evidence and `mercurius/PERF.md`
 records measured weak-machine budgets.
 

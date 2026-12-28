@@ -16,13 +16,16 @@ run_build() {
   fi
   "${runner[@]}" bash -lc '
     set -euo pipefail
-    mkdir -p out/mercurius/bin
+    mkdir -p out/mercurius/bin out/mercurius/lib
+    cc -O2 -fPIC -c mercurius/ui/font_system.c -o out/mercurius/lib/font_system.o
     out/odin/odin build mercurius/app -collection:mercurius=mercurius \
-      -out:out/mercurius/bin/xconq -o:speed
+      -out:out/mercurius/bin/xconq -o:speed \
+      -extra-linker-flags:out/mercurius/lib/font_system.o
     out/odin/odin build mercurius/spikes/sdl3 -collection:mercurius=mercurius \
       -out:out/mercurius/bin/mercurius-sdl3-spike -o:speed
     out/odin/odin build mercurius/preview -collection:mercurius=mercurius \
-      -out:out/mercurius/bin/mercurius -o:speed
+      -out:out/mercurius/bin/mercurius -o:speed \
+      -extra-linker-flags:out/mercurius/lib/font_system.o
     out/odin/odin build mercurius/tools/gen_defs -collection:mercurius=mercurius \
       -out:out/mercurius/bin/gen-defs -o:speed
   '

@@ -99,9 +99,9 @@ UI_ORDER_TABLE := [?]struct{ name, label: string }{
 	{"return", "Return"},
 	{"wake", "Wake"},
 	{"sleep", "Sleep"},
-	{"reserve", "Reserve"},
+	{"reserve", "Reserve (skip turn)"},
 	{"idle", "Idle"},
-	{"delay", "Delay"},
+	{"delay", "Delay (skip for now)"},
 	{"auto", "Auto"},
 	{"clear-plan", "Clear Plan"},
 	{"embark", "Embark"},
@@ -719,7 +719,13 @@ runtime_ui_cell_tooltip :: proc(rt: ^Runtime, p: ^Side_Projection, x, y: i32) ->
 		for uid in units {
 			q := runtime_query_unit_for_side(rt, p.side_id, uid)
 			if q.found {
-				fmt.sbprintf(&b, " %s #%d", q.utype_name, q.id)
+				handle := runtime_ui_unit_handle(rt, p.side_id, uid)
+				if len(handle) > 0 {
+					fmt.sbprintf(&b, " %s", handle)
+					delete(handle)
+				} else {
+					fmt.sbprintf(&b, " %s", q.utype_name)
+				}
 			}
 		}
 	}

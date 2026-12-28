@@ -378,6 +378,11 @@ runtime_setup_configure_side :: proc(rt: ^Runtime, side_id: i32, name, ai_type: 
 			if len(pl.aitypename) > 0 { delete(pl.aitypename) }
 			pl.aitypename = strings.clone("")
 			s.autofinish = false
+			if s.ai != nil {
+				ai_state_destroy(s.ai)
+				s.ai = nil
+			}
+			rt.st.ai_num_local_ais = -1
 		} else {
 			if len(pl.displayname) > 0 { delete(pl.displayname) }
 			pl.displayname = strings.clone("")
@@ -385,6 +390,12 @@ runtime_setup_configure_side :: proc(rt: ^Runtime, side_id: i32, name, ai_type: 
 			if len(pl.aitypename) > 0 { delete(pl.aitypename) }
 			pl.aitypename = strings.clone("mplayer")
 			s.autofinish = true
+			// ai_set_side_ai equivalent without user-visible notice spam:
+			// schedule authoritative mplayer state creation on the next turn
+			// loop/AI pass.
+			rt.st.need_ai_for_new_side = true
+			rt.st.ai_need_init_turn = true
+			rt.st.ai_num_local_ais = -1
 		}
 	}
 	return ""

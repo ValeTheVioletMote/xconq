@@ -27,8 +27,12 @@ run_in_container '
   set -euo pipefail
   for pkg in gdl engine trace ui oracle net; do
     echo "-- odin test mercurius/$pkg"
+    extra=()
+    if [ "$pkg" = ui ]; then
+      extra=(-extra-linker-flags:out/mercurius/lib/font_system.o)
+    fi
     out/odin/odin test "mercurius/$pkg" -collection:mercurius=mercurius \
-      -define:ODIN_TEST_THREADS=1
+      "${extra[@]}" -define:ODIN_TEST_THREADS=1
   done
 '
 
@@ -904,7 +908,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module intro \
 env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module intro \
   --size 640x480 --out "$tmp/m15_gold_setup_640.ppm"
 env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
-  --eval 'click-cell 10 7' --eval 'click-cell 10 8' \
+  --eval 'click-cell 10 7' --eval 'click-cell 10 7' --eval 'click-cell 10 8' \
   --eval 'menu grid' --eval 'menu coordinates' \
   --out "$tmp/m15_gold_game.ppm"
 env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
@@ -914,7 +918,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --s
 # P6 pointer/menu/panel snapshots captured through the same deterministic
 # headless UI event path.
 env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
-  --eval 'mouse-cell 10 7' --out "$tmp/p6_gold_panel_hover.ppm"
+  --eval 'mouse-cell 10 7' --eval 'mouse-cell 10 7' --out "$tmp/p6_gold_panel_hover.ppm"
 env -u DISPLAY -u WAYLAND_DISPLAY "$bin" ui-snapshot --lib lib --module duel --start \
   --eval 'mouse-hot menubar View' --eval 'mouse-hot menuitem Weather' \
   --out "$tmp/p6_gold_menu_submenu.ppm"

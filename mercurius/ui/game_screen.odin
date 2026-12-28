@@ -32,7 +32,7 @@ game_layout :: proc(w, h: int) -> Game_Layout {
 	content_y := 26
 	content_h := max(40, h - 50)
 	lay.panel = Rect{x = panel_x, y = content_y, w = panel_w - 2, h = content_h}
-	controls_w := 34 if w >= 520 else 28
+	controls_w := 38 if w >= 520 else 30
 	lay.controls = Rect{x = 2, y = content_y, w = controls_w, h = content_h}
 	map_x := lay.controls.x + controls_w + 3
 	lay.map_rect = Rect{x = map_x, y = content_y, w = max(10, panel_x - map_x - 3), h = content_h}
@@ -49,18 +49,32 @@ game_layout :: proc(w, h: int) -> Game_Layout {
 	y := lay.panel.y + 4
 	lay.endturn = Rect{x = px, y = y, w = pw, h = 22}
 	y += 26
-	card_h := clamp(lay.panel.h * 24 / 100, 72, 150)
+	card_h := clamp(lay.panel.h * 22 / 100, 100, 160)
+	side_h := clamp(lay.panel.h * 10 / 100, 48, 84)
+	units_h := clamp(lay.panel.h * 26 / 100, 110, 200)
+	notices_h := clamp(lay.panel.h * 13 / 100, 60, 100)
+	if lay.panel.h < 600 {
+		// Compact-height layout keeps the build list, actions/offers, and log
+		// usable at 640x480/960x600 with the larger system font.
+		card_h = clamp(lay.panel.h * 24 / 100, 120, 138)
+		side_h = clamp(lay.panel.h * 9 / 100, 46, 54)
+		units_h = clamp(lay.panel.h * 26 / 100, 110, 150)
+		notices_h = clamp(lay.panel.h * 12 / 100, 56, 68)
+	}
+	if lay.panel.h < 480 {
+		card_h = max(100, lay.panel.h * 22 / 100)
+		side_h = clamp(lay.panel.h * 10 / 100, 40, 54)
+		units_h = clamp(lay.panel.h * 22 / 100, 82, 110)
+		notices_h = clamp(lay.panel.h * 12 / 100, 48, 66)
+	}
 	lay.card = Rect{x = px, y = y, w = pw, h = card_h}
 	y += card_h + 4
-	side_h := clamp(lay.panel.h * 18 / 100, 42, 100)
 	lay.sideinfo = Rect{x = px, y = y, w = pw, h = side_h}
 	y += side_h + 4
-	units_h := clamp(lay.panel.h * 14 / 100, 54, 84)
 	lay.units = Rect{x = px, y = y, w = pw, h = units_h}
 	y += units_h + 4
 	design_h := 54
 	if lay.panel.h > 420 { design_h = 38 }
-	notices_h := clamp(lay.panel.h * 16 / 100, 48, 100)
 	lay.notices = Rect{x = px, y = lay.panel.y + lay.panel.h - notices_h - 4, w = pw, h = notices_h}
 	actions_bottom := lay.notices.y - 4
 	if actions_bottom < y + 40 { actions_bottom = lay.panel.y + lay.panel.h - 4 }
@@ -207,11 +221,31 @@ game_control_help :: proc(action: Game_Control_Action) -> string {
 	case .Return: return "Return for more supplies"
 	case .Sleep: return "Sleep indefinitely"
 	case .Wake: return "Wake sleeping unit"
-	case .Reserve: return "Reserve unit for next turn"
-	case .Delay: return "Delay unit until others move"
+	case .Reserve: return "Skip unit's turn (reserve until next turn)"
+	case .Delay: return "Skip unit for now (delay until others move)"
 	case .AttackMode: return "Arm attack mode (A)"
 	}
 	return ""
+}
+
+game_control_icon :: proc(action: Game_Control_Action) -> Action_Icon_Kind {
+	switch action {
+	case .ModeToggle: return .Eye
+	case .Build: return .Wrench
+	case .Research: return .Flask
+	case .AttackMode: return .Sword
+	case .Return: return .ArrowLeft
+	case .Sleep: return .Moon
+	case .Wake: return .Sun
+	case .Reserve: return .Flag
+	case .Delay: return .Hourglass
+	case .ZoomIn: return .Plus
+	case .ZoomOut: return .Minus
+	case .Iso: return .IsoDiamond
+	case .Grid: return .Grid
+	case .Recenter: return .Target
+	}
+	return .Star
 }
 
 game_draw_controls :: proc(app: ^UI_App, c: ^Canvas, controls: Rect) {
@@ -223,16 +257,16 @@ game_draw_controls :: proc(app: ^UI_App, c: ^Canvas, controls: Rect) {
 		.Reserve, .Delay, .ZoomIn, .ZoomOut, .Iso, .Grid, .Recenter,
 	}
 	n := len(actions)
-	btn_h := clamp((controls.h - 8) / (n + 2), 14, 22)
+	btn_h := clamp((controls.h - 8) / (n + 2), 14, 24)
 	gap := 2
-	if btn_h >= 20 { gap = 3 }
+	if btn_h >= 22 { gap = 3 }
 	y := controls.y + 4
 	for a in actions {
 		if y + btn_h > controls.y + controls.h - 2 { break }
 		r := Rect{x = controls.x + 3, y = y, w = controls.w - 6, h = btn_h}
 		enabled := app_game_control_enabled(app, a)
 		hot := rect_contains(r, app.hover_x, app.hover_y)
-		theme_button(c, r, game_control_label(a, app), hot, false, !enabled)
+		game_draw_plain_icon_button(c, r, hot, false, !enabled, game_control_icon(a))
 		app_list_add_hot(app, r, .GameControl, int(a), 1 if enabled else 0, game_control_help(a))
 		y += btn_h + gap
 	}
@@ -243,6 +277,417 @@ Game_Dyn_Entry :: struct {
 	b:     int,
 	c:     int,
 	label: string,
+}
+
+Action_Icon_Kind :: enum u8 {
+	ArrowLeft, ArrowRight, Sun, Moon, Flag, Pause, Hourglass, Sword, Flame,
+	Bomb, Gear, Pick, EnterBox, LeaveBox, Wrench, Swap, Shield, Target, Block,
+	Flask, Cross, Star, Eye, Plus, Minus, IsoDiamond, Grid,
+	FireCell, ToolUp, BuildIn, BuildAt, Repair, Retype, SideSwap, Terrain,
+	TerrainAdd, TerrainDel,
+}
+
+Action_Icon_Size :: 24
+Action_Icon_Gap  :: 2
+
+action_icon_for_order :: proc(ord: Game_Dyn_Order) -> Action_Icon_Kind {
+	#partial switch ord {
+	case .Return: return .ArrowLeft
+	case .Wake: return .Sun
+	case .Sleep: return .Moon
+	case .Reserve: return .Flag
+	case .Idle: return .Pause
+	case .Delay: return .Hourglass
+	case .Embark: return .EnterBox
+	case .Disembark: return .LeaveBox
+	case .Auto, .Replan: return .Gear
+	case .ClearPlan: return .Cross
+	}
+	return .ArrowRight
+}
+
+action_icon_for_offer :: proc(name: string) -> Action_Icon_Kind {
+	// Every GDL action has its own glyph so the Offers grid never collapses
+	// unrelated actions (for example all construction/engineering actions) to
+	// one indistinguishable icon.
+	switch name {
+	case "move": return .ArrowRight
+	case "overrun": return .Target
+	case "attack": return .Sword
+	case "fire-at": return .Flame
+	case "fire-into": return .FireCell
+	case "capture": return .Flag
+	case "detonate": return .Bomb
+	case "produce": return .Gear
+	case "extract", "collect": return .Pick
+	case "transfer": return .Swap
+	case "develop": return .Flask
+	case "toolup": return .ToolUp
+	case "create-in": return .BuildIn
+	case "create-at": return .BuildAt
+	case "build": return .Wrench
+	case "repair": return .Repair
+	case "disband": return .Cross
+	case "change-type": return .Retype
+	case "change-side": return .SideSwap
+	case "enter": return .EnterBox
+	case "alter-terrain": return .Terrain
+	case "add-terrain": return .TerrainAdd
+	case "remove-terrain": return .TerrainDel
+	case "none": return .Star
+	}
+	// Deterministic fallback for any future action definition not yet mapped.
+	h: u32 = 0
+	for i in 0 ..< len(name) { h = h * 31 + u32(name[i]) }
+	fallback := [8]Action_Icon_Kind{.Star, .Gear, .Wrench, .Flask, .Flag, .Target, .Bomb, .Pick}
+	return fallback[h % u32(len(fallback))]
+}
+
+game_action_help_text :: proc(label: string) -> string {
+	switch label {
+	case "move": return "Move to clicked location"
+	case "enter": return "Enter transport or friendly unit"
+	case "attack": return "Attack target unit"
+	case "overrun": return "Overrun target cell"
+	case "fire-at": return "Fire at target unit"
+	case "fire-into": return "Fire into target cell"
+	case "capture": return "Capture target unit"
+	case "detonate": return "Detonate at target cell"
+	case "produce": return "Produce materials"
+	case "extract": return "Extract or load materials"
+	case "transfer": return "Transfer materials"
+	case "develop": return "Develop selected unit type"
+	case "toolup": return "Tool up production"
+	case "create-in": return "Create unit inside transport"
+	case "create-at": return "Create unit at cell"
+	case "build": return "Build/complete unit"
+	case "repair": return "Repair unit"
+	case "disband": return "Disband unit"
+	case "change-type": return "Change unit type"
+	case "change-side": return "Change unit side"
+	case "alter-terrain": return "Alter terrain"
+	case "add-terrain": return "Add terrain"
+	case "remove-terrain": return "Remove terrain"
+	}
+	return label
+}
+
+game_dyn_help_text :: proc(label: string) -> string {
+	switch label {
+	case "Return": return "Return for more supplies"
+	case "Wake": return "Wake sleeping unit"
+	case "Sleep": return "Sleep indefinitely"
+	case "Reserve": return "Skip unit's turn (reserve until next turn)"
+	case "Idle": return "Idle (sentry) for a while"
+	case "Delay": return "Skip unit for now (delay until others move)"
+	case "Disembark": return "Disembark from transport"
+	case "Embark": return "Embark into transport"
+	case "Auto R&D": return "Automatically pick a research topic"
+	}
+	return label
+}
+
+action_icon_fill :: proc(c: ^Canvas, ox, oy, ix, iy, iw, ih: int, col: Theme_Color) {
+	canvas_fill_rect(c, ox + ix, oy + iy, iw, ih, col[0], col[1], col[2], col[3])
+}
+
+action_icon_draw :: proc(c: ^Canvas, ox, oy: int, kind: Action_Icon_Kind, col: Theme_Color) {
+	switch kind {
+	case .ArrowLeft:
+		action_icon_fill(c, ox, oy, 3, 7, 10, 2, col)
+		for k := 0; k < 5; k += 1 {
+			action_icon_fill(c, ox, oy, 3 + k, 7 - k, 2, 1, col)
+			action_icon_fill(c, ox, oy, 3 + k, 8 + k, 2, 1, col)
+		}
+	case .ArrowRight:
+		action_icon_fill(c, ox, oy, 3, 7, 10, 2, col)
+		for k := 0; k < 5; k += 1 {
+			action_icon_fill(c, ox, oy, 13 - k, 7 - k, 2, 1, col)
+			action_icon_fill(c, ox, oy, 13 - k, 8 + k, 2, 1, col)
+		}
+	case .Sun:
+		action_icon_fill(c, ox, oy, 6, 6, 4, 4, col)
+		action_icon_fill(c, ox, oy, 7, 2, 2, 3, col)
+		action_icon_fill(c, ox, oy, 7, 11, 2, 3, col)
+		action_icon_fill(c, ox, oy, 2, 7, 3, 2, col)
+		action_icon_fill(c, ox, oy, 11, 7, 3, 2, col)
+		action_icon_fill(c, ox, oy, 3, 3, 2, 2, col)
+		action_icon_fill(c, ox, oy, 11, 3, 2, 2, col)
+		action_icon_fill(c, ox, oy, 3, 11, 2, 2, col)
+		action_icon_fill(c, ox, oy, 11, 11, 2, 2, col)
+	case .Moon:
+		action_icon_fill(c, ox, oy, 5, 2, 4, 1, col)
+		action_icon_fill(c, ox, oy, 4, 3, 4, 2, col)
+		action_icon_fill(c, ox, oy, 3, 5, 4, 5, col)
+		action_icon_fill(c, ox, oy, 4, 10, 4, 2, col)
+		action_icon_fill(c, ox, oy, 5, 12, 4, 1, col)
+		action_icon_fill(c, ox, oy, 5, 6, 4, 5, Theme_Color{24, 34, 54, 255})
+	case .Flag:
+		action_icon_fill(c, ox, oy, 3, 2, 2, 12, col)
+		action_icon_fill(c, ox, oy, 5, 3, 7, 1, col)
+		action_icon_fill(c, ox, oy, 5, 4, 6, 1, col)
+		action_icon_fill(c, ox, oy, 5, 5, 5, 1, col)
+		action_icon_fill(c, ox, oy, 5, 6, 4, 1, col)
+		action_icon_fill(c, ox, oy, 5, 7, 3, 1, col)
+	case .Pause:
+		action_icon_fill(c, ox, oy, 4, 3, 3, 10, col)
+		action_icon_fill(c, ox, oy, 9, 3, 3, 10, col)
+	case .Hourglass:
+		action_icon_fill(c, ox, oy, 3, 2, 10, 2, col)
+		action_icon_fill(c, ox, oy, 3, 12, 10, 2, col)
+		for k := 0; k < 5; k += 1 {
+			action_icon_fill(c, ox, oy, 4 + k, 4 + k, 8 - k * 2, 1, col)
+			action_icon_fill(c, ox, oy, 4 + k, 11 - k, 8 - k * 2, 1, col)
+		}
+	case .Sword:
+		for k := 0; k < 9; k += 1 {
+			action_icon_fill(c, ox, oy, 3 + k, 12 - k, 2, 2, col)
+		}
+		action_icon_fill(c, ox, oy, 2, 10, 4, 2, col)
+		action_icon_fill(c, ox, oy, 10, 2, 3, 3, col)
+	case .Flame:
+		action_icon_fill(c, ox, oy, 7, 1, 2, 3, col)
+		action_icon_fill(c, ox, oy, 6, 4, 4, 3, col)
+		action_icon_fill(c, ox, oy, 5, 7, 6, 4, col)
+		action_icon_fill(c, ox, oy, 4, 11, 8, 3, col)
+	case .Bomb:
+		action_icon_fill(c, ox, oy, 5, 6, 6, 7, col)
+		action_icon_fill(c, ox, oy, 6, 5, 4, 1, col)
+		action_icon_fill(c, ox, oy, 7, 4, 2, 1, col)
+		action_icon_fill(c, ox, oy, 9, 2, 3, 2, Theme_Color{255, 170, 50, 255})
+	case .Gear:
+		action_icon_fill(c, ox, oy, 5, 3, 6, 10, col)
+		action_icon_fill(c, ox, oy, 3, 5, 10, 6, col)
+		action_icon_fill(c, ox, oy, 7, 1, 2, 2, col)
+		action_icon_fill(c, ox, oy, 7, 13, 2, 2, col)
+		action_icon_fill(c, ox, oy, 6, 6, 4, 4, Theme_Color{24, 34, 54, 255})
+	case .Pick:
+		for k := 0; k < 9; k += 1 {
+			action_icon_fill(c, ox, oy, 4 + k, 12 - k, 2, 2, col)
+		}
+		action_icon_fill(c, ox, oy, 8, 3, 5, 2, col)
+		action_icon_fill(c, ox, oy, 11, 5, 2, 2, col)
+	case .EnterBox, .LeaveBox:
+		action_icon_fill(c, ox, oy, 3, 5, 2, 8, col)
+		action_icon_fill(c, ox, oy, 3, 11, 8, 2, col)
+		action_icon_fill(c, ox, oy, 3, 5, 5, 2, col)
+		if kind == .EnterBox {
+			action_icon_fill(c, ox, oy, 8, 7, 6, 2, col)
+			action_icon_fill(c, ox, oy, 11, 5, 2, 2, col)
+			action_icon_fill(c, ox, oy, 11, 9, 2, 2, col)
+		} else {
+			action_icon_fill(c, ox, oy, 2, 7, 6, 2, col)
+			action_icon_fill(c, ox, oy, 2, 5, 2, 2, col)
+			action_icon_fill(c, ox, oy, 2, 9, 2, 2, col)
+		}
+	case .Wrench:
+		for k := 0; k < 9; k += 1 {
+			action_icon_fill(c, ox, oy, 4 + k, 11 - k, 3, 3, col)
+		}
+		action_icon_fill(c, ox, oy, 3, 11, 5, 2, col)
+		action_icon_fill(c, ox, oy, 10, 2, 4, 4, col)
+		action_icon_fill(c, ox, oy, 11, 3, 2, 2, Theme_Color{24, 34, 54, 255})
+	case .Swap:
+		action_icon_fill(c, ox, oy, 3, 4, 9, 2, col)
+		action_icon_fill(c, ox, oy, 9, 2, 2, 2, col)
+		action_icon_fill(c, ox, oy, 9, 6, 2, 2, col)
+		action_icon_fill(c, ox, oy, 4, 10, 9, 2, col)
+		action_icon_fill(c, ox, oy, 4, 8, 2, 2, col)
+		action_icon_fill(c, ox, oy, 4, 12, 2, 2, col)
+	case .Shield:
+		action_icon_fill(c, ox, oy, 4, 2, 8, 3, col)
+		action_icon_fill(c, ox, oy, 3, 5, 10, 4, col)
+		action_icon_fill(c, ox, oy, 4, 9, 8, 3, col)
+		action_icon_fill(c, ox, oy, 6, 12, 4, 2, col)
+	case .Target:
+		action_icon_fill(c, ox, oy, 7, 2, 2, 12, col)
+		action_icon_fill(c, ox, oy, 2, 7, 12, 2, col)
+		action_icon_fill(c, ox, oy, 5, 5, 6, 2, col)
+		action_icon_fill(c, ox, oy, 5, 9, 6, 2, col)
+		action_icon_fill(c, ox, oy, 5, 5, 2, 6, col)
+		action_icon_fill(c, ox, oy, 9, 5, 2, 6, col)
+		action_icon_fill(c, ox, oy, 7, 7, 2, 2, Theme_Color{255, 90, 70, 255})
+	case .Block:
+		action_icon_fill(c, ox, oy, 3, 9, 4, 4, col)
+		action_icon_fill(c, ox, oy, 8, 9, 4, 4, col)
+		action_icon_fill(c, ox, oy, 5, 4, 4, 4, col)
+	case .Flask:
+		action_icon_fill(c, ox, oy, 3, 11, 10, 3, col)
+		action_icon_fill(c, ox, oy, 4, 8, 8, 3, col)
+		action_icon_fill(c, ox, oy, 5, 5, 6, 3, col)
+		action_icon_fill(c, ox, oy, 7, 2, 2, 3, col)
+	case .Cross:
+		for k := 0; k < 9; k += 1 {
+			action_icon_fill(c, ox, oy, 3 + k, 3 + k, 2, 2, col)
+			action_icon_fill(c, ox, oy, 11 - k, 3 + k, 2, 2, col)
+		}
+	case .Star:
+		action_icon_fill(c, ox, oy, 7, 3, 2, 10, col)
+		action_icon_fill(c, ox, oy, 3, 7, 10, 2, col)
+		action_icon_fill(c, ox, oy, 5, 5, 6, 6, col)
+	case .Eye:
+		action_icon_fill(c, ox, oy, 2, 7, 2, 2, col)
+		action_icon_fill(c, ox, oy, 4, 5, 2, 2, col)
+		action_icon_fill(c, ox, oy, 6, 4, 4, 1, col)
+		action_icon_fill(c, ox, oy, 10, 5, 2, 2, col)
+		action_icon_fill(c, ox, oy, 12, 7, 2, 2, col)
+		action_icon_fill(c, ox, oy, 10, 9, 2, 2, col)
+		action_icon_fill(c, ox, oy, 6, 11, 4, 1, col)
+		action_icon_fill(c, ox, oy, 4, 9, 2, 2, col)
+		action_icon_fill(c, ox, oy, 7, 7, 2, 2, col)
+	case .Plus:
+		action_icon_fill(c, ox, oy, 7, 3, 2, 10, col)
+		action_icon_fill(c, ox, oy, 3, 7, 10, 2, col)
+	case .Minus:
+		action_icon_fill(c, ox, oy, 3, 7, 10, 2, col)
+	case .IsoDiamond:
+		for k := 0; k < 5; k += 1 {
+			action_icon_fill(c, ox, oy, 7 - k, 7 - k, 2, 2, col)
+			action_icon_fill(c, ox, oy, 7 + k, 7 - k, 2, 2, col)
+			action_icon_fill(c, ox, oy, 7 - k, 7 + k, 2, 2, col)
+			action_icon_fill(c, ox, oy, 7 + k, 7 + k, 2, 2, col)
+		}
+	case .Grid:
+		action_icon_fill(c, ox, oy, 3, 3, 10, 1, col)
+		action_icon_fill(c, ox, oy, 3, 7, 10, 1, col)
+		action_icon_fill(c, ox, oy, 3, 12, 10, 1, col)
+		action_icon_fill(c, ox, oy, 3, 3, 1, 10, col)
+		action_icon_fill(c, ox, oy, 7, 3, 1, 10, col)
+		action_icon_fill(c, ox, oy, 12, 3, 1, 10, col)
+	case .FireCell:
+		// Framed cell with a flame burst inside.
+		action_icon_fill(c, ox, oy, 2, 2, 12, 1, col)
+		action_icon_fill(c, ox, oy, 2, 13, 12, 1, col)
+		action_icon_fill(c, ox, oy, 2, 2, 1, 12, col)
+		action_icon_fill(c, ox, oy, 13, 2, 1, 12, col)
+		action_icon_fill(c, ox, oy, 7, 4, 2, 2, col)
+		action_icon_fill(c, ox, oy, 6, 6, 4, 3, col)
+		action_icon_fill(c, ox, oy, 5, 9, 6, 3, col)
+	case .ToolUp:
+		// Upward upgrade arrow over a tool block.
+		action_icon_fill(c, ox, oy, 7, 1, 2, 7, col)
+		action_icon_fill(c, ox, oy, 5, 3, 2, 2, col)
+		action_icon_fill(c, ox, oy, 9, 3, 2, 2, col)
+		action_icon_fill(c, ox, oy, 4, 4, 2, 2, col)
+		action_icon_fill(c, ox, oy, 10, 4, 2, 2, col)
+		action_icon_fill(c, ox, oy, 5, 9, 6, 4, col)
+		action_icon_fill(c, ox, oy, 3, 11, 10, 2, col)
+	case .BuildIn:
+		// Open container box with a plus sign for construction inside.
+		action_icon_fill(c, ox, oy, 2, 4, 2, 10, col)
+		action_icon_fill(c, ox, oy, 2, 12, 8, 2, col)
+		action_icon_fill(c, ox, oy, 2, 4, 6, 2, col)
+		action_icon_fill(c, ox, oy, 10, 6, 2, 7, col)
+		action_icon_fill(c, ox, oy, 8, 8, 6, 2, col)
+	case .BuildAt:
+		// Corner placement brackets around a construction plus.
+		action_icon_fill(c, ox, oy, 2, 2, 4, 1, col)
+		action_icon_fill(c, ox, oy, 2, 2, 1, 4, col)
+		action_icon_fill(c, ox, oy, 10, 2, 4, 1, col)
+		action_icon_fill(c, ox, oy, 13, 2, 1, 4, col)
+		action_icon_fill(c, ox, oy, 2, 13, 4, 1, col)
+		action_icon_fill(c, ox, oy, 2, 10, 1, 4, col)
+		action_icon_fill(c, ox, oy, 10, 13, 4, 1, col)
+		action_icon_fill(c, ox, oy, 13, 10, 1, 4, col)
+		action_icon_fill(c, ox, oy, 7, 5, 2, 6, col)
+		action_icon_fill(c, ox, oy, 5, 7, 6, 2, col)
+	case .Repair:
+		// Medical kit box with a cut-out plus.
+		action_icon_fill(c, ox, oy, 3, 4, 10, 9, col)
+		action_icon_fill(c, ox, oy, 7, 5, 2, 7, Theme_Color{24, 34, 54, 255})
+		action_icon_fill(c, ox, oy, 5, 7, 6, 2, Theme_Color{24, 34, 54, 255})
+		action_icon_fill(c, ox, oy, 6, 2, 4, 2, col)
+	case .Retype:
+		// Two differently sized unit blocks connected by a swap arrow.
+		action_icon_fill(c, ox, oy, 2, 4, 4, 6, col)
+		action_icon_fill(c, ox, oy, 10, 6, 4, 6, col)
+		action_icon_fill(c, ox, oy, 6, 6, 4, 2, col)
+		action_icon_fill(c, ox, oy, 8, 4, 2, 2, col)
+		action_icon_fill(c, ox, oy, 8, 8, 2, 2, col)
+	case .SideSwap:
+		// Flag pole/pennant with a rightward transfer arrow.
+		action_icon_fill(c, ox, oy, 3, 2, 2, 12, col)
+		action_icon_fill(c, ox, oy, 5, 3, 7, 1, col)
+		action_icon_fill(c, ox, oy, 5, 4, 6, 1, col)
+		action_icon_fill(c, ox, oy, 5, 5, 5, 1, col)
+		action_icon_fill(c, ox, oy, 5, 6, 4, 1, col)
+		action_icon_fill(c, ox, oy, 5, 7, 3, 1, col)
+		action_icon_fill(c, ox, oy, 7, 10, 6, 2, col)
+		action_icon_fill(c, ox, oy, 11, 8, 2, 2, col)
+		action_icon_fill(c, ox, oy, 11, 12, 2, 2, col)
+	case .Terrain:
+		// Mountain silhouette for terrain alteration.
+		action_icon_fill(c, ox, oy, 2, 12, 12, 2, col)
+		action_icon_fill(c, ox, oy, 3, 10, 10, 2, col)
+		action_icon_fill(c, ox, oy, 4, 8, 8, 2, col)
+		action_icon_fill(c, ox, oy, 5, 6, 6, 2, col)
+		action_icon_fill(c, ox, oy, 6, 4, 4, 2, col)
+		action_icon_fill(c, ox, oy, 7, 2, 2, 2, col)
+	case .TerrainAdd:
+		// Mountain with a plus sign.
+		action_icon_fill(c, ox, oy, 2, 12, 8, 2, col)
+		action_icon_fill(c, ox, oy, 3, 10, 6, 2, col)
+		action_icon_fill(c, ox, oy, 4, 8, 4, 2, col)
+		action_icon_fill(c, ox, oy, 5, 6, 2, 2, col)
+		action_icon_fill(c, ox, oy, 11, 3, 2, 8, col)
+		action_icon_fill(c, ox, oy, 8, 6, 8, 2, col)
+	case .TerrainDel:
+		// Mountain with a minus sign.
+		action_icon_fill(c, ox, oy, 2, 12, 8, 2, col)
+		action_icon_fill(c, ox, oy, 3, 10, 6, 2, col)
+		action_icon_fill(c, ox, oy, 4, 8, 4, 2, col)
+		action_icon_fill(c, ox, oy, 5, 6, 2, 2, col)
+		action_icon_fill(c, ox, oy, 8, 6, 7, 2, col)
+	}
+}
+
+game_draw_plain_icon_button :: proc(
+	c: ^Canvas,
+	r: Rect,
+	hot, selected, disabled: bool,
+	icon_kind: Action_Icon_Kind,
+) {
+	bg := T_PANEL_LIGHT
+	if disabled { bg = T_PANEL } else if selected { bg = T_SELECT } else if hot { bg = T_HOVER }
+	theme_fill(c, r, bg)
+	bc := T_ACCENT if selected else T_BORDER_DIM
+	canvas_stroke_rect(c, r.x, r.y, r.w, r.h, 1, bc[0], bc[1], bc[2], 255)
+	col := T_DISABLED if disabled else ((T_ACCENT if selected || hot else Theme_Color{220, 228, 240, 255}))
+	action_icon_draw(c, r.x + max(1, (r.w - 16) / 2), r.y + max(1, (r.h - 16) / 2), icon_kind, col)
+}
+
+game_draw_action_icon_button :: proc(
+	app: ^UI_App,
+	c: ^Canvas,
+	r: Rect,
+	hot, selected: bool,
+	unit_type: i32,
+	icon_kind: Action_Icon_Kind,
+) {
+	img: ^Image = nil
+	if unit_type >= 0 && int(unit_type) < len(app.game.rt.st.units_def.rows) {
+		name := engine.ui_unit_image_name(&app.game.rt.st, unit_type)
+		if len(name) > 0 {
+			img, _ = assets_get_image_fit(&app.assets, name, r.w - 4, r.h - 4)
+		}
+	}
+	if img == nil {
+		game_draw_plain_icon_button(c, r, hot, selected, false, icon_kind)
+		return
+	}
+	bg := T_PANEL_LIGHT
+	if selected { bg = T_SELECT } else if hot { bg = T_HOVER }
+	theme_fill(c, r, bg)
+	bc := T_ACCENT if selected else T_BORDER_DIM
+	canvas_stroke_rect(c, r.x, r.y, r.w, r.h, 1, bc[0], bc[1], bc[2], 255)
+	iw := r.w - 4
+	ih := r.h - 4
+	if img.width == 1 && img.height == 1 {
+		rp, gp, bp, _, okp := image_pixel(img, 0, 0)
+		if okp { canvas_fill_rect(c, r.x + 2, r.y + 2, iw, ih, rp, gp, bp, 255) }
+	} else {
+		canvas_draw_image_scaled(c, img, r.x + 2, r.y + 2, iw, ih)
+	}
 }
 
 app_dyn_order_enum :: proc(name: string) -> (Game_Dyn_Order, bool) {
@@ -291,8 +736,8 @@ app_collect_dynamic_entries :: proc(app: ^UI_App) -> []Game_Dyn_Entry {
 		}
 		delete(rc)
 	}
-	specs := [4]struct{kind: engine.Action_Index, prefix: string}{
-		{.Develop, "Dev"}, {.Change_Type, "Type"}, {.Create_At, "Make"}, {.Create_In, "Make"},
+	specs := [2]struct{kind: engine.Action_Index, prefix: string}{
+		{.Develop, "Dev"}, {.Change_Type, "Type"},
 	}
 	for spec in specs {
 		if !app_offer_available_kind(app, i32(spec.kind)) { continue }
@@ -314,13 +759,24 @@ app_collect_dynamic_entries :: proc(app: ^UI_App) -> []Game_Dyn_Entry {
 	return out[:]
 }
 
+app_dynamic_grid_cols :: proc(lay: Game_Layout) -> int {
+	cell := Action_Icon_Size + Action_Icon_Gap
+	return max(1, (lay.actions.w + Action_Icon_Gap) / cell)
+}
+
 app_dynamic_page_size :: proc(app: ^UI_App) -> int {
 	lay := game_layout(app.canvas_w, app.canvas_h)
 	if lay.actions.h < 30 { return 2 }
-	dyn_h := min(lay.actions.h - 16, clamp(lay.actions.h * 62 / 100, 34, 76))
-	if dyn_h < 32 { dyn_h = 32 }
-	rows := max(1, (dyn_h - 13) / 19)
-	return rows * 2
+	return app_dynamic_grid_cols(lay) * 2
+}
+
+game_build_row_label :: proc(e: engine.UI_Unit_Type_Info) -> string {
+	if e.count <= 0 && e.incomplete <= 0 { return e.name }
+	if e.count > 0 && e.incomplete > 0 {
+		return fmt.tprintf("%s %d (%d)", e.name, e.count, e.incomplete)
+	}
+	if e.count > 0 { return fmt.tprintf("%s %d", e.name, e.count) }
+	return fmt.tprintf("%s (%d)", e.name, e.incomplete)
 }
 
 app_dynamic_page_count :: proc(app: ^UI_App, entries: []Game_Dyn_Entry) -> int {
@@ -336,7 +792,28 @@ app_dynamic_page_clamp :: proc(app: ^UI_App, entries: []Game_Dyn_Entry) {
 	if app.game.dynamic_page >= pages { app.game.dynamic_page = pages - 1 }
 }
 
+app_build_page_size :: proc(app: ^UI_App) -> int {
+	lay := game_layout(app.canvas_w, app.canvas_h)
+	return max(1, (lay.actions.h - 28) / 26)
+}
+
+app_build_page_count :: proc(app: ^UI_App, choices: []engine.UI_Choice) -> int {
+	count := 0
+	for c in choices { if c.legal { count += 1 } }
+	if count == 0 { return 1 }
+	ps := app_build_page_size(app)
+	return (count + ps - 1) / ps
+}
+
 app_dynamic_page_step :: proc(app: ^UI_App, delta: int) {
+	if app.pending_active && app.pending_kind == -7 {
+		choices := engine.runtime_ui_build_choices(&app.game.rt, app.game.viewer_side, app.game.selected_unit)
+		defer delete(choices)
+		pages := app_build_page_count(app, choices)
+		app.game.dynamic_page = clamp(app.game.dynamic_page + delta, 0, pages - 1)
+		app.dirty = true
+		return
+	}
 	entries := app_collect_dynamic_entries(app)
 	defer delete(entries)
 	app_dynamic_page_clamp(app, entries)
@@ -351,59 +828,97 @@ game_draw_unit_panel :: proc(app: ^UI_App, c: ^Canvas, r: Rect) {
 	theme_fill(c, r, T_PANEL_LIGHT)
 	canvas_stroke_rect(c, r.x, r.y, r.w, r.h, 1, T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
 	app_catalog_ensure(app)
-	theme_text_clipped(c, Rect{x = r.x + 4, y = r.y + 2, w = r.w - 36, h = 12},
-		r.x + 4, r.y + 2, "UNIT TYPES", T_ACCENT, 1.0)
+	theme_text_clipped(c, Rect{x = r.x + 4, y = r.y + 1, w = r.w - 36, h = 17},
+		r.x + 4, r.y + 1, "UNIT TYPES / BUILD", T_ACCENT, 1.0)
 	mat := g.material_statuses
 	mat_h := 0
-	if len(mat) > 0 { mat_h = 21 }
-	list_h := max(14, r.h - 14 - mat_h)
-	row_h := 13
+	if len(mat) > 0 { mat_h = 42 }
+	list_h := max(16, r.h - 20 - mat_h)
+	row_h := 19
 	visible := max(1, list_h / row_h)
 	max_scroll := max(0, len(g.unit_types) - visible)
 	g.unit_list_scroll = clamp(g.unit_list_scroll, 0, max_scroll)
-	scroll_label_y := r.y + 2
+	build_choices: []engine.UI_Choice
+	if g.has_rt && g.selected_unit > 0 {
+		build_choices = engine.runtime_ui_build_choices(&g.rt, g.viewer_side, g.selected_unit)
+	}
+	defer delete(build_choices)
 	if max_scroll > 0 {
-		up := Rect{x = r.x + r.w - 30, y = r.y + 1, w = 13, h = 11}
-		dn := Rect{x = r.x + r.w - 15, y = r.y + 1, w = 13, h = 11}
+		up := Rect{x = r.x + r.w - 42, y = r.y + 1, w = 18, h = 17}
+		dn := Rect{x = r.x + r.w - 22, y = r.y + 1, w = 18, h = 17}
 		theme_button(c, up, "^", rect_contains(up, app.hover_x, app.hover_y), false, g.unit_list_scroll <= 0)
 		theme_button(c, dn, "v", rect_contains(dn, app.hover_x, app.hover_y), false, g.unit_list_scroll >= max_scroll)
 		app_list_add_hot(app, up, .GameUnitScrollUp, 0, 0, "Scroll unit types up")
 		app_list_add_hot(app, dn, .GameUnitScrollDown, 0, 0, "Scroll unit types down")
 	}
-	_ = scroll_label_y
 	if len(g.unit_types) == 0 {
-		theme_text_clipped(c, r, r.x + 5, r.y + 15, "(no available unit types)", T_TEXT_DIM, 0.95)
+		theme_text_clipped(c, r, r.x + 5, r.y + 20, "(no available unit types)", T_TEXT_DIM, 0.9)
 	} else {
 		for i in 0 ..< visible {
 			ti := g.unit_list_scroll + i
 			if ti >= len(g.unit_types) { break }
 			e := g.unit_types[ti]
-			rr := Rect{x = r.x + 2, y = r.y + 14 + i * row_h, w = r.w - 4, h = row_h - 1}
+			rr := Rect{x = r.x + 2, y = r.y + 20 + i * row_h, w = r.w - 4, h = row_h - 1}
 			sel := g.selected_unit_type == e.utype
 			hot := rect_contains(rr, app.hover_x, app.hover_y)
-			if sel { theme_fill(c, rr, T_SELECT) }
-			else if hot { theme_fill(c, rr, T_HOVER) }
-			label := e.name
-			if e.count > 0 || e.incomplete > 0 {
-				label = fmt.tprintf("%s  %d", e.name, e.count)
-				if e.incomplete > 0 { label = fmt.tprintf("%s (%d)", label, e.incomplete) }
+			buildable := false
+			for ch in build_choices {
+				if ch.value == e.utype && ch.legal { buildable = true; break }
 			}
-			theme_text_clipped(c, rr, rr.x + 3, rr.y + 2, label, T_TEXT if !sel else T_ACCENT, 0.95)
-			app_list_add_hot(app, rr, .GameUnitType, int(e.utype), 0, e.name)
+			if sel { theme_fill(c, rr, T_SELECT) }
+			else if hot && buildable { theme_fill(c, rr, T_HOVER) }
+			else if !buildable { theme_fill(c, rr, Theme_Color{25, 33, 47, 255}) }
+			img: ^Image = nil
+			uname := engine.ui_unit_image_name(&g.rt.st, e.utype)
+			icon_sz := row_h - 6
+			if len(uname) > 0 {
+				img, _ = assets_get_image_fit(&app.assets, uname, icon_sz, icon_sz)
+			}
+			if img != nil {
+				if img.width == 1 && img.height == 1 {
+					rp, gp, bp, _, okp := image_pixel(img, 0, 0)
+					if okp {
+						if buildable {
+							canvas_fill_rect(c, rr.x + 1, rr.y + 2, icon_sz, icon_sz, rp, gp, bp, 255)
+						} else {
+							canvas_fill_rect(c, rr.x + 1, rr.y + 2, icon_sz, icon_sz, rp / 2, gp / 2, bp / 2, 255)
+						}
+					}
+				} else {
+					canvas_draw_image_scaled(c, img, rr.x + 1, rr.y + 2, icon_sz, icon_sz)
+					if !buildable {
+						theme_fill(c, Rect{x = rr.x + 1, y = rr.y + 2, w = icon_sz, h = icon_sz},
+							Theme_Color{18, 25, 38, 130})
+					}
+				}
+			}
+			label := game_build_row_label(e)
+			if len(label) == 0 { label = e.name }
+			cost := engine.runtime_ui_build_cost_text(&g.rt, g.viewer_side, g.selected_unit, e.utype)
+			defer delete(cost)
+			cost_w := text_width(cost, 0.8)
+			cost_x := rr.x + rr.w - cost_w - 2
+			name_w := max(20, cost_x - (rr.x + row_h) - 2)
+			tcol := T_ACCENT if sel else (T_TEXT if buildable else T_DISABLED)
+			theme_text_clipped(c, Rect{x = rr.x + row_h, y = rr.y, w = name_w, h = rr.h},
+				rr.x + row_h, rr.y + 1, label, tcol, 0.9)
+			theme_text_clipped(c, Rect{x = cost_x, y = rr.y, w = max(1, cost_w + 2), h = rr.h},
+				cost_x, rr.y + 2, cost, T_TEXT_DIM if buildable else T_DISABLED, 0.8)
+			app_list_add_hot(app, rr, .GameUnitType, int(e.utype), 1 if buildable else 0, e.name)
 		}
 	}
 	if len(mat) > 0 {
-		my := r.y + r.h - 21
-		theme_text_clipped(c, r, r.x + 4, my, "MATERIAL      sup  prod  cap", T_ACCENT, 0.85)
-		my += 9
+		my := r.y + r.h - mat_h
+		theme_text_clipped(c, r, r.x + 4, my, "MATERIAL      sup  prod  cap", T_ACCENT, 0.8)
+		my += 13
 		shown := 0
 		for m in mat {
-			if my + 8 > r.y + r.h { break }
+			if my + 12 > r.y + r.h { break }
 			cap := ""
 			if m.storage > 0 { cap = fmt.tprintf("%d%%", (m.supply * 100) / m.storage) }
 			line := fmt.tprintf("%-12s %4d %5d %5s", m.name, m.supply, m.production, cap)
 			theme_text_clipped(c, r, r.x + 4, my, line, T_TEXT_DIM, 0.8)
-			my += 9
+			my += 12
 			shown += 1
 			if shown >= 2 { break }
 		}
@@ -490,7 +1005,14 @@ app_menu_item_disabled :: proc(app: ^UI_App, action: Menu_Action) -> bool {
 	case .Produce: return !app_offer_available_kind(app, i32(engine.Action_Index.Produce))
 	case .Develop: return !app_offer_available_kind(app, i32(engine.Action_Index.Develop))
 	case .Toolup: return !app_offer_available_kind(app, i32(engine.Action_Index.Tool_Up))
-	case .Build: return !app_offer_available_kind(app, i32(engine.Action_Index.Build))
+	case .Build:
+		if app_offer_available_kind(app, i32(engine.Action_Index.Build)) { return false }
+		if g.has_rt && g.selected_unit > 0 {
+			choices := engine.runtime_ui_build_choices(&g.rt, g.viewer_side, g.selected_unit)
+			defer delete(choices)
+			for c in choices { if c.legal { return false } }
+		}
+		return true
 	case .Repair: return !app_offer_available_kind(app, i32(engine.Action_Index.Repair))
 	case .ChangeType: return !app_offer_available_kind(app, i32(engine.Action_Index.Change_Type))
 	case .Plan, .Tasks: return g.selected_unit <= 0
@@ -535,7 +1057,7 @@ game_draw_submenu :: proc(app: ^UI_App, c: ^Canvas, parent_rect: Rect, parent_x:
 			if w > maxw { maxw = w }
 		}
 	}
-	rh := rows * 16 + 4
+	rh := rows * 20 + 4
 	rx := parent_x + parent_rect.w + 1
 	ry := parent_rect.y
 	if rx + maxw > c.fb.width - 4 {
@@ -547,25 +1069,25 @@ game_draw_submenu :: proc(app: ^UI_App, c: ^Canvas, parent_rect: Rect, parent_x:
 	theme_panel(c, panel, Theme_Color{26, 35, 52, 255})
 	if dynamic_give {
 		for ch, ii in give_choices {
-			ir := Rect{x = rx + 2, y = ry + 2 + ii * 16, w = maxw - 4, h = 15}
+			ir := Rect{x = rx + 2, y = ry + 2 + ii * 20, w = maxw - 4, h = 19}
 			hot := rect_contains(ir, app.hover_x, app.hover_y)
 			if hot { theme_fill(c, ir, T_SELECT) }
 			label := fmt.tprintf("Give to %s", app_side_name(app, ch.value))
-			theme_text_clipped(c, ir, ir.x + 4, ir.y + 4, label, T_TEXT, 1.0)
+			theme_text_clipped(c, ir, ir.x + 4, ir.y + 3, label, T_TEXT, 1.0)
 			app_list_add_hot(app, ir, .MenuGiveUnit, int(ch.value), 1, label)
 		}
 		delete(give_choices)
 		return
 	}
 	for it, ii in items {
-		ir := Rect{x = rx + 2, y = ry + 2 + ii * 16, w = maxw - 4, h = 15}
+		ir := Rect{x = rx + 2, y = ry + 2 + ii * 20, w = maxw - 4, h = 19}
 		kind := menu_item_kind(it.action)
 		checked := app_menu_item_checked(app, it.action)
 		disabled := app_menu_item_disabled(app, it.action)
 		hot := rect_contains(ir, app.hover_x, app.hover_y) && !disabled
 		if hot { theme_fill(c, ir, T_SELECT) }
 		lbl := game_menu_item_label(it.label, kind, checked)
-		theme_text_clipped(c, ir, ir.x + 4, ir.y + 4, lbl, T_DISABLED if disabled else (T_TEXT if !hot else T_ACCENT), 1.0)
+		theme_text_clipped(c, ir, ir.x + 4, ir.y + 3, lbl, T_DISABLED if disabled else (T_TEXT if !hot else T_ACCENT), 1.0)
 		app_list_add_hot(app, ir, .MenuItem, int(it.action), 0 if disabled else 1, it.label, 0)
 	}
 }
@@ -605,7 +1127,7 @@ game_draw_menubar :: proc(app: ^UI_App, c: ^Canvas, menubar: Rect) {
 			if rx + maxw > c.fb.width - 4 { rx = c.fb.width - maxw - 4 }
 			if rx < 2 { rx = 2 }
 			ry := 24
-			rh := len(items) * 16 + 4
+			rh := len(items) * 20 + 4
 			panel := Rect{x = rx, y = ry, w = maxw, h = rh}
 			theme_panel(c, panel, Theme_Color{26, 35, 52, 255})
 			sub_action: Menu_Action = .None
@@ -615,16 +1137,16 @@ game_draw_menubar :: proc(app: ^UI_App, c: ^Canvas, menubar: Rect) {
 				kind := menu_item_kind(it.action)
 				checked := app_menu_item_checked(app, it.action)
 				disabled := app_menu_item_disabled(app, it.action)
-				ir := Rect{x = rx + 2, y = ry + 2 + ii * 16, w = maxw - 4, h = 15}
+				ir := Rect{x = rx + 2, y = ry + 2 + ii * 20, w = maxw - 4, h = 19}
 				hot := rect_contains(ir, app.hover_x, app.hover_y) && !disabled
 				if hot { theme_fill(c, ir, T_SELECT) }
 				if kind == .Submenu && app.menu_submenu_open == int(it.action) { theme_fill(c, ir, T_SELECT) }
 				label := game_menu_item_label(it.label, kind, checked)
-				theme_text_clipped(c, ir, ir.x + 4, ir.y + 4, label,
+				theme_text_clipped(c, ir, ir.x + 4, ir.y + 3, label,
 					T_DISABLED if disabled else (T_TEXT if !hot else T_ACCENT), 1.0)
 				if it.shortcut != "" {
 					sw := text_width(it.shortcut, 1.0)
-					theme_text_clipped(c, ir, ir.x + ir.w - sw - 5, ir.y + 5, it.shortcut, T_TEXT_DIM, 1.0)
+					theme_text_clipped(c, ir, ir.x + ir.w - sw - 5, ir.y + 4, it.shortcut, T_TEXT_DIM, 1.0)
 				}
 				app_list_add_hot(app, ir, .MenuItem, int(it.action), 0 if disabled else 1, it.label,
 					1 if kind == .Submenu else 0)
@@ -638,6 +1160,83 @@ game_draw_menubar :: proc(app: ^UI_App, c: ^Canvas, menubar: Rect) {
 				game_draw_submenu(app, c, sub_parent, sub_x, sub_action)
 			}
 		}
+	}
+}
+
+game_draw_build_palette :: proc(app: ^UI_App, c: ^Canvas, lay: Game_Layout) {
+	g := &app.game
+	choices := engine.runtime_ui_build_choices(&g.rt, g.viewer_side, g.selected_unit)
+	defer delete(choices)
+	ps := app_build_page_size(app)
+	pages := app_build_page_count(app, choices)
+	if g.dynamic_page < 0 { g.dynamic_page = 0 }
+	if g.dynamic_page >= pages { g.dynamic_page = pages - 1 }
+	hdr := "BUILD UNIT"
+	if pages > 1 { hdr = fmt.tprintf("BUILD UNIT %d/%d", g.dynamic_page + 1, pages) }
+	theme_text_clipped(c, Rect{x = lay.actions.x, y = lay.actions.y, w = max(40, lay.actions.w - 80), h = 14},
+		lay.actions.x, lay.actions.y, hdr, T_ACCENT, 1.0)
+	hx := lay.actions.x + lay.actions.w
+	hide_r := Rect{x = hx - 40, y = lay.actions.y, w = 40, h = 13}
+	theme_button(c, hide_r, "Hide", rect_contains(hide_r, app.hover_x, app.hover_y), false, false)
+	app_list_add_hot(app, hide_r, .GameActionHide, 0, 0, "Hide unit action panel")
+	hx -= 42
+	if pages > 1 {
+		next_r := Rect{x = hx - 18, y = lay.actions.y, w = 18, h = 13}
+		prev_r := Rect{x = hx - 38, y = lay.actions.y, w = 18, h = 13}
+		theme_button(c, next_r, ">", rect_contains(next_r, app.hover_x, app.hover_y), false, g.dynamic_page >= pages - 1)
+		theme_button(c, prev_r, "<", rect_contains(prev_r, app.hover_x, app.hover_y), false, g.dynamic_page <= 0)
+		app_list_add_hot(app, prev_r, .GameActionPagePrev, 0, 0, "Previous build page")
+		app_list_add_hot(app, next_r, .GameActionPageNext, 0, 0, "Next build page")
+	}
+	start := g.dynamic_page * ps
+	idx := 0
+	shown := 0
+	for ch in choices {
+		if !ch.legal { continue }
+		if idx < start { idx += 1; continue }
+		if shown >= ps { break }
+		utype := ch.value
+		name := fmt.tprintf("#%d", utype)
+		if utype >= 0 && int(utype) < len(g.rt.st.units_def.rows) {
+			name = g.rt.st.units_def.rows[utype].name
+		}
+		cost := engine.runtime_ui_build_cost_text(&g.rt, g.viewer_side, g.selected_unit, utype)
+		defer delete(cost)
+		row := Rect{x = lay.actions.x, y = lay.actions.y + 16 + shown * 26, w = lay.actions.w, h = 24}
+		hot := rect_contains(row, app.hover_x, app.hover_y)
+		if hot { theme_fill(c, row, T_HOVER) } else { theme_fill(c, row, T_PANEL_LIGHT) }
+		canvas_stroke_rect(c, row.x, row.y, row.w, row.h, 1, T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
+		// Unit sprite icon.
+		icon_box := Rect{x = row.x + 2, y = row.y + 2, w = 20, h = 20}
+		img: ^Image = nil
+		uname := engine.ui_unit_image_name(&g.rt.st, utype)
+		if len(uname) > 0 { img, _ = assets_get_image_fit(&app.assets, uname, 20, 20) }
+		if img != nil {
+			if img.width == 1 && img.height == 1 {
+				rp, gp, bp, _, okp := image_pixel(img, 0, 0)
+				if okp { canvas_fill_rect(c, icon_box.x, icon_box.y, 20, 20, rp, gp, bp, 255) }
+			} else {
+				canvas_draw_image_scaled(c, img, icon_box.x, icon_box.y, 20, 20)
+			}
+		} else {
+			action_icon_draw(c, icon_box.x + 2, icon_box.y + 2, .Wrench, T_ACCENT)
+		}
+		// Name and authoritative construction cost.
+		cost_w := text_width(cost, 0.85)
+		cost_x := row.x + row.w - cost_w - 4
+		name_w := max(20, cost_x - (row.x + 26) - 4)
+		theme_text_clipped(c, Rect{x = row.x + 26, y = row.y, w = name_w, h = row.h},
+			row.x + 26, row.y + 5, name, T_TEXT, 1.0)
+		theme_text_clipped(c, Rect{x = cost_x, y = row.y, w = cost_w + 2, h = row.h},
+			cost_x, row.y + 5, cost, T_ACCENT, 0.85)
+		app_list_add_hot(app, row, .GameDynAction, int(Game_Dyn_Action.ArgAction), int(utype),
+			fmt.tprintf("Build %s", name), -7)
+		shown += 1
+		idx += 1
+	}
+	if shown == 0 {
+		theme_text_clipped(c, lay.actions, lay.actions.x, lay.actions.y + 18,
+			"No unit types can be built here.", T_TEXT_DIM, 1.0)
 	}
 }
 
@@ -697,19 +1296,29 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	if g.has_rt && g.selected_unit > 0 {
 		q := app_selected_query(app)
 		if q.found {
-			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y, fmt.tprintf("#%d %s", q.id, q.utype_name), T_TEXT, 1.15)
-			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 12, fmt.tprintf("side=%d x=%d y=%d z=%d", q.side_id, q.x, q.y, q.z), T_TEXT_DIM, 1.0)
+			title := q.utype_name
+			handle := ""
+			if g.has_rt {
+				handle = engine.runtime_ui_unit_handle(&g.rt, g.viewer_side, g.selected_unit)
+				if len(handle) > 0 { title = handle }
+			}
+			// Classic unit-info card capitalizes the handle initial.
+			display_title := engine.m9_capitalize(title)
+			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y, display_title, T_TEXT, 1.15)
+			delete(display_title)
+			if len(handle) > 0 { delete(handle) }
+			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 17, fmt.tprintf("side=%d x=%d y=%d z=%d", q.side_id, q.x, q.y, q.z), T_TEXT_DIM, 1.0)
 			// Selected-unit health bar view (classic selected unit display).
-			hp_y := unit_y + 25
+			hp_y := unit_y + 33
 			if q.hp_max > 0 && q.hp >= 0 {
-				theme_text_clipped(c, Rect{x = lay.card.x + 5, y = hp_y - 1, w = 18, h = 10},
+				theme_text_clipped(c, Rect{x = lay.card.x + 5, y = hp_y - 1, w = 22, h = 17},
 					lay.card.x + 5, hp_y, "HP", T_TEXT_DIM, 0.85)
 				bar_w := max(20, lay.card.w - 38)
-				map_draw_health_bar(c, lay.card.x + 24, hp_y + 1, bar_w, 8, q.hp, q.hp_max)
-				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 37,
+				map_draw_health_bar(c, lay.card.x + 28, hp_y + 2, bar_w, 8, q.hp, q.hp_max)
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 50,
 					fmt.tprintf("hp=%d/%d acp=%d/%d", q.hp, q.hp_max, q.acp, q.init_acp), T_TEXT, 1.0)
 			} else {
-				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 25,
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 33,
 					fmt.tprintf("hp=%d acp=%d/%d", q.hp, q.acp, q.init_acp), T_TEXT, 1.0)
 			}
 			plan_name := q.plan_type_name
@@ -719,21 +1328,34 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			if q.occupant_count > 0 {
 				extra = fmt.tprintf("%s cargo=%d", extra, q.occupant_count)
 			}
-			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 49,
+			theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 67,
 				fmt.tprintf("plan=%s tasks=%d %s%s", plan_name, q.task_count,
 					q.asleep ? "asleep" : "", extra), T_TEXT_DIM, 1.0)
 			if q.from_view && !q.actor_present {
-				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 61, "foreign/visible view only", T_TEXT_DIM, 1.0)
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 84, "foreign/visible view only", T_TEXT_DIM, 0.95)
 			}
 			if app.net.connected {
 				line := fmt.tprintf("net side=%d turn=%d v=%d", app.net.assigned_side,
 					app.net.turn, app.net.state_version)
-				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 61, line, T_TEXT_DIM, 0.95)
+				theme_text_clipped(c, lay.card, lay.card.x + 5, unit_y + 84, line, T_TEXT_DIM, 0.95)
 			} else {
 				details := engine.runtime_ui_unit_detail_text(&g.rt, g.viewer_side, g.selected_unit)
-				dy := unit_y + 61
-				theme_text_clipped(c, lay.card, lay.card.x + 5, dy, details, T_TEXT_DIM, 0.95)
-				delete(details)
+				defer delete(details)
+				detail_lines: [1]string
+				detail_lines[0] = details
+				wrapped_details: [dynamic]Log_Display_Line
+				defer delete(wrapped_details)
+				app_log_wrap_lines(detail_lines[:], max(20, lay.card.w - 10), 1.0, &wrapped_details)
+				dy := unit_y + 83
+				limit_y := lay.card.y + lay.card.h - 2
+				for dl in wrapped_details {
+					if dy + text_height(0.9) > limit_y { break }
+					if dl.start_off < dl.end_off && dl.end_off <= len(details) {
+						theme_text_clipped(c, lay.card, lay.card.x + 5, dy,
+							details[dl.start_off:dl.end_off], T_TEXT_DIM, 0.9)
+					}
+					dy += 15
+				}
 			}
 		}
 	} else {
@@ -744,7 +1366,7 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	// Side status summary.
 	theme_text_clipped(c, lay.sideinfo, lay.sideinfo.x, lay.sideinfo.y, "SIDES", T_ACCENT, 1.1)
 	if app.net.connected {
-		sy := lay.sideinfo.y + 12
+		sy := lay.sideinfo.y + 18
 		net_lines := [5]string{
 			fmt.tprintf("side=%d player=%d", app.net.assigned_side, app.net.player_id),
 			fmt.tprintf("turn=%d version=%d", app.net.turn, app.net.state_version),
@@ -754,22 +1376,24 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		}
 		for line in net_lines {
 			theme_text_clipped(c, lay.sideinfo, lay.sideinfo.x, sy, line,
-				T_TEXT if app.net.is_host else T_TEXT_DIM, 1.0)
-			sy += 11
+				T_TEXT if app.net.is_host else T_TEXT_DIM, 0.95)
+			sy += 16
 		}
 	} else if g.has_rt {
 		rows := engine.runtime_ui_side_statuses(&g.rt)
-		sy := lay.sideinfo.y + 12
-		limit := max(1, (lay.sideinfo.h - 12) / 11)
+		sy := lay.sideinfo.y + 18
+		limit := max(1, (lay.sideinfo.h - 18) / 16)
 		for &r, i in rows {
 			if i >= limit { break }
-			line := fmt.tprintf("s%d %s %s %s score=%d %s", r.id, r.name,
+			score_label := r.score_text
+			if len(score_label) == 0 { score_label = fmt.tprintf("Score: %d", r.score) }
+			line := fmt.tprintf("s%d %s %s %s %s %s", r.id, r.name,
 				r.human ? "H" : (r.ai ? "AI" : "CPU"),
-				r.finished ? "fin" : "act", r.score,
+				r.finished ? "fin" : "act", score_label,
 				len(r.advance_name) > 0 ? r.advance_name : "")
 			col := T_ACCENT if r.id == g.viewer_side else T_TEXT_DIM
-			theme_text_clipped(c, lay.sideinfo, lay.sideinfo.x, sy, line, col, 1.0)
-			sy += 11
+			theme_text_clipped(c, lay.sideinfo, lay.sideinfo.x, sy, line, col, 0.95)
+			sy += 16
 		}
 		engine.runtime_ui_side_statuses_destroy(rows)
 	}
@@ -782,7 +1406,7 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	// type choices) mirroring the classic SDL unit action panel.
 	theme_text_clipped(c, lay.actions, lay.actions.x, lay.actions.y,
 		g.target_kind >= 0 ? "CHOOSE TARGET (Esc cancels)" : (app.net.connected ? "NETWORK PLAY" : "ACTIONS"), T_ACCENT, 1.1)
-	ay := lay.actions.y + 13
+	ay := lay.actions.y + 17
 	if app.dynamic_panel_visible && g.has_rt && g.selected_unit > 0 && !app.net.connected {
 		entries := app_collect_dynamic_entries(app)
 		defer delete(entries)
@@ -790,48 +1414,70 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		if len(entries) > 0 {
 			ps := app_dynamic_page_size(app)
 			pages := app_dynamic_page_count(app, entries)
-			dyn_h := min(lay.actions.h - 16, clamp(lay.actions.h * 62 / 100, 34, 76))
-			if dyn_h < 32 { dyn_h = 32 }
-			rows := max(1, (dyn_h - 13) / 19)
-			// Header controls: page indicator / prev / next / hide.
-			hdr := fmt.tprintf("ACTIONS %d/%d", app.game.dynamic_page + 1, pages)
-			theme_text_clipped(c, Rect{x = lay.actions.x, y = lay.actions.y, w = 100, h = 12},
-				lay.actions.x, lay.actions.y, hdr, T_TEXT_DIM, 0.9)
+			cols := app_dynamic_grid_cols(lay)
+			// Compact header controls: page fraction / prev / next / hide; the
+			// ACTIONS title itself is drawn once above.
 			hx := lay.actions.x + lay.actions.w
-			hide_r := Rect{x = hx - 30, y = lay.actions.y, w = 30, h = 12}
+			hide_r := Rect{x = hx - 42, y = lay.actions.y, w = 42, h = 17}
 			theme_button(c, hide_r, "Hide", rect_contains(hide_r, app.hover_x, app.hover_y), false, false)
 			app_list_add_hot(app, hide_r, .GameActionHide, 0, 0, "Hide unit action panel")
-			hx -= 32
+			hx -= 44
 			if pages > 1 {
-				next_r := Rect{x = hx - 18, y = lay.actions.y, w = 18, h = 12}
-				prev_r := Rect{x = hx - 38, y = lay.actions.y, w = 18, h = 12}
+				next_r := Rect{x = hx - 18, y = lay.actions.y, w = 18, h = 17}
+				prev_r := Rect{x = hx - 38, y = lay.actions.y, w = 18, h = 17}
 				theme_button(c, next_r, ">", rect_contains(next_r, app.hover_x, app.hover_y), false, false)
 				theme_button(c, prev_r, "<", rect_contains(prev_r, app.hover_x, app.hover_y), false, false)
 				app_list_add_hot(app, prev_r, .GameActionPagePrev, 0, 0, "Previous action page")
 				app_list_add_hot(app, next_r, .GameActionPageNext, 0, 0, "Next action page")
+				pg := fmt.tprintf("%d/%d", app.game.dynamic_page + 1, pages)
+				pg_w := text_width(pg, 0.9)
+				pg_x := prev_r.x - pg_w - 5
+				theme_text_clipped(c, Rect{x = pg_x, y = lay.actions.y, w = pg_w + 2, h = 17},
+					pg_x, lay.actions.y + 1, pg, T_TEXT_DIM, 0.9)
 			}
-			by := ay
+			by := lay.actions.y + 20
 			start := app.game.dynamic_page * ps
-			cols := 2
-			bw := max(20, (lay.actions.w - 3) / cols)
 			shown_dyn := 0
 			for i := 0; i < ps && start + i < len(entries); i += 1 {
-				if shown_dyn >= rows * cols { break }
+				if shown_dyn >= cols * 2 { break }
 				e := entries[start + i]
 				col := shown_dyn % cols
 				row := shown_dyn / cols
-				br := Rect{x = lay.actions.x + col * (bw + 2), y = by + row * 19 + 1, w = bw - 2, h = 17}
+				br := Rect{
+					x = lay.actions.x + col * (Action_Icon_Size + Action_Icon_Gap),
+					y = by + row * (Action_Icon_Size + Action_Icon_Gap),
+					w = Action_Icon_Size, h = Action_Icon_Size,
+				}
 				hot := rect_contains(br, app.hover_x, app.hover_y)
-				theme_button(c, br, e.label, hot, false, false)
+				selected := false
+				unit_type: i32 = -1
+				icon_kind := Action_Icon_Kind.Star
+				#partial switch e.kind {
+				case .Order:
+					icon_kind = action_icon_for_order(Game_Dyn_Order(e.b))
+				case .ResearchTopic:
+					icon_kind = .Flask
+				case .AutoResearch:
+					icon_kind = .Gear
+				case .ArgAction:
+					unit_type = i32(e.b)
+					if e.c >= 0 && e.c < len(gdl.ACTION_DEFS) {
+						icon_kind = action_icon_for_offer(gdl.ACTION_DEFS[e.c].name)
+					} else {
+						icon_kind = .Wrench
+					}
+				}
+				game_draw_action_icon_button(app, c, br, hot, selected, unit_type, icon_kind)
 				app_list_add_hot(app, br, .GameDynAction, int(e.kind), e.b, e.label, e.c)
 				shown_dyn += 1
 			}
-			ay = by + rows * 19 + 4
+			rows_shown := (shown_dyn + cols - 1) / cols
+			ay = by + rows_shown * (Action_Icon_Size + Action_Icon_Gap) + 2
 		}
 	}
 	theme_text_clipped(c, Rect{x = lay.actions.x, y = ay, w = lay.actions.w, h = 12},
 		lay.actions.x, ay, "OFFERS", T_TEXT_DIM, 0.9)
-	ay += 12
+	ay += 11
 	if app.net.connected {
 		hints := [6]string{
 			"Click own unit to select.",
@@ -848,28 +1494,27 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		}
 	} else if g.has_rt && g.selected_unit > 0 {
 		if !g.offers_valid { app_refresh_offers(app) }
+		cols := app_dynamic_grid_cols(lay)
+		avail_h := lay.actions.y + lay.actions.h - ay
+		max_rows := max(1, (avail_h + Action_Icon_Gap) / (Action_Icon_Size + Action_Icon_Gap))
 		shown := 0
-		max_rows := max(1, (lay.actions.h - 14) / 14)
+		max_items := cols * max_rows
 		for &offer, i in g.action_offers {
 			if !offer.available { continue }
-			if shown >= max_rows { break }
-			ar := Rect{x = lay.actions.x, y = ay, w = lay.actions.w, h = 13}
+			if shown >= max_items { break }
+			col := shown % cols
+			row := shown / cols
+			ar := Rect{
+				x = lay.actions.x + col * (Action_Icon_Size + Action_Icon_Gap),
+				y = ay + row * (Action_Icon_Size + Action_Icon_Gap),
+				w = Action_Icon_Size, h = Action_Icon_Size,
+			}
 			hot := rect_contains(ar, app.hover_x, app.hover_y)
-			if hot { theme_fill(c, ar, T_HOVER) }
-			if g.target_kind == offer.kind {
-				theme_fill(c, ar, T_SELECT)
-			}
-			label := offer.name
-			if offer.target_mode != .None && g.target_kind == offer.kind {
-				label = fmt.tprintf("%s ...", offer.name)
-			}
-			theme_text_clipped(c, ar, ar.x + 3, ar.y + 3, label, T_GREEN if hot else T_TEXT, 1.0)
+			selected := g.target_kind == offer.kind
+			icon_kind := action_icon_for_offer(offer.name)
+			game_draw_action_icon_button(app, c, ar, hot, selected, -1, icon_kind)
 			app_list_add_hot(app, ar, .GameAction, i, 0, offer.name)
-			ay += 14
 			shown += 1
-		}
-		if shown == 0 {
-			theme_text_clipped(c, lay.actions, lay.actions.x, ay, "(no legal actions)", T_TEXT_DIM, 1.0)
 		}
 	} else {
 		theme_text_clipped(c, lay.actions, lay.actions.x, ay, "Select a unit to list actions.", T_TEXT_DIM, 1.0)
@@ -919,12 +1564,14 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	if g.has_rt { app_log_source_lines(app, &lines) }
 	wrapped: [dynamic]Log_Display_Line
 	defer delete(wrapped)
-	app_log_wrap_lines(lines[:], max(8, nr.w - 20), 0.95, &wrapped)
-	max_lines := max(1, (nr.h - 18) / 10)
+	notice_scale :: f32(0.9)
+	notice_line_h := max(13, text_line_height(notice_scale))
+	app_log_wrap_lines(lines[:], max(8, nr.w - 20), notice_scale, &wrapped)
+	max_lines := max(1, (nr.h - 18) / notice_line_h)
 	if app.pref_notice_verbosity == 0 {
 		max_lines = min(max_lines, 4)
 	} else if app.pref_notice_verbosity >= 2 {
-		max_lines = max(1, (nr.h - 18) / 8)
+		max_lines = max(1, (nr.h - 18) / max(11, notice_line_h - 2))
 	}
 	app.notice_max_scroll = max(0, len(wrapped) - max_lines)
 	app.notice_scroll = clamp(app.notice_scroll, 0, app.notice_max_scroll)
@@ -934,9 +1581,9 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		if dl.src_index < 0 || dl.src_index >= len(lines) { continue }
 		src := lines[dl.src_index]
 		text := src[dl.start_off:dl.end_off]
-		theme_text_clipped(c, Rect{x = nr.x + 4, y = ny, w = nr.w - 18, h = 10},
-			nr.x + 4, ny, text, T_TEXT_DIM, 0.95)
-		ny += 10
+		theme_text_clipped(c, Rect{x = nr.x + 4, y = ny, w = nr.w - 18, h = notice_line_h},
+			nr.x + 4, ny, text, T_TEXT_DIM, notice_scale)
+		ny += notice_line_h
 	}
 	if app.notice_max_scroll > 0 {
 		sb_up := Rect{x = nr.x + nr.w - 14, y = nr.y + 17, w = 12, h = 11}
@@ -948,7 +1595,7 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		track := Rect{x = nr.x + nr.w - 10, y = sb_up.y + sb_up.h + 1, w = 4, h = max(1, sb_dn.y - sb_up.y - sb_up.h - 2)}
 		theme_fill(c, track, Theme_Color{40, 52, 72, 255})
 		track_h := max(8, track.h * max_lines / max(len(wrapped), 1))
-		track_y := track.y + (track.h - track_h) * app.notice_scroll / max(app.notice_max_scroll, 1)
+		track_y := track.y + (track.h - track_h) * (app.notice_max_scroll - app.notice_scroll) / max(app.notice_max_scroll, 1)
 		theme_fill(c, Rect{x = track.x, y = track_y, w = track.w, h = track_h}, T_ACCENT)
 		app_list_add_hot(app, Rect{x = nr.x + nr.w - 14, y = track.y, w = 12, h = track.h}, .NoticeScrollTrack, 0, 0, "Drag/click notice scroll")
 	}
@@ -971,6 +1618,11 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 		hover_kind := Hot_Kind.None
 		hover_label := ""
 		hover_hot: Hot_Region
+		tip_icon: ^Image = nil
+		tip_title := ""
+		tip_cost := ""
+		tip_line1 := ""
+		tip_line2 := ""
 		for i := len(app.hots) - 1; i >= 0; i -= 1 {
 			h := app.hots[i]
 			if rect_contains(h.rect, app.hover_x, app.hover_y) {
@@ -986,6 +1638,23 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 				tip = engine.runtime_ui_cell_tooltip(&g.rt, &g.proj, tx, ty)
 				owned_tip = true
 			}
+		} else if hover_kind == .GameUnitType {
+			ut := i32(hover_hot.a)
+			if ut >= 0 && int(ut) < len(g.rt.st.units_def.rows) {
+				tip_title = g.rt.st.units_def.rows[ut].name
+				tip_cost = engine.runtime_ui_build_cost_text(&g.rt, g.viewer_side,
+					g.selected_unit, ut)
+				uname := engine.ui_unit_image_name(&g.rt.st, ut)
+				if len(uname) > 0 {
+					tip_icon, _ = assets_get_image_fit(&app.assets, uname, 48, 48)
+				}
+				if hover_hot.b != 0 {
+					tip_line1 = "Left-click: single production"
+					tip_line2 = "Right-click: continuous production"
+				} else {
+					tip_line1 = "Not buildable for the selected unit"
+				}
+			}
 		} else if hover_kind == .GameControl {
 			action := Game_Control_Action(hover_hot.a)
 			tip = hover_label
@@ -1000,10 +1669,56 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			}
 		} else if hover_kind == .MenuItem && hover_hot.b == 0 {
 			tip = fmt.tprintf("%s (disabled)", hover_label)
+		} else if hover_kind == .GameAction && len(hover_label) > 0 {
+			tip = game_action_help_text(hover_label)
+		} else if hover_kind == .GameDynAction && len(hover_label) > 0 {
+			if strings.has_prefix(hover_label, "Build ") {
+				tip = fmt.tprintf("%s (left-click: single, right-click: continuous)", hover_label)
+			} else {
+				tip = game_dyn_help_text(hover_label)
+			}
 		} else if hover_kind != Hot_Kind.None && len(hover_label) > 0 {
 			tip = hover_label
 		}
-		if len(tip) > 0 {
+		if len(tip_title) > 0 {
+			icon_sz := 48
+			text_w := max(text_width(tip_title, 1.05),
+				max(text_width(tip_cost, 0.85), max(text_width(tip_line1, 0.9), text_width(tip_line2, 0.9))))
+			tw := min(lay.map_rect.w - 8, max(180, icon_sz + text_w + 28))
+			th := max(icon_sz, 62) + 12
+			tr := Rect{x = clamp(app.hover_x + 12, lay.map_rect.x + 2, lay.map_rect.x + lay.map_rect.w - tw - 2),
+				y = clamp(app.hover_y + 18, lay.map_rect.y + 2, lay.map_rect.y + lay.map_rect.h - th - 2),
+				w = tw, h = th}
+			if tr.x < lay.map_rect.x { tr.x = lay.map_rect.x + 2 }
+			if tr.x + tr.w > lay.map_rect.x + lay.map_rect.w { tr.x = lay.map_rect.x + lay.map_rect.w - tr.w - 2 }
+			if tr.y < lay.map_rect.y { tr.y = lay.map_rect.y + 2 }
+			if tr.y + tr.h > lay.map_rect.y + lay.map_rect.h { tr.y = lay.map_rect.y + lay.map_rect.h - tr.h - 2 }
+			theme_panel(c, tr, Theme_Color{20, 30, 46, 245})
+			ix := tr.x + 7
+			iy := tr.y + (tr.h - icon_sz) / 2
+			if tip_icon != nil {
+				if tip_icon.width == 1 && tip_icon.height == 1 {
+					rp, gp, bp, _, okp := image_pixel(tip_icon, 0, 0)
+					if okp { canvas_fill_rect(c, ix, iy, icon_sz, icon_sz, rp, gp, bp, 255) }
+				} else {
+					dw := icon_sz
+					dh := icon_sz
+					if tip_icon.width != tip_icon.height {
+						if tip_icon.width > tip_icon.height {
+							dh = max(1, (icon_sz * tip_icon.height) / tip_icon.width)
+						} else {
+							dw = max(1, (icon_sz * tip_icon.width) / tip_icon.height)
+						}
+					}
+					canvas_draw_image_scaled(c, tip_icon, ix + (icon_sz - dw) / 2, iy + (icon_sz - dh) / 2, dw, dh)
+				}
+			}
+			tx := ix + icon_sz + 8
+			theme_text_clipped(c, tr, tx, tr.y + 6, tip_title, T_TEXT, 1.05)
+			theme_text_clipped(c, tr, tx, tr.y + 23, tip_cost, T_TEXT_DIM, 0.85)
+			theme_text_clipped(c, tr, tx, tr.y + 38, tip_line1, T_ACCENT, 0.9)
+			theme_text_clipped(c, tr, tx, tr.y + 53, tip_line2, T_TEXT_DIM, 0.9)
+		} else if len(tip) > 0 {
 			tw := min(lay.map_rect.w - 8, max(120, text_width(tip, 1.0) + 16))
 			tr := Rect{x = clamp(app.hover_x + 12, lay.map_rect.x + 2, lay.map_rect.x + lay.map_rect.w - tw - 2),
 				y = clamp(app.hover_y + 18, lay.map_rect.y + 2, lay.map_rect.y + lay.map_rect.h - 22), w = tw, h = 18}
@@ -1015,6 +1730,7 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 			theme_text_clipped(c, tr, tr.x + 6, tr.y + 5, tip, T_TEXT, 1.0)
 		}
 		if owned_tip { delete(tip) }
+		if len(tip_cost) > 0 { delete(tip_cost) }
 	}
 
 	// Status/footer.
@@ -1022,9 +1738,25 @@ game_screen_draw :: proc(app: ^UI_App, c: ^Canvas) {
 	canvas_fill_rect(c, 0, lay.status.y, lay.status.w, 1, T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
 	status_line := g.status
 	if len(status_line) == 0 { status_line = "Ready" }
-	theme_text_clipped(c, lay.status, 6, lay.status.y + 6, status_line, T_TEXT, 1.1)
-	help := "F1 help | G grid | C coords | +/- zoom | Tab unit | Z mode | F end turn | Esc cancel"
-	theme_text_clipped(c, lay.status, max(320, lay.status.w - text_width(help, 1.0) - 8), lay.status.y + 6, help, T_TEXT_DIM, 1.0)
+	full_help := "F1 help | G grid | C coords | +/- zoom | Tab unit | Z mode | F end turn | Esc cancel"
+	short_help := "F1 help | Esc cancel"
+	status_px := text_width(status_line, 1.1)
+	help := ""
+	help_px := 0
+	if status_px + text_width(full_help, 1.0) + 20 <= lay.status.w - 12 {
+		help = full_help
+		help_px = text_width(full_help, 1.0)
+	} else if status_px + text_width(short_help, 1.0) + 20 <= lay.status.w - 12 {
+		help = short_help
+		help_px = text_width(short_help, 1.0)
+	}
+	status_clip := Rect{x = 0, y = lay.status.y, w = lay.status.w, h = lay.status.h}
+	if help_px > 0 {
+		help_x := lay.status.w - help_px - 8
+		status_clip.w = max(1, help_x - 4)
+		theme_text_clipped(c, lay.status, help_x, lay.status.y + 6, help, T_TEXT_DIM, 1.0)
+	}
+	theme_text_clipped(c, status_clip, 6, lay.status.y + 6, status_line, T_TEXT, 1.1)
 }
 
 

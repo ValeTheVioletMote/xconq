@@ -50,6 +50,17 @@ theme_button :: proc(c: ^Canvas, r: Rect, label: string, hot, selected, disabled
 	}
 	canvas_stroke_rect(c, r.x, r.y, r.w, r.h, 1, T_BORDER_DIM[0], T_BORDER_DIM[1], T_BORDER_DIM[2], 255)
 	tcol := T_DISABLED if disabled else (T_ACCENT if selected else T_TEXT)
-	theme_text_clipped(c, r, r.x + 4, r.y + max(1, (r.h - 7) / 2), label, tcol, 1.0)
+	label_scale := f32(1.0)
+	avail := max(1, r.w - 8)
+	if text_width(label, label_scale) > avail {
+		label_scale = 0.6
+		s := f32(0.95)
+		for s >= 0.6 {
+			if text_width(label, s) <= avail { label_scale = s; break }
+			s -= 0.05
+		}
+	}
+	ty := r.y + max(1, (r.h - text_height(label_scale)) / 2)
+	theme_text_clipped(c, r, r.x + 4, ty, label, tcol, label_scale)
 	return !disabled
 }

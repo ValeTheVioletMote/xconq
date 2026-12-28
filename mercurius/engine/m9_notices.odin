@@ -515,12 +515,18 @@ m9_side_adj_is_genitive :: proc(adj: string) -> bool {
 	return tail == "'s" || tail == "s'" || tail == "z'"
 }
 
-m9_unit_handle_slot :: proc(st: ^Init_State, side_slot: int, slot: int) -> string {
-	u := &st.units[slot]
-	if !u.used || !u.alive { return fmt.aprintf("dead #%d", u.id) }
+m9_unit_handle_fields :: proc(
+	st: ^Init_State,
+	side_slot: int,
+	utype: int,
+	side2: int,
+	unit_name: string,
+	x, y: i32,
+	number: i32,
+	is_self: bool,
+) -> string {
 	b := strings.builder_make()
 	defer strings.builder_destroy(&b)
-	side2 := int(u.side)
 	sidebuf := strings.builder_make()
 	defer strings.builder_destroy(&sidebuf)
 	if side2 == side_slot {
@@ -530,7 +536,7 @@ m9_unit_handle_slot :: proc(st: ^Init_State, side_slot: int, slot: int) -> strin
 		if !m9_side_adj_is_genitive(adj) { strings.write_string(&sidebuf, "the ") }
 		strings.write_string(&sidebuf, adj)
 	}
-	fmtv := i_u_prop_lisp(st, int(u.utype), "description-format")
+	fmtv := i_u_prop_lisp(st, utype, "description-format")
 	defer ival_destroy(&fmtv)
 	if !ival_is_nil(fmtv) {
 		if fmtv.kind == .List {
@@ -540,14 +546,14 @@ m9_unit_handle_slot :: proc(st: ^Init_State, side_slot: int, slot: int) -> strin
 				} else if it.kind == .Sym {
 					switch it.text {
 					case "name":
-						if len(u.name) > 0 { strings.write_string(&b, u.name) }
+						if len(unit_name) > 0 { strings.write_string(&b, unit_name) }
 						else { strings.write_string(&b, "anon") }
 					case "position":
-						fmt.sbprintf(&b, "%d,%d", u.x, u.y)
+						fmt.sbprintf(&b, "%d,%d", x, y)
 					case "side":
 						strings.write_string(&b, strings.to_string(sidebuf))
 					case "type":
-						strings.write_string(&b, m9_unit_type_name(st, int(u.utype)))
+						strings.write_string(&b, m9_unit_type_name(st, utype))
 					case "side-name":
 						strings.write_string(&b, m9_side_name_str(st, side2))
 					case "side-adjective":
@@ -564,30 +570,53 @@ m9_unit_handle_slot :: proc(st: ^Init_State, side_slot: int, slot: int) -> strin
 	}
 	strings.write_string(&b, strings.to_string(sidebuf))
 	strings.write_byte(&b, ' ')
-	utname := m9_unit_type_name(st, int(u.utype))
-	is_self := side2 >= 0 && side2 < len(st.sides) && int(st.sides[side2].self_unit) == slot
+	utname := m9_unit_type_name(st, utype)
 	if is_self {
-		mobile := i_u_prop_int(st, int(u.utype), "speed") > 0
-		advanced := i_u_prop_int(st, int(u.utype), "advanced") != 0
+		mobile := i_u_prop_int(st, utype, "speed") > 0
+		advanced := i_u_prop_int(st, utype, "advanced") != 0
 		if mobile && !advanced { strings.write_string(&b, "leader ") }
 		else { strings.write_string(&b, "capital ") }
-		if len(u.name) > 0 {
-			strings.write_string(&b, u.name)
-		} else if u.number > 0 {
-			fmt.sbprintf(&b, "%d%s %s", u.number, ordinal_suffix_simple(u.number), utname)
+		if len(unit_name) > 0 {
+			strings.write_string(&b, unit_name)
+		} else if number > 0 {
+			fmt.sbprintf(&b, "%d%s %s", number, ordinal_suffix_simple(number), utname)
 		} else {
 			strings.write_string(&b, utname)
 		}
 	} else {
-		if len(u.name) > 0 {
-			fmt.sbprintf(&b, "%s %s", utname, u.name)
-		} else if u.number > 0 {
-			fmt.sbprintf(&b, "%d%s %s", u.number, ordinal_suffix_simple(u.number), utname)
+		if len(unit_name) > 0 {
+			fmt.sbprintf(&b, "%s %s", utname, unit_name)
+		} else if number > 0 {
+			fmt.sbprintf(&b, "%d%s %s", number, ordinal_suffix_simple(number), utname)
 		} else {
 			strings.write_string(&b, utname)
 		}
 	}
 	return strings.clone(strings.to_string(b))
+}
+
+m9_unit_handle_slot :: proc(st: ^Init_State, side_slot: int, slot: int) -> string {
+	u := &st.units[slot]
+	if !u.used || !u.alive { return fmt.aprintf("dead #%d", u.id) }
+	side2 := int(u.side)
+	is_self := side2 >= 0 && side2 < len(st.sides) && int(st.sides[side2].self_unit) == slot
+	return m9_unit_handle_fields(st, side_slot, int(u.utype), side2, u.name,
+		u.x, u.y, u.number, is_self)
+}
+
+// Build a fog-safe handle for a stored unit view using only view-visible
+// fields (type/side/name/position), never live hidden unit details.
+m9_unit_handle_from_view :: proc(
+	st: ^Init_State,
+	viewer_side_slot: int,
+	utype: i32,
+	side_id: i32,
+	unit_name: string,
+	x, y: i32,
+) -> string {
+	side2 := m9_side_slot_by_id(st, side_id)
+	return m9_unit_handle_fields(st, viewer_side_slot, int(utype), side2,
+		unit_name, x, y, 0, false)
 }
 
 m9_unit_handle_dead_or_alive :: proc(st: ^Init_State, side_slot: int, uid: i32) -> string {

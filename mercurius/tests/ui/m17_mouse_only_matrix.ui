@@ -6,8 +6,8 @@ mouse-hot dialogconfirm
 assert-status Loaded
 mouse-cell 4 2
 mouse-cell 4 3
-assert-status action-done
 assert-status attack
+assert-status action-done
 dump
 # Expanded wrapped log viewer: open via mouse, select all, copy, close.
 mouse-hot noticeexpand
@@ -25,7 +25,8 @@ mouse-hot fileentry transport.mrcs
 mouse-hot dialogconfirm
 assert-status Loaded
 mouse-cell 4 6
-mouse-cell 5 6
+# Right-click is the always-move/enter gesture onto a friendly transport.
+mouse-cell 5 6 3
 assert-status action-done
 mouse-hot menubar Orders
 mouse-hot menuitem Disembark

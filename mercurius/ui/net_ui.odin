@@ -274,6 +274,8 @@ app_net_apply_snapshot_bytes :: proc(app: ^UI_App, data: []u8) -> bool {
 		return false
 	}
 	g := &app.game
+	app_anim_projection_clear(app)
+	g.anim_blast_seq = 0
 	if g.proj_valid { engine.projection_clear(&g.proj) }
 	g.proj = p
 	g.proj_valid = true
@@ -760,7 +762,15 @@ app_net_game_click :: proc(app: ^UI_App, tx, ty: i32, button: u8 = 1) -> bool {
 		}
 		g.selected_unit = chosen
 		q := app_projection_query_unit(app, chosen)
-		app_net_set_status(app, fmt.tprintf("Selected %s #%d at %d,%d", q.utype_name, q.id, q.x, q.y))
+		display := q.utype_name
+		handle := ""
+		if g.has_rt {
+			viewer := app.net.assigned_side if app.net.assigned_side > 0 else g.viewer_side
+			handle = engine.runtime_ui_unit_handle(&g.rt, viewer, chosen)
+			if len(handle) > 0 { display = handle }
+		}
+		app_net_set_status(app, fmt.tprintf("Selected %s at %d,%d", display, q.x, q.y))
+		if len(handle) > 0 { delete(handle) }
 		return true
 	}
 	if g.input_mode == .Survey && button == 1 && len(own_ids) == 0 {

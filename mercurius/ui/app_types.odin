@@ -13,7 +13,10 @@ UI_Screen :: enum u8 { Setup, Game }
 
 Input_Mode :: enum u8 { Survey, Move }
 
-UI_Cursor_Kind :: enum u8 { Default, Text, Move, Attack, Hand, Busy }
+UI_Cursor_Kind :: enum u8 {
+	Default, Text, Move, Attack, Hand, Busy,
+	PanN, PanNE, PanE, PanSE, PanS, PanSW, PanW, PanNW,
+}
 
 Game_Dyn_Action :: enum i32 {
 	Order = 1,
@@ -310,6 +313,9 @@ Game_Session :: struct {
 	has_rt:         bool,
 	proj:           engine.Side_Projection,
 	proj_valid:     bool,
+	anim_proj:      engine.Side_Projection,
+	anim_proj_valid: bool,
+	anim_blast_seq: u64,
 	viewer_side:    i32,
 	selected_unit:  i32,
 	selected_unit_type: i32,
@@ -322,7 +328,9 @@ Game_Session :: struct {
 	offers_valid:    bool,
 	status:         string, // owned
 	save_path:      string, // owned
-	log_lines:      [dynamic]string, // owned local log/status history
+	log_lines:      [dynamic]string, // owned chronological log/status history
+	log_notices_seen: int,
+	log_notice_side:  i32,
 	mapview:        Map_View,
 	options:        Map_Options,
 	last_x:         i32,
@@ -407,6 +415,8 @@ UI_App :: struct {
 	drag_button:      u8,
 	drag_last_x:      int,
 	drag_last_y:      int,
+	pan_dir_x:        int,
+	pan_dir_y:        int,
 	dynamic_panel_visible: bool,
 	design_dragging:  bool,
 	last_click_count: u8,
@@ -459,6 +469,7 @@ UI_App :: struct {
 	pending_doctrine_prop:  int,
 	pending_task_kind:      i32,
 	pending_task_args:      [engine.MAX_TASK_ARGS]i32,
+	pending_build_transport: i32,
 	pending_so_utype:       i32,
 	pending_so_cond:        i32,
 	pending_so_a1:          i32,

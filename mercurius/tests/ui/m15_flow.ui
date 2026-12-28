@@ -17,6 +17,9 @@ dump
 start 12345
 dump
 click-cell 10 7
+# Starting unit is auto-selected; clicking toggles it off, so click again to
+# re-select before moving.
+click-cell 10 7
 dump
 click-cell 10 8
 dump

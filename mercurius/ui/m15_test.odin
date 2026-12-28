@@ -518,7 +518,7 @@ m15_app_game_input_menus_actions_save_load_and_dialog :: proc(t: ^testing.T) {
 	_ = app_handle_event(&app, ui_event_key_down(.Plus))
 	testing.expect(t, app.game.mapview.zoom_idx > z0)
 	_ = app_handle_event(&app, ui_event_key_down(.Digit0))
-	testing.expect_value(t, app.game.mapview.zoom_idx, 3)
+	testing.expect_value(t, app.game.mapview.zoom_idx, Map_Default_Zoom_Idx)
 	// Attack mode toggle requires selected unit.
 	if app.game.selected_unit > 0 {
 		_ = app_handle_menu_action(&app, .AttackMode)
@@ -686,7 +686,11 @@ m15_app_iso_billboard_and_plan_design_flows :: proc(t: ^testing.T) {
 	iso_hash := u64(0)
 	for i := 0; i < len(fb.pixels); i += 7 { iso_hash = iso_hash * 1099511628211 ~ u64(fb.pixels[i]) }
 	testing.expect(t, iso_hash != classic_hash)
-	// Isometric click mapping selects unit 1 at 10,7 and moves it.
+	// Isometric click mapping selects unit 1 at 10,7 and moves it. The unit is
+	// auto-selected at start; clicking it toggles selection off, then on again.
+	testing.expect_value(t, app.game.selected_unit, i32(1))
+	ui_app_click_cell(&app, 10, 7)
+	testing.expect_value(t, app.game.selected_unit, i32(-1))
 	ui_app_click_cell(&app, 10, 7)
 	testing.expect_value(t, app.game.selected_unit, i32(1))
 	ui_app_click_cell(&app, 10, 8)
@@ -712,6 +716,9 @@ m15_app_iso_billboard_and_plan_design_flows :: proc(t: ^testing.T) {
 		app.game.design_terrain = 1
 		before := engine.runtime_ui_cell_info(&app.game.rt, &app.game.proj, 2, 2)
 		_ = before
+		lr := app_game_map_rect(&app, app.canvas_w, app.canvas_h)
+		app_map_center_on(&app, lr, 2, 2)
+		app_map_clamp(&app, lr)
 		ui_app_click_cell(&app, 2, 2)
 		testing.expect(t, strings.contains(app.game.status, "Painted"))
 	}
@@ -836,7 +843,7 @@ m15_inline_gdl_imf_assets_and_unit_image_properties :: proc(t: ^testing.T) {
 	app_setup_select_module(&app, "standard")
 	testing.expect(t, app_start_game(&app, 12345))
 	sprites := engine.runtime_ui_unit_sprites(&app.game.rt, &app.game.proj)
-	defer delete(sprites)
+	defer engine.runtime_ui_unit_sprites_destroy(sprites)
 	found_town := false
 	found_city := false
 	for &sp in sprites {

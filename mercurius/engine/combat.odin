@@ -1200,6 +1200,37 @@ cm_change_morale :: proc(st: ^Init_State, slot: int, sign, morchange: i32) {
 	ph_change_morale(st, slot, sign, morchange)
 }
 
+cm_record_ui_blast :: proc(st: ^Init_State, x, y: i32, kind: UI_Blast_Kind, hit: i32, ttl: i32 = 26) {
+	if len(st.ui_blasts) >= 64 { ordered_remove(&st.ui_blasts, 0) }
+	st.ui_blast_seq += 1
+	append(&st.ui_blasts, UI_Blast{
+		x = x, y = y, kind = kind, ttl = ttl, max_ttl = ttl, hit = hit,
+		serial = st.ui_blast_seq,
+	})
+}
+
+cm_record_ui_hit_outcome :: proc(st: ^Init_State, unit_slot: int, hit: i32) {
+	if unit_slot < 0 || unit_slot >= len(st.units) { return }
+	u := &st.units[unit_slot]
+	x := u.x
+	y := u.y
+	hp := u.hp
+	if hp <= 0 { hp = u.hp2 }
+	if hp <= 0 { hp = 1 }
+	kind := UI_Blast_Kind.Miss
+	ttl := i32(14)
+	if hit > 0 {
+		if hit >= hp {
+			kind = .Kill
+			ttl = 28
+		} else {
+			kind = .Hit
+			ttl = 26
+		}
+	}
+	cm_record_ui_blast(st, x, y, kind, hit, ttl)
+}
+
 cm_hit_unit :: proc(st: ^Init_State, unit_slot: int, hit_in: i32, atker_slot: int) {
 	if unit_slot < 0 || unit_slot >= len(st.units) { return }
 	unit := &st.units[unit_slot]
@@ -1303,6 +1334,7 @@ cm_hit_unit :: proc(st: ^Init_State, unit_slot: int, hit_in: i32, atker_slot: in
 }
 
 cm_hit_unit_with_detonation :: proc(st: ^Init_State, unit_slot: int, hit: i32, atker_slot: int) {
+	cm_record_ui_hit_outcome(st, unit_slot, hit)
 	cm_hit_unit(st, unit_slot, hit, atker_slot)
 }
 
@@ -1355,6 +1387,7 @@ cm_detonate_unit :: proc(st: ^Init_State, slot: int, x, y, z: i32) {
 		st.cm_max_t_detonate_effect_range = best
 	}
 	cm_report_combat(st, slot, -1, "detonate")
+	cm_record_ui_blast(st, x, y, .Nuke, 0, 50)
 	st.units[slot].was_detonated = true
 	// Hit the detonating unit first.
 	cm_hit_unit_with_detonation(st, slot, i32(i_u_prop_int(st, u, "hp-per-detonation")), -1)
@@ -1612,6 +1645,7 @@ cm_maybe_hit_unit :: proc(st: ^Init_State, atker_slot, other_slot: int, fire, fa
 			}
 		}
 	}
+	cm_record_ui_hit_outcome(st, other_slot, hit)
 	cm_hit_unit(st, other_slot, hit, atker_slot)
 	// Recurse into occupants.
 	occ = int(st.units[other_slot].occupant)
@@ -2434,6 +2468,9 @@ cm_capture_unit :: proc(st: ^Init_State, unit_slot: int, pris_slot: int, captype
 		ph_kill_unit(st, pris_slot, CM_H_UNIT_KILLED)
 	}
 	if cm_alive(st, pris_slot) {
+		// Successful capture produces the same transient blood-spray beat as a
+		// combat hit; the UI holds the pre-capture map state until it finishes.
+		cm_record_ui_blast(st, px, py, .Hit, 0, 26)
 		if newside == cm_side_slot_by_id(st, st.units[pris_slot].origside) {
 			cm_report_combat(st, unit_slot, pris_slot, "liberate")
 		} else {

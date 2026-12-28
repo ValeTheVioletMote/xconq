@@ -594,6 +594,19 @@ View_Sim :: struct {
 	tmp3:                [dynamic]i32,
 }
 
+UI_Blast_Kind :: enum u8 { Miss, Hit, Kill, Nuke }
+
+// Transient presentation event for combat damage feedback. Never serialized,
+// dumped, or included in checksums.
+UI_Blast :: struct {
+	x, y:     i32,
+	kind:     UI_Blast_Kind,
+	ttl:      i32,
+	max_ttl:  i32,
+	hit:      i32,
+	serial:   u64,
+}
+
 Init_State :: struct {
 	rng_state: i64,
 	env:       [dynamic]I_Env_Binding,
@@ -756,6 +769,8 @@ Init_State :: struct {
 	beforestart: bool,
 	quiet_notices: bool,
 	suppress_reactions: bool,
+	ui_blasts: [dynamic]UI_Blast,
+	ui_blast_seq: u64,
 }
 
 I_Globals_Entry :: struct {
@@ -2149,6 +2164,7 @@ init_state_destroy :: proc(st: ^Init_State) {
 	delete(st.hist_events)
 	for i := 0; i < len(st.command_log); i += 1 { command_destroy(&st.command_log[i]) }
 	delete(st.command_log)
+	delete(st.ui_blasts)
 	st^ = {}
 }
 
@@ -2231,6 +2247,7 @@ init_state_new :: proc(seed: u64) -> Init_State {
 		suppress_reactions = false,
 		root_dir = strings.clone(""),
 		loaded_modules = make([dynamic]string),
+		ui_blasts = make([dynamic]UI_Blast),
 	}
 	if st.rng_state < 0 { st.rng_state = -st.rng_state }
 	// Historical init_world defaults.
